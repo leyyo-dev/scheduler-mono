@@ -1,0 +1,393 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { BadRequestError, DeveloperError, Fqn, type AnyClass } from '@leyyo/core';
+import {
+  BaseScheduler,
+  DryRunRefusedError,
+  JobNotFoundError,
+  memorySchedulerStore,
+  RunNotStuckError,
+  Scheduler,
+  scheduler,
+  type RunRecord,
+  type SchedulerContext,
+  type SchedulerNotifier,
+  type SchedulerStore,
+} from '@leyyo/scheduler';
+import { schedulerTesting } from '@leyyo/scheduler/testing';
+import { FakeProvider, settle } from './fake.ts';
+
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+@Scheduler({ description: 'Counts to three' })
+class CountScheduler extends BaseScheduler<{ counted: number }, { upTo?: number }> {
+  override run(ctx: SchedulerContext<{ upTo?: number }>): Promise<{ counted: number }> {
+    const upTo = ctx.payload?.upTo ?? 3;
+    for (let index = 0; index < upTo; index++) {
+      ctx.setProgress({ current: index + 1, total: upTo, key: `item-${String(index)}` });
+    }
+    return Promise.resolve({ counted: upTo });
+  }
+}
+
+@Scheduler({ onError: 'continue' })
+class LenientScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ sent: number }> {
+    let sent = 0;
+    for (const ref of ['a', 'b', 'c']) {
+      try {
+        if (ref !== 'b') {
+          throw new BadRequestError('Bad item', { ref });
+        }
+        sent++;
+      } catch (e) {
+        ctx.addError(e, { ref });
+      }
+    }
+    return Promise.resolve({ sent });
+  }
+}
+
+@Scheduler()
+class StrictScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ sent: number }> {
+    try {
+      throw new BadRequestError('First item is bad');
+    } catch (e) {
+      ctx.addError(e, { ref: 'first' });
+    }
+    return Promise.resolve({ sent: 1 });
+  }
+}
+
+@Scheduler()
+class ThrowingScheduler extends BaseScheduler {
+  override run(): Promise<{ sent: number }> {
+    return Promise.reject(new BadRequestError('Nothing to send'));
+  }
+}
+
+@Scheduler({ canDryRun: true })
+class DryScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ isDryRun: boolean }> {
+    return Promise.resolve({ isDryRun: ctx.isDryRun });
+  }
+}
+
+@Scheduler({ timeoutMs: 30 })
+class SlowScheduler extends BaseScheduler {
+  override async run(ctx: SchedulerContext): Promise<{ aborted: boolean }> {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    return { aborted: ctx.signal.aborted };
+  }
+}
+
+let release: () => void = () => undefined;
+
+@Scheduler({ pattern: '* * * * *' })
+class LongScheduler extends BaseScheduler {
+  override async run(): Promise<{ done: boolean }> {
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { done: true };
+  }
+}
+
+@Scheduler({ pattern: '0 3 * * *', timezone: 'Europe/Istanbul' })
+class NightlyScheduler extends BaseScheduler {
+  override run(): Promise<{ ok: boolean }> {
+    return Promise.resolve({ ok: true });
+  }
+}
+
+@Scheduler({ pattern: 'bad' })
+class BadPatternScheduler extends BaseScheduler {}
+
+@Scheduler({ timezone: 'Mars/Olympus' })
+class BadZoneScheduler extends BaseScheduler {}
+
+@Scheduler()
+class NoRunScheduler extends BaseScheduler {}
+
+const recording = (): SchedulerNotifier & { events: string[] } => {
+  const events: string[] = [];
+  return {
+    name: 'recording',
+    events,
+    started: (r) => {
+      events.push(`started:${r.job}`);
+      return Promise.resolve();
+    },
+    finished: (r) => {
+      events.push(`finished:${r.status}`);
+      return Promise.resolve();
+    },
+  };
+};
+
+afterEach(() => {
+  release();
+  schedulerTesting.reset();
+});
+
+describe('[1.1] a manual run', () => {
+  it('[1.1.1] runs the job and records its result, progress and ids', async () => {
+    const record = await schedulerTesting.run(CountScheduler, { payload: { upTo: 5 } });
+    expect(record.status).toBe('success');
+    expect(record.result).toEqual({ counted: 5 });
+    expect(record.progress).toEqual({ current: 5, total: 5, key: 'item-4' });
+    expect(record.job).toBe('CountScheduler');
+    expect(record.trigger).toBe('manual');
+    expect(record.runId).toMatch(UUID_V7);
+    expect(record.correlationId).toBe(record.runId);
+    expect(record.errorCount).toBe(0);
+  });
+
+  it('[1.1.2] takes the correlation id of the call that triggered it', async () => {
+    const record = await schedulerTesting.run(CountScheduler, { correlationId: 'panel-click-1' });
+    expect(record.correlationId).toBe('panel-click-1');
+  });
+
+  it('[1.1.3] gives the run id at once', async () => {
+    const run = scheduler.trigger(CountScheduler);
+    expect(run.runId).toMatch(UUID_V7);
+    expect((await run.finished).runId).toBe(run.runId);
+  });
+
+  it('[1.1.4] an unknown job is refused', () => {
+    expect(() => scheduler.trigger('NoSuchScheduler')).toThrow(JobNotFoundError);
+  });
+
+  it('[1.1.5] a job that does not write run fails', async () => {
+    const record = await schedulerTesting.run(NoRunScheduler);
+    expect(record.status).toBe('failed');
+    expect(record.errorCount).toBe(1);
+  });
+});
+
+describe('[1.2] errors', () => {
+  it('[1.2.1] with continue, errors are collected and the run is partial', async () => {
+    const record = await schedulerTesting.run(LenientScheduler);
+    expect(record.status).toBe('partial');
+    expect(record.result).toEqual({ sent: 1 });
+    expect(record.errorCount).toBe(2);
+    expect(record.error).toEqual({ name: 'BadRequestError', message: 'Bad item', ref: 'a' });
+  });
+
+  it('[1.2.2] with stop, the first error ends the run', async () => {
+    const record = await schedulerTesting.run(StrictScheduler);
+    expect(record.status).toBe('failed');
+    expect(record.errorCount).toBe(1);
+    expect(record.error).toEqual({
+      name: 'BadRequestError',
+      message: 'First item is bad',
+      ref: 'first',
+    });
+  });
+
+  it('[1.2.3] a thrown error fails the run', async () => {
+    const record = await schedulerTesting.run(ThrowingScheduler);
+    expect(record.status).toBe('failed');
+    expect(record.errorCount).toBe(1);
+    expect(record.error?.name).toBe('BadRequestError');
+  });
+});
+
+describe('[1.3] dry runs and time limits', () => {
+  it('[1.3.1] a dry run of a job without canDryRun is refused', () => {
+    expect(() => scheduler.trigger(CountScheduler, { isDryRun: true })).toThrow(DryRunRefusedError);
+  });
+
+  it('[1.3.2] a job with canDryRun gets isDryRun', async () => {
+    const record = await schedulerTesting.run(DryScheduler, { isDryRun: true });
+    expect(record.result).toEqual({ isDryRun: true });
+    expect(record.isDryRun).toBe(true);
+  });
+
+  it('[1.3.3] a run past timeoutMs ends timeout and its late end changes nothing', async () => {
+    const record = await schedulerTesting.run(SlowScheduler);
+    expect(record.status).toBe('timeout');
+    expect(record.error?.name).toBe('RunTimeoutError');
+    await settle(100);
+    const { items } = await scheduler.history(SlowScheduler);
+    expect(items[0]?.status).toBe('timeout');
+  });
+});
+
+describe('[1.4] scheduled runs', () => {
+  const start = async (options: { store?: SchedulerStore } = {}): Promise<FakeProvider> => {
+    const fake = FakeProvider.create()
+      .scheduler({ ...options, heartbeatMs: 1_000 })
+      .attach();
+    scheduler.mount({ jobs: [LongScheduler, NightlyScheduler] });
+    await scheduler.start();
+    return fake;
+  };
+
+  it('[1.4.1] jobs with a pattern are handed to the provider with their time zone', async () => {
+    const fake = await start();
+    expect(fake.isStarted).toBe(true);
+    expect(fake.jobs.get('NightlyScheduler')?.timezone).toBe('Europe/Istanbul');
+    expect(fake.jobs.get('NightlyScheduler')?.pattern).toBe('0 3 * * *');
+  });
+
+  it('[1.4.2] one tick runs once, also when it comes twice (one claim per time)', async () => {
+    const fake = await start();
+    const at = new Date('2026-11-07T00:00:00.400Z');
+    fake.tick('NightlyScheduler', at);
+    fake.tick('NightlyScheduler', at);
+    await settle();
+    const { items } = await scheduler.history(NightlyScheduler);
+    expect(items).toHaveLength(1);
+    expect(items[0]?.scheduledAt.toISOString()).toBe('2026-11-07T00:00:00.000Z');
+    expect(items[0]?.trigger).toBe('schedule');
+  });
+
+  it('[1.4.3] a run due while the previous one goes on is skipped (overlap)', async () => {
+    const fake = await start();
+    fake.tick('LongScheduler', new Date('2026-11-07T00:00:00Z'));
+    await settle();
+    fake.tick('LongScheduler', new Date('2026-11-07T00:01:00Z'));
+    await settle();
+    release();
+    await settle();
+    const { items } = await scheduler.history(LongScheduler);
+    expect(items.map((r) => r.status).sort()).toEqual(['skipped', 'success']);
+    expect(items.find((r) => r.status === 'skipped')?.skipReason).toBe('overlap');
+  });
+
+  it('[1.4.4] a paused job is skipped until resumed', async () => {
+    const fake = await start();
+    await scheduler.pause(NightlyScheduler, { reason: 'maintenance', by: 'ops' });
+    expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(true);
+    fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
+    await settle();
+    await scheduler.resume(NightlyScheduler);
+    fake.tick('NightlyScheduler', new Date('2026-11-08T00:00:00Z'));
+    await settle();
+    const { items } = await scheduler.history(NightlyScheduler);
+    expect(items.map((r) => `${r.status}:${r.skipReason ?? ''}`).sort()).toEqual([
+      'skipped:paused',
+      'success:',
+    ]);
+  });
+
+  it('[1.4.5] a pause with a passed until does not hold', async () => {
+    const fake = await start();
+    await scheduler.pause(NightlyScheduler, { reason: 'short', until: new Date(Date.now() - 1) });
+    fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
+    await settle();
+    expect((await scheduler.history(NightlyScheduler)).items[0]?.status).toBe('success');
+  });
+
+  it('[1.4.6] a store that cannot be reached skips the run (store-down)', async () => {
+    const store = memorySchedulerStore();
+    store.claim = () => Promise.reject(new BadRequestError('down'));
+    const notifier = recording();
+    FakeProvider.create()
+      .scheduler({ store, notifiers: [notifier] })
+      .attach();
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    await scheduler.start();
+    const fake = (await import('@leyyo/core')).provider.get(FakeProvider);
+    fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
+    await settle();
+    expect(notifier.events).toEqual(['finished:skipped']);
+  });
+
+  it('[1.4.7] state and history answer as lists do', async () => {
+    const fake = await start();
+    for (const day of ['07', '08', '09']) {
+      fake.tick('NightlyScheduler', new Date(`2026-11-${day}T00:00:00Z`));
+      await settle();
+    }
+    const page = await scheduler.history(NightlyScheduler, { limit: 2, offset: 1 });
+    expect(page.pagination).toEqual({ limit: 2, offset: 1, total: 3 });
+    expect(page.items).toHaveLength(2);
+    const state = await scheduler.state(NightlyScheduler);
+    expect(state.last?.status).toBe('success');
+    expect(state.pattern).toBe('0 3 * * *');
+    expect(state.isEnabled).toBe(true);
+  });
+});
+
+describe('[1.5] notifiers and clearing', () => {
+  it('[1.5.1] notifiers hear the start and the end; a failing one changes nothing', async () => {
+    const notifier = recording();
+    const broken: SchedulerNotifier = {
+      name: 'broken',
+      finished: () => Promise.reject(new BadRequestError('down')),
+    };
+    FakeProvider.create()
+      .scheduler({ notifiers: [notifier, broken] })
+      .attach();
+    const record = await schedulerTesting.run(CountScheduler);
+    expect(record.status).toBe('success');
+    expect(notifier.events).toEqual(['started:CountScheduler', 'finished:success']);
+  });
+
+  it('[1.5.2] a stuck run is cleared to abandoned; a finished one is not', async () => {
+    const store = memorySchedulerStore();
+    FakeProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    const stuck: RunRecord = {
+      job: 'CountScheduler',
+      runId: 'stuck-1',
+      trigger: 'schedule',
+      scheduledAt: new Date('2026-11-01T00:00:00Z'),
+      startedAt: new Date('2026-11-01T00:00:00Z'),
+      heartbeatAt: new Date('2026-11-01T00:00:01Z'),
+      pod: 'gone',
+      status: 'running',
+      errorCount: 0,
+      correlationId: 'stuck-1',
+      isDryRun: false,
+      timezone: 'UTC',
+    };
+    await store.update(stuck);
+    expect((await scheduler.clear('stuck-1')).status).toBe('abandoned');
+    await expect(scheduler.clear('stuck-1')).rejects.toThrow(RunNotStuckError);
+  });
+});
+
+describe('[1.6] checks at start', () => {
+  it('[1.6.1] a job with a pattern needs a provider', () => {
+    expect(() => {
+      scheduler.mount({ jobs: [NightlyScheduler] });
+    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.no-provider' }));
+  });
+
+  it('[1.6.2] the provider checks the patterns', () => {
+    FakeProvider.create().attach();
+    expect(() => {
+      scheduler.mount({ jobs: [BadPatternScheduler] });
+    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-pattern' }));
+  });
+
+  it('[1.6.3] an unknown time zone fails', () => {
+    expect(() => {
+      scheduler.mount({ jobs: [BadZoneScheduler] });
+    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-timezone' }));
+  });
+
+  it('[1.6.4] two jobs with one identity fail', () => {
+    const make = (): AnyClass => {
+      @Fqn('test.SameJob')
+      @Scheduler()
+      class Same extends BaseScheduler {}
+      return Same;
+    };
+    const first = make();
+    expect(() => make()).toThrow(DeveloperError);
+    expect(scheduler.jobs).toEqual([]);
+    scheduler.mount({ jobs: [first] });
+    expect(scheduler.jobs).toEqual(['test.SameJob']);
+  });
+
+  it('[1.6.5] invalid options of @Scheduler fail when declared', () => {
+    expect(() => {
+      @Scheduler({ timeoutMs: -1 })
+      class Negative extends BaseScheduler {}
+      return Negative;
+    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-job' }));
+  });
+});

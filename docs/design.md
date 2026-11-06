@@ -1,0 +1,416 @@
+# leyyo/scheduler-mono design
+
+Status: draft, 2026-11-06. Decisions taken so far in conversation with the user; no code yet. Open
+questions are listed at the end. The later phases are in `todo.md`.
+
+## 1. Goal and scope
+
+Scheduled jobs for Leyyo services: a job is a class, its schedule a decorator, and the scheduler
+runs it in a `cron` context.
+
+The base is abstract and stands on its own. Everything else is plugged in, and each plug adds a
+capability:
+
+| Plugged in       | What it adds                                                                                                     | Without it                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| nothing          | jobs run on their pattern in the process; the last state is kept in memory                                       | —                                                          |
+| a store (db)     | one run per scheduled time across pods (claim); a shared, durable run history; a durable remote control (pauses) | every pod runs every job; history in the pod's memory only |
+| a broker         | events out (a run started, finished); commands in (trigger, pause, resume, clear), spread to every pod           | control only from the process or over HTTP                 |
+| a service (HTTP) | calls a service on start and finish; its own endpoints: trigger, pause, status, clear, history                   | —                                                          |
+
+The scheduler never knows a database, a broker library or an HTTP library: it depends on the base
+packages of leyyo/sql-mono, leyyo/broker-mono and leyyo/http-mono, and the application gives it a
+connection, a broker or a target.
+
+Samples taken from samet-it/scheduler-mono (a central scheduler service with a manager and a
+panel): the deterministic run id and the claim by insert, the split of a job into its declaration
+(code) and its control (remote), the misfire and overlap policies, the run statuses. Its manager,
+panel, chunk protocol, declarations and HMAC signatures are not part of this repository.
+
+## 2. Packages
+
+| Folder                 | Package                      | Depends on                              | Holds                                                                                                                                                 |
+| ---------------------- | ---------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaces/base`      | `@leyyo/scheduler`           | `@leyyo/core`                           | the area, `@Scheduler`, `BaseScheduler`, the runner, `SchedulerHost`, the store and notifier interfaces, the memory store, `@leyyo/scheduler/testing` |
+| `workspaces/croner`    | `@leyyo/scheduler-croner`    | croner                                  | `CronerProvider`: timing in the process                                                                                                               |
+| `workspaces/node-cron` | `@leyyo/scheduler-node-cron` | node-cron                               | `NodeCronProvider`: timing in the process                                                                                                             |
+| `workspaces/sql`       | `@leyyo/scheduler-sql`       | `@leyyo/sql` (the base, never a driver) | the store on a SQL connection: claims, runs, controls                                                                                                 |
+| `workspaces/broker`    | `@leyyo/scheduler-broker`    | `@leyyo/broker` (the base)              | the notifier that publishes events; the consumer of commands                                                                                          |
+| `workspaces/http`      | `@leyyo/scheduler-http`      | `@leyyo/http`, `@leyyo/server`          | the notifier that calls a service; the `SchedulerApi` contract and its controller                                                                     |
+
+- `@leyyo/core` is a peer dependency of every package; `@leyyo/scheduler` is a peer of the others,
+  and the base package of each plug (`@leyyo/sql`, `@leyyo/broker`, ...) a peer of its package.
+- No `scheduler-types` for now: the HTTP contract lives in `@leyyo/scheduler-http`. ⚠ A front end
+  (a panel) needs the DTOs without Node.js code; revisit when a panel is planned.
+
+## 3. The area and its providers
+
+The timing is a provider (`prv`): it says when a job is due, nothing more.
+
+- Area `scheduler` (user's decision, 2026-11-06); classes `SchedulerProvider` and
+  `SchedulerSetup`; the area method `.scheduler({ ... })`; package prefix `scheduler-`. Not `cron`:
+  that is already the name of the context the jobs run in, and not every provider computes cron
+  times. The jobs' stereotype is `scheduler`, already known to `@leyyo/core`.
+- One provider per process (the area is not `multiple`).
+- `SchedulerProvider` has `addJob(job)`, `start()`, `stop()` and `native`.
+- Providers (user's decision, 2026-11-06): croner (`@leyyo/scheduler-croner`, `CronerProvider`)
+  and node-cron (`@leyyo/scheduler-node-cron`, `NodeCronProvider`), shipped together (`prv.4.1`).
+  A Kubernetes CronJob provider is the third, later (`todo.md`).
+- The time a provider gives is the time of the pattern, never the time of the call: croner
+  calls back with the time of the call, so `CronerProvider` reads the run croner planned
+  (`nextRun()`) before each call; node-cron gives it as `context.date`. The scheduler cuts it to
+  the second.
+- Overlap, time zone and enabling are Leyyo's (`canOverlap`, `timezone`, `isEnabled`); the
+  libraries' own options for them (croner's `protect`, `timezone`, `paused`; node-cron's
+  `noOverlap`, `timezone`) are overridden and warned about at start (`prv.2.6`).
+
+```ts
+CronerProvider.create()
+  .croner({ ... }) // croner's own options
+  .scheduler({
+    store: sqlSchedulerStore('billing'),
+    notifiers: [brokerSchedulerNotifier('events'), httpSchedulerNotifier(PANEL_TARGET)],
+    maxConcurrency: 4,
+    shutdownWaitMs: 30_000,
+    heartbeatMs: 10_000, // a run is stuck after three missed heartbeats
+  })
+  .attach();
+```
+
+### 3.1 Plugs are given by name, token or object
+
+Everywhere the scheduler takes something it is plugged into (a SQL connection, a broker, an HTTP
+target, ...), it takes it in any of three forms (user's decision, 2026-11-06; the leyyo rule
+`prv.6.3` since):
+
+```ts
+type PlugRef<T> = string | Token<T> | T;
+
+sqlSchedulerStore('billing'); // a name: sqls.get('billing')
+sqlSchedulerStore(BILLING_DB); // a token: container.get(BILLING_DB)
+sqlSchedulerStore(billingDb); // the object `.attach()` returned, as it is
+```
+
+- A name is looked up in the pool of its kind (`sqls`, `brokers`, ...): those pools hold their
+  connections by kebab-case name, and leyyo/sql-mono decided on no token per name (its design,
+  11.1). The scheduler reads the pools; sql-mono and broker-mono change nothing.
+- A token is read from the DI container; its FQN is its identity.
+- Every form is resolved at start (`@OnReady`), never at the first run, so the order of setup does
+  not matter; one that resolves to nothing, or to an object of another kind, stops the start with
+  a `DeveloperError`.
+- One small resolver in `@leyyo/scheduler` does it for every kind; each plug package gives it its
+  pool and its class.
+
+### 3.2 Ready for a provider that does no timing
+
+Both first providers compute their times in the process, so the base could take their shape. The
+third one (a CronJob, or any outside trigger) computes none, so the base keeps it possible from the
+start:
+
+- A provider only says that a job is due: `runner.due(job, scheduledAt)`. The claim, the overlap
+  check, `maxConcurrency`, the context and the record are the runner's, never the provider's.
+- No next run times (user's decision, 2026-11-06): neither the base nor a provider computes or
+  gives them. Showing when a job runs next is the job of a service (a central scheduler, a panel)
+  that knows the patterns; the run record and the events carry the pattern and the time zone.
+- The pattern's role depends on the provider: it runs in croner and node-cron, it only describes
+  (or generates the CronJob yaml) in the third one.
+- The claim stays apart from the provider: an outside trigger may send the same time twice.
+
+## 4. Writing a job
+
+```ts
+@Scheduler({ pattern: '0 3 * * *', onError: 'continue', description: 'Sends the due invoices' })
+export class InvoiceScheduler extends BaseScheduler<InvoiceRunInfo, InvoicePayload> {
+  override async run(ctx: SchedulerContext<InvoicePayload>): Promise<InvoiceRunInfo> {
+    const invoices = await this.repo.due(ctx.payload?.customerId);
+    let sent = 0;
+    for (const [index, invoice] of invoices.entries()) {
+      if (ctx.signal.aborted) {
+        break;
+      }
+      ctx.setProgress({ current: index + 1, total: invoices.length, key: invoice.id });
+      try {
+        await this.mailer.send(invoice); // the job honours ctx.isDryRun itself
+        sent++;
+      } catch (e) {
+        ctx.addError(e, { ref: invoice.id });
+      }
+    }
+    return { sent, failed: ctx.errors.length };
+  }
+}
+```
+
+- `@Scheduler` is a host decorator (`defineHost({ context: 'cron', stereotype: 'scheduler' })`);
+  the class is injectable without `@Injectable`.
+- `BaseScheduler<R extends SchedulerResult = SchedulerResult, P = undefined>`: `R` is what `run`
+  returns, `P` the payload of a manual trigger. The class itself has no type parameter.
+- `SchedulerResult` is `Record<string, unknown>`: what the run did (records added, deleted, mails
+  sent, ...). It is logged, stored in the history and sent with the events.
+- A job is known by its class's FQN (`nameOf(cls)`: its `@Fqn`, else the class name). There is no
+  `name` option. Two jobs with the same identity fail at start (`leyyo.scheduler.duplicate-job`);
+  the fix is an `@Fqn` on one of them. Manual triggers name the class:
+  `scheduler.trigger(InvoiceScheduler, { payload })`.
+
+### 4.1 Options of `@Scheduler`
+
+| Option             | Type                         | Default              | Meaning                                                                                                                      |
+| ------------------ | ---------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `pattern`          | `string \| (() => string)`   | none                 | the cron pattern; a function is read at start, after the config is loaded. Without one the job runs only on start or by hand |
+| `timezone`         | `string`                     | env `TZ`, else `UTC` | the time zone of the pattern; `TZ` is read once at start                                                                     |
+| `shouldRunOnStart` | `boolean`                    | `false`              | runs once when the application is ready: once per deploy with a store (section 6.1), once per process without                |
+| `isEnabled`        | `boolean \| (() => boolean)` | `true`               | the code's switch; a function allows a switch per environment                                                                |
+| `canOverlap`       | `boolean`                    | `false`              | a run due while the previous one is still going, on any pod when a store is plugged in, is skipped (`overlap`) and logged    |
+| `timeoutMs`        | `number`                     | none                 | `ctx.signal` is aborted when it passes; the run ends `timeout` (section 5.3)                                                 |
+| `onError`          | `'stop' \| 'continue'`       | `'stop'`             | what `ctx.addError` does: end the run `failed`, or collect and go on (`partial`)                                             |
+| `misfirePolicy`    | `'skip'`                     | `'skip'`             | a time missed while every pod was down is skipped; `'run-once'` (run it once at start, needs a store) comes in phase 3       |
+| `canDryRun`        | `boolean`                    | `false`              | the job honours `ctx.isDryRun`; a dry-run trigger of a job without it is refused                                             |
+| `description`      | `string`                     | none                 | for people only (logs, reports, the panel); nothing depends on it                                                            |
+
+Values given in code are the job's declaration; nothing remote changes them (section 8). A value
+that differs per environment comes from config through a function.
+
+### 4.2 The context of a run
+
+`SchedulerContext<P>`:
+
+| Member                | Meaning                                                                                                                                                                                                                                                   |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `job`                 | the job's identity (FQN)                                                                                                                                                                                                                                  |
+| `runId`               | the run's id (section 6.1)                                                                                                                                                                                                                                |
+| `trigger`             | `schedule`, `start`, `manual` (`misfire` with `'run-once'`, phase 3)                                                                                                                                                                                      |
+| `scheduledAt`         | the time of the pattern (UTC), without delay; `startedAt` is when it really started                                                                                                                                                                       |
+| `payload`, `isDryRun` | given by a manual trigger; the payload is passed as it is (⚠ validation needs a DTO class on `@Scheduler`, not built yet). The scheduler only passes `isDryRun` on: the job itself writes nothing when it is set, and only a job with `canDryRun` gets it |
+| `signal`              | aborted at `timeoutMs`, at shutdown and by a cancel                                                                                                                                                                                                       |
+| `setProgress(p)`      | section 4.4                                                                                                                                                                                                                                               |
+| `addError(e, extra?)` | section 4.3                                                                                                                                                                                                                                               |
+| `errors`              | the errors added so far                                                                                                                                                                                                                                   |
+
+### 4.3 Errors
+
+- `ctx.addError(e, { ref })` adds an error to the run's list. With `onError: 'stop'` the run ends
+  there `failed`; with `'continue'` it goes on and ends `partial`.
+- An error thrown out of `run` always ends the run (`failed`), whatever `onError` says.
+- Every error is logged where it is added, with the run's correlation id (`ctx.errors` holds them
+  all while the run goes on).
+- The record keeps them short (user's decision, 2026-11-06): `errorCount` and one error, the first
+  one (the one that ended the run, with `'stop'`): its class name (no code, `err.1.1`), `ref` and
+  message, cut to 200 characters (messages never carry personal data, `err.5.8`). The rest are found in
+  the logs by the record's `correlationId`.
+
+### 4.4 Progress
+
+```ts
+interface SchedulerProgress {
+  /** Items done or in progress. */
+  current: number;
+  /** All items, when known. */
+  total?: number;
+  /** The item being worked on: an id, a date, a file name. Always a string, never required. */
+  key?: string;
+}
+```
+
+- `ctx.setProgress(...)` only sets the value in memory; it is cheap enough to call on every step.
+- With a store, the last value is written with the heartbeat, every few seconds, never on every
+  call. The status endpoint shows it from any pod.
+- No event per progress; the start and finish events carry it. The notifier interface has a
+  throttled `progressed` event from the start, with no user yet (live progress is a later phase).
+- The last progress stays in the history: a failed run shows where it stopped.
+- The percentage is never stored; whoever shows it computes it.
+
+## 5. Running
+
+### 5.1 The host
+
+`SchedulerHost` (`@Injectable`) puts the scheduler into the lifecycle, like `HttpServerHost`:
+
+- `@OnReady`: finds the `@Scheduler` classes, checks them (section 5.2), compiles their `run` once
+  (`compileHandler`), gives them to the provider and starts it; runs the `shouldRunOnStart` jobs.
+- `@OnDrain`: stops new runs, aborts `ctx.signal` of the running ones, waits for them up to
+  `shutdownWaitMs` (setup option, 30 000 by default); a run still going is recorded
+  `interrupted`. Pods of Kubernetes need a
+  `terminationGracePeriodSeconds` longer than that wait (a to-do of the devops topic).
+
+### 5.2 Checks at start
+
+Like `prv.2.7`, every setup mistake fails at start with a `DeveloperError`, never at the first
+run: an invalid pattern, an unknown time zone, a missing token of a plug, two jobs with the same
+identity, a class that does not extend `BaseScheduler`. At start one log line gives every job with
+its pattern and time zone; disabled jobs are listed as such.
+
+### 5.3 Each run
+
+- Runs in its own `cron` context; the middleware and duration thresholds of the `cron` context
+  apply.
+- The correlation id is the `runId`. A run triggered from the panel (over HTTP) takes the
+  request's `Correlation-Id` instead, so the click and the job's last log line share one id.
+- `maxConcurrency` (setup option) limits the runs of the process; a due run waits for a place, and
+  the wait is logged.
+- The result, the duration and the errors are logged at the end.
+- A run cannot be stopped from outside (a running JavaScript function cannot be cut). At
+  `timeoutMs` the scheduler aborts `ctx.signal`, records the run `timeout` and frees its place of
+  `maxConcurrency`; if the job still finishes later, its result is only logged and the record stays
+  `timeout`. Listening to the signal is the job's duty, and the guide says so (user's decision,
+  2026-11-06).
+
+## 6. Store (db)
+
+An interface of `@leyyo/scheduler`; `@leyyo/scheduler-sql` is its first implementation, the
+memory store is in the base (tests, single process). ⚠ A document store (leyyo/document-mono)
+later.
+
+### 6.1 One run per scheduled time
+
+- The run id of a scheduled run is derived from the job and its scheduled time (a UUID v5 of
+  `(job, scheduledAt)`): every pod computes the same id. Manual runs get a UUID v7.
+- Before running, a pod inserts the run's record. The first insert wins; the others find the key
+  taken and skip. The guarantee is "at most once" per scheduled time: a pod that dies while running
+  loses that run (see heartbeat below).
+- Redis is not used for it: it is a cache only (`cas.1.3`), a restart would lose the claim.
+- Overlap across pods (user's decision, 2026-11-06): with `canOverlap: false`, the claim also
+  looks for a `running` record of the job whose heartbeat is fresh; when there is one, on any pod,
+  the new run is recorded `skipped` (`overlap`). Without a store only the process's own runs are
+  seen.
+- `shouldRunOnStart` (user's decision, 2026-11-06): with a store, the start run is claimed once per
+  deploy, with the application's version in place of the scheduled time
+  (`(job, 'start', version)`): three pods of one version run it once. Without a store every
+  process runs it once.
+
+### 6.1.1 On leyyo/sql-mono
+
+Checked on 2026-11-06: the claim needs nothing new from `@leyyo/sql`.
+
+- A connection offers only `execute(sql, params)` → `{ rows, affected }` and `native`; parameters
+  are written as each database writes them (`$1`, `?`, `@name`, `:name`). So `@leyyo/scheduler-sql`
+  keeps its statements per dialect, chosen by the connection's `tech`; an unknown `tech` stops the
+  start with a `DeveloperError`. JSON columns: `jsonb` in PostgreSQL, `TEXT` in SQLite.
+- PostgreSQL and SQLite (the drivers of sql-mono's phase 1) share the claim:
+  `INSERT INTO scheduler_runs (...) SELECT ... ON CONFLICT (run_id) DO NOTHING` (the run id is
+  derived from the job and its time, so it is the key; the same statement writes `skipped` for an
+  overlap);
+  `affected` is 1 when this pod won, 0 when another one did. No `RETURNING`: the SQLite driver
+  counts no `affected` for a statement that returns columns.
+- MySQL, MSSQL and Oracle (later in sql-mono): `INSERT IGNORE` on MySQL; a plain insert on the
+  others, catching `SqlConstraintError` (the table's only constraint that can fail is its primary
+  key).
+- Tables (`nam.14`): `scheduler_runs`, `scheduler_controls`. sql-mono has no migrations. The
+  store's option `shouldCreateTables` (default `false`; user's decision, 2026-11-06): the store
+  creates them (`CREATE TABLE IF NOT EXISTS`) only when asked, otherwise a missing table stops the
+  start with a clear error; the DDL is in the package's README.
+- The database is unreachable while claiming (`SqlUnavailableError`): the run is `skipped`
+  (reason `store-down`) and the error logged, so "once" is never broken (like `cas.1.6`; user's
+  decision, 2026-11-06).
+
+### 6.2 The run record
+
+`job`, `runId`, `trigger`, `scheduledAt`, `startedAt`, `finishedAt`, `durationMs`, `pod`
+(`HOSTNAME`), `status`, `result` (the `SchedulerResult`), `progress`, `errorCount`, `error` (the first one,
+section 4.3), `heartbeatAt`, `correlationId` (to find the run's log lines), `isDryRun`,
+`payload`.
+
+Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with its reason:
+`overlap`, `paused`, `disabled`, `store-down`), `interrupted` (shutdown), `abandoned` (cleared by hand).
+
+- The running pod writes `heartbeatAt` (and the progress) every few seconds. A `running` record
+  whose heartbeat stopped is stuck; it can be cleared by hand to `abandoned` (the "reset" of the
+  remote control).
+- How long records are kept (user's decision, 2026-11-06): with an HTTP notifier plugged in (a
+  service that receives the records, section 7), that service or the database decides and removes
+  them. Without one, the store removes records older than 30 days itself (a purge after the runs,
+  at most once a day per process).
+
+### 6.3 The control
+
+The remote state of a job, apart from its declaration: `pause: { until?, reason, by, at }` (no
+`until`: until resumed). The effective state is the declaration and the control together: a job
+runs when `isEnabled` and not paused. With a store the control is durable and shared; pods read it
+before each run.
+
+## 7. Notifiers
+
+Where the start and the finish of a run go out. An interface of `@leyyo/scheduler`, several may be
+plugged in:
+
+- `@leyyo/scheduler-broker`: publishes `scheduler.run-started` and `scheduler.run-finished`
+  (`nam.9`) on the given broker, keyed by the job; any driver of broker-mono (Kafka, RabbitMQ,
+  ...).
+- `@leyyo/scheduler-http`: calls a given service (a manager, a panel's backend) through an
+  `HttpClient` of `@leyyo/http`: `POST /scheduler-runs` with `{ event, run }`. The receiver serves
+  the contract `SchedulerRunsApi`. HTTP clients have no pool of names, so the client is given as
+  itself or a token (`prv.6.3` with the name form left out).
+
+The payload is the run record (section 6.2). The `progressed` event exists in the interface and is
+off.
+
+A notification that fails (the broker or the service is down) is only logged; it never changes
+the run or its record (user's decision, 2026-11-06). Retries are the broker's own, or `@Retry` of
+`@leyyo/http`.
+
+## 8. Remote control
+
+The control comes in through the broker or through HTTP; both are extensions
+(`.scheduler({ extensions: [...] })`, `SchedulerExtension`: opened with the scheduler, closed first
+when it drains). On the broker (`brokerSchedulerCommands(ref)`): `scheduler.trigger-job` and
+`scheduler.clear-run` go to one pod of each service (its group), `scheduler.pause-job` and
+`scheduler.resume-job` to every pod (a broadcast group, `nam.9.7`); a command of a job or a run
+the service does not have is skipped, a malformed one dropped. Or or through the endpoints of `@leyyo/scheduler-http` (the `SchedulerApi` contract, which
+another service can also call with `@Remote`). The endpoints are opened only when the setup asks
+for them (`.scheduler({ extensions: [httpSchedulerApi()] })`), never by importing the package (user's
+decision, 2026-11-06; nothing is attached on import, `prv.7.7`). The package may be installed for
+its notifier alone. The endpoints:
+
+- trigger a job (with `payload`, and `isDryRun` for a job with `canDryRun`; refused otherwise),
+- pause, pause until a time, resume,
+- the current state (running or not, progress, last run),
+- clear a stuck run (`abandoned`),
+- the history of a job (lists follow `pag`).
+
+Without a store, a pause holds only in the pod that received it and only until restart; with a
+broker it reaches every pod but is still lost on restart. Durable control needs a store.
+
+## 9. Testing
+
+- `@leyyo/scheduler/testing`: `schedulerTesting.run(InvoiceScheduler, { payload })` runs a job at
+  once and gives back its result, errors and progress, without waiting for its pattern.
+- The shared suite every provider passes (`prv.4.2`).
+- The memory store, so tests need no database.
+
+## 10. CLI
+
+In this phase, together with leyyo/cli-mono and `@leyyo/build`: `leyyo list` gives the jobs with
+their patterns and time zones (from the `scheduler` stereotype and the manifest);
+`leyyo generate scheduler` writes the skeleton of a job.
+
+## 11. Metrics
+
+Names and labels decided here, built with the infra / OpenTelemetry phase:
+`scheduler_runs_total{job, status}`, `scheduler_run_duration_seconds{job}`,
+`scheduler_run_errors_total{job, name}` (`nam.10`).
+
+## 12. Adapting it
+
+Everything the scheduler is plugged into is an interface or a contract, so a service of one's
+own fits in without changing this repository:
+
+| To write                           | Implement or extend                                    | Proved by             |
+| ---------------------------------- | ------------------------------------------------------ | --------------------- |
+| a timing library                   | `SchedulerProvider` and `SchedulerSetup`               | `schedulerSuite`      |
+| a store (another database)         | `SchedulerStore`                                       | `schedulerStoreSuite` |
+| where the runs go                  | `SchedulerNotifier`                                    | —                     |
+| control from outside               | `SchedulerExtension` (calls `scheduler.*`)             | —                     |
+| a panel or manager receiving runs  | a `@Controller` extending `SchedulerRunsApi`           | —                     |
+| a client of a service's control    | a `@Remote` extending `SchedulerApi`                   | —                     |
+| commands from another broker topic | publish `TriggerJobCommand`, ... on `SCHEDULER_TOPICS` | —                     |
+
+The test suites live in `@leyyo/scheduler/testing`. Packages written outside Leyyo are named
+`leyyo-scheduler-<tech>` (`prv.3.4`).
+
+## 13. Not in this repository
+
+The central manager, the panel, declarations to a central service, the chunk protocol, HMAC
+signatures, alerts and daily statistics of samet-it/scheduler-mono.
+
+## 14. Open questions
+
+- Validating the payload of a manual trigger: a DTO class on `@Scheduler` (e.g. `payload: InvoicePayloadDto`), checked with `parseInput`. Built so far: the payload is passed as it is.

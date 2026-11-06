@@ -1,0 +1,37 @@
+{
+  "leyyo.scheduler.RunStatus": {
+    "running": "Running",
+    "success": "Succeeded",
+    "partial": "Partly succeeded",
+    "failed": "Failed",
+    "timeout": "Timed out",
+    "skipped": "Skipped",
+    "interrupted": "Interrupted",
+    "abandoned": "Abandoned"
+  },
+  "leyyo.scheduler.RunTrigger": {
+    "schedule": "Schedule",
+    "start": "Application start",
+    "manual": "Manual"
+  },
+  "leyyo.scheduler.SkipReason": {
+    "overlap": "The previous run was still going",
+    "paused": "Paused",
+    "disabled": "Disabled",
+    "store-down": "The store could not be reached"
+  },
+  "leyyo.scheduler.ErrorMode": {
+    "stop": "Stop at the first error",
+    "continue": "Collect errors and go on"
+  },
+  "leyyo.scheduler.MisfirePolicy": {
+    "skip": "Skip"
+  },
+  "leyyo.scheduler.error": {
+    "JobNotFoundError": "Job {{job}} was not found",
+    "DryRunRefusedError": "Job {{job}} does not support a dry run",
+    "RunNotFoundError": "Run {{runId}} was not found",
+    "RunNotStuckError": "Run {{runId}} is not stuck; only a running run without a heartbeat can be cleared",
+    "RunTimeoutError": "Run {{runId}} of {{job}} went on longer than {{timeoutMs}} ms"
+  }
+}

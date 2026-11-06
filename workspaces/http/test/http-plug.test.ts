@@ -1,0 +1,177 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { provider } from '@leyyo/core';
+import { HttpClient, Remote } from '@leyyo/http';
+import { AxiosProvider } from '@leyyo/http-axios';
+import { Controller, httpServer } from '@leyyo/server';
+import { NodeHttpProvider } from '@leyyo/server-node';
+import { BaseScheduler, Scheduler, scheduler, type SchedulerContext } from '@leyyo/scheduler';
+import { schedulerTesting } from '@leyyo/scheduler/testing';
+import {
+  httpSchedulerApi,
+  httpSchedulerNotifier,
+  SchedulerApi,
+  SchedulerRunsApi,
+  TriggerJobInput,
+  type RunEventInput,
+} from '@leyyo/scheduler-http';
+import { FakeTiming } from './fake.ts';
+
+@Scheduler({ canDryRun: true, description: 'Sends the invoices' })
+class InvoiceScheduler extends BaseScheduler<
+  { sent: number; isDryRun: boolean },
+  { upTo?: number }
+> {
+  override run(
+    ctx: SchedulerContext<{ upTo?: number }>,
+  ): Promise<{ sent: number; isDryRun: boolean }> {
+    return Promise.resolve({ sent: ctx.payload?.upTo ?? 1, isDryRun: ctx.isDryRun });
+  }
+}
+
+@Scheduler()
+class ReportScheduler extends BaseScheduler {
+  override run(): Promise<{ ok: boolean }> {
+    return Promise.resolve({ ok: true });
+  }
+}
+
+/** A service of its own that receives the runs of others: it serves `SchedulerRunsApi`. */
+const received: { event: string; job: string; status: string }[] = [];
+
+@Controller()
+class PanelController extends SchedulerRunsApi {
+  override receive(input: RunEventInput): Promise<void> {
+    const run = input.run as { job: string; status: string };
+    received.push({ event: input.event, job: run.job, status: run.status });
+    return Promise.resolve();
+  }
+}
+
+let base = '';
+let api: SchedulerApi;
+
+const call = (path: string, init?: RequestInit): Promise<Response> =>
+  fetch(`${base}/billing/scheduler${path}`, init);
+const post = (path: string, body?: unknown): Promise<Response> =>
+  call(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  });
+const settle = (ms = 50): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+beforeAll(async () => {
+  AxiosProvider.create().client({ timeoutMs: 5_000 }).attach();
+  const server = NodeHttpProvider.create()
+    .http({ port: 0, host: '127.0.0.1', contextPath: 'billing' })
+    .attach();
+  const extension = httpSchedulerApi();
+  httpServer.mount({ controllers: [extension.controller, PanelController] });
+  const address = await server.listen();
+  base = `http://127.0.0.1:${String(address.port)}`;
+
+  // The service's own scheduler reports to the panel (here the same process).
+  const panel = new HttpClient({ baseUrl: `${base}/billing` });
+  FakeTiming.create()
+    .scheduler({ notifiers: [httpSchedulerNotifier(panel)], extensions: [extension] })
+    .attach();
+  scheduler.mount({ jobs: [InvoiceScheduler, ReportScheduler] });
+  await scheduler.start();
+
+  // Another service calls the remote control with `@Remote`, extending the contract.
+  @Remote({ baseUrl: () => `${base}/billing` })
+  class BillingSchedulerRemote extends SchedulerApi {}
+  api = new BillingSchedulerRemote();
+});
+
+afterAll(async () => {
+  await scheduler.drain();
+  schedulerTesting.reset();
+  await httpServer.close();
+  httpServer.$testReset();
+  provider.$testClear('http-server');
+  provider.$testClear('http-client');
+});
+
+describe('[2.1] the endpoints', () => {
+  it('[2.1.1] list the jobs and give a job', async () => {
+    const list = (await (await call('/jobs')).json()) as { items: { job: string }[] };
+    expect(list.items.map((j) => j.job).sort()).toEqual(['InvoiceScheduler', 'ReportScheduler']);
+    const job = (await (await call('/jobs/InvoiceScheduler')).json()) as {
+      description: string;
+      isPaused: boolean;
+    };
+    expect(job).toMatchObject({ description: 'Sends the invoices', isPaused: false });
+  });
+
+  it('[2.1.2] a trigger answers 202 with the run id; the run is in the history', async () => {
+    const response = await post('/jobs/InvoiceScheduler/trigger', { payload: { upTo: 4 } });
+    expect(response.status).toBe(202);
+    const { runId } = (await response.json()) as { runId: string };
+    await settle();
+    const runs = (await (await call('/jobs/InvoiceScheduler/runs?limit=1')).json()) as {
+      items: { runId: string; result: unknown }[];
+      pagination: { limit: number; offset: number; total: number };
+    };
+    expect(runs.items[0]).toMatchObject({ runId, result: { sent: 4, isDryRun: false } });
+    expect(runs.pagination).toMatchObject({ limit: 1, offset: 0 });
+  });
+
+  it('[2.1.3] a dry run of a job without canDryRun is 400, an unknown job 404', async () => {
+    expect((await post('/jobs/ReportScheduler/trigger', { isDryRun: true })).status).toBe(400);
+    expect((await post('/jobs/NoSuchJob/trigger')).status).toBe(404);
+    expect((await call('/jobs/NoSuchJob')).status).toBe(404);
+  });
+
+  it('[2.1.4] pause and resume answer 204 and change the state', async () => {
+    const paused = await post('/jobs/ReportScheduler/pause', {
+      reason: 'maintenance',
+      until: '2099-01-01T00:00:00Z',
+      by: 'ops',
+    });
+    expect(paused.status).toBe(204);
+    expect((await scheduler.state(ReportScheduler)).pause?.by).toBe('ops');
+    expect((await post('/jobs/ReportScheduler/resume')).status).toBe(204);
+    expect((await scheduler.state(ReportScheduler)).isPaused).toBe(false);
+  });
+
+  it('[2.1.5] clearing an unknown run is 404; a pause without a reason is 422', async () => {
+    expect((await post('/runs/no-such-run/clear')).status).toBe(404);
+    expect((await post('/jobs/ReportScheduler/pause', {})).status).toBe(422);
+  });
+
+  it('[2.1.6] another service calls them through @Remote', async () => {
+    const { runId } = await api.trigger(
+      Object.assign(new TriggerJobInput(), {
+        job: 'InvoiceScheduler',
+        isDryRun: true,
+      }),
+    );
+    await settle();
+    const page = await scheduler.history(InvoiceScheduler, { limit: 1 });
+    expect(page.items[0]?.runId).toBe(runId);
+    expect(page.items[0]?.result).toEqual({ sent: 1, isDryRun: true });
+  });
+});
+
+describe('[2.2] the notifier', () => {
+  it('[2.2.1] a service of its own that serves SchedulerRunsApi gets the start and the end', async () => {
+    received.length = 0;
+    await schedulerTesting.run(ReportScheduler);
+    await settle();
+    expect(received).toEqual([
+      { event: 'started', job: 'ReportScheduler', status: 'running' },
+      { event: 'finished', job: 'ReportScheduler', status: 'success' },
+    ]);
+  });
+
+  it('[2.2.2] an HTTP client is given as itself or a token, never by name', async () => {
+    const notifier = httpSchedulerNotifier('panel');
+    await expect(notifier.open?.()).rejects.toThrow(
+      expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
+    );
+  });
+});

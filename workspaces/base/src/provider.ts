@@ -1,0 +1,108 @@
+import { DeveloperError, provider, Provider, ProviderSetup } from '@leyyo/core';
+import type { SchedulerExtension } from './extension.ts';
+import type { SchedulerNotifier } from './notifier.ts';
+import type { SchedulerStore } from './store.ts';
+
+/** Leyyo options of every timing provider (`.scheduler(...)`). */
+export interface SchedulerOptions {
+  /** Where runs and controls are kept; in memory by default (one process, lost on restart). */
+  readonly store?: SchedulerStore;
+  /** Where the start and the end of each run go out. */
+  readonly notifiers?: readonly SchedulerNotifier[];
+  /** What works with the scheduler from outside: commands from a broker, HTTP endpoints. */
+  readonly extensions?: readonly SchedulerExtension[];
+  /** The most runs of the process at once; a due run waits for a place. No limit by default. */
+  readonly maxConcurrency?: number;
+  /** How long a drain waits for the running runs; 30 000 by default. */
+  readonly shutdownWaitMs?: number;
+  /** How often a running run writes its heartbeat and progress; 10 000 by default. */
+  readonly heartbeatMs?: number;
+}
+
+/** Options a scheduler setup collects, by setup method. */
+export interface SchedulerSetupOptions {
+  readonly scheduler?: SchedulerOptions;
+}
+
+/** The setup of a timing provider: `.scheduler(...)`, the library's own method, `.attach()`. */
+export class SchedulerSetup<
+  P extends SchedulerProvider,
+  O extends SchedulerSetupOptions = SchedulerSetupOptions,
+> extends ProviderSetup<P, O> {
+  /** The options every timing provider takes. */
+  scheduler(options: SchedulerOptions): this {
+    return this.set('scheduler', options);
+  }
+}
+
+/** A job as a provider times it. */
+export interface SchedulerProviderJob {
+  /** The job's identity: its class's FQN. */
+  readonly id: string;
+  /** The cron pattern, checked with `check` before. */
+  readonly pattern: string;
+  /** The IANA time zone of the pattern. */
+  readonly timezone: string;
+  /**
+   * Called when the job is due, with the time of the pattern (not the time of the call): every
+   * pod must give the same time for the same tick.
+   */
+  due(scheduledAt: Date): void;
+}
+
+const isPositiveInteger = (value: number | undefined): boolean =>
+  value === undefined || (Number.isInteger(value) && value > 0);
+
+/**
+ * Says when the jobs are due (croner, node-cron...), one per process. It only times: the claim,
+ * the overlap check, the limits, the context and the record are the scheduler's.
+ */
+export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
+  readonly area = 'scheduler';
+  readonly store: SchedulerStore | undefined;
+  readonly notifiers: readonly SchedulerNotifier[];
+  readonly extensions: readonly SchedulerExtension[];
+  readonly maxConcurrency: number | undefined;
+  readonly shutdownWaitMs: number;
+  readonly heartbeatMs: number;
+
+  /**
+   * Takes the library, the name and the options every timing provider shares.
+   * @throws {DeveloperError} `leyyo.scheduler.invalid-options`.
+   */
+  protected constructor(tech: string, name: string | undefined, options: SchedulerOptions = {}) {
+    super(tech, name);
+    for (const option of ['maxConcurrency', 'shutdownWaitMs', 'heartbeatMs'] as const) {
+      if (!isPositiveInteger(options[option])) {
+        throw new DeveloperError(
+          'leyyo.scheduler.invalid-options',
+          `${option} must be a positive integer`,
+          { option, value: options[option] },
+        );
+      }
+    }
+    this.store = options.store;
+    this.notifiers = options.notifiers ?? [];
+    this.extensions = options.extensions ?? [];
+    this.maxConcurrency = options.maxConcurrency;
+    this.shutdownWaitMs = options.shutdownWaitMs ?? 30_000;
+    this.heartbeatMs = options.heartbeatMs ?? 10_000;
+  }
+
+  /**
+   * Checks a pattern in a time zone, at start.
+   * @throws {DeveloperError} `leyyo.scheduler.invalid-pattern`.
+   */
+  abstract check(pattern: string, timezone: string): void;
+
+  /** Adds a job; called for every job with a pattern before `start`. */
+  abstract addJob(job: SchedulerProviderJob): void;
+
+  /** Starts timing the jobs. */
+  abstract start(): void;
+
+  /** Stops timing; no job is due after it. */
+  abstract stop(): void;
+}
+
+provider.defineArea<SchedulerProvider>({ area: 'scheduler', base: SchedulerProvider });

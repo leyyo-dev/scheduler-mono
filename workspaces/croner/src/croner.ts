@@ -1,0 +1,115 @@
+import { Cron, type CronOptions } from 'croner';
+import { DeveloperError, logger, type ProviderFactory } from '@leyyo/core';
+import {
+  SchedulerProvider,
+  SchedulerSetup,
+  type SchedulerProviderJob,
+  type SchedulerSetupOptions,
+} from '@leyyo/scheduler';
+
+/** croner's options that Leyyo owns; given ones are overridden and warned about. */
+const OWNED: readonly (keyof CronOptions)[] = ['timezone', 'protect', 'paused', 'name', 'catch'];
+
+/** Options a croner setup collects. */
+export interface CronerSetupOptions extends SchedulerSetupOptions {
+  readonly croner?: CronOptions;
+}
+
+/** The setup of `CronerProvider`. */
+export class CronerSetup extends SchedulerSetup<CronerProvider, CronerSetupOptions> {
+  /**
+   * croner's own options, for every job (`startAt`, `stopAt`, `legacyMode`...). `timezone`,
+   * `protect`, `paused`, `name` and `catch` are Leyyo's and are overridden.
+   */
+  croner(options: CronOptions): this {
+    return this.set('croner', options);
+  }
+}
+
+/**
+ * Times the jobs of `@leyyo/scheduler` in the process with croner:
+ * `CronerProvider.create().croner({ ... }).scheduler({ store, notifiers }).attach()`. Patterns
+ * may have seconds (6 fields). `native` holds the croner job of each job, by the job's identity.
+ */
+export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>> {
+  readonly #crons = new Map<string, Cron>();
+  readonly #jobs: SchedulerProviderJob[] = [];
+  readonly #options: CronOptions;
+
+  /** The setup of a croner provider: `.croner(...)`, `.scheduler(...)`, `.attach()`. */
+  static create(name?: string): CronerSetup {
+    const factory: ProviderFactory<CronerProvider, CronerSetupOptions> = (o, n) =>
+      new CronerProvider(n, o);
+    return new CronerSetup(name, factory);
+  }
+
+  protected constructor(name: string | undefined, options: Readonly<CronerSetupOptions>) {
+    super('croner', name, options.scheduler);
+    const given = OWNED.filter((key) => options.croner?.[key] !== undefined);
+    if (given.length > 0) {
+      logger
+        .named('leyyo.scheduler.CronerProvider')
+        .warn('croner options are overridden by the leyyo scheduler', { options: given });
+    }
+    this.#options = Object.fromEntries(
+      Object.entries(options.croner ?? {}).filter(
+        ([key]) => !OWNED.includes(key as keyof CronOptions),
+      ),
+    );
+  }
+
+  /** The croner job of each job, by the job's identity; filled by `start`. */
+  get native(): ReadonlyMap<string, Cron> {
+    return this.#crons;
+  }
+
+  /**
+   * Checks a pattern with croner.
+   * @throws {DeveloperError} `leyyo.scheduler.invalid-pattern`.
+   */
+  check(pattern: string, timezone: string): void {
+    try {
+      new Cron(pattern, { ...this.#options, timezone, paused: true }).stop();
+    } catch (e) {
+      throw DeveloperError.from(e, `Invalid cron pattern: ${pattern}`, {
+        $code: 'leyyo.scheduler.invalid-pattern',
+        pattern,
+        timezone,
+      });
+    }
+  }
+
+  /** Adds a job; it is timed from `start`. */
+  addJob(job: SchedulerProviderJob): void {
+    this.#jobs.push(job);
+  }
+
+  /** Starts a croner job for every job. */
+  start(): void {
+    for (const job of this.#jobs) {
+      // croner calls back with the time of the call; the time of the pattern is the run it
+      // planned, read before each call.
+      let planned: Date | null = null;
+      const cron = new Cron(
+        job.pattern,
+        { ...this.#options, timezone: job.timezone, protect: false, catch: false, paused: true },
+        (self) => {
+          const at = planned ?? new Date();
+          planned = self.nextRun();
+          job.due(at);
+        },
+      );
+      planned = cron.nextRun();
+      cron.resume();
+      this.#crons.set(job.id, cron);
+    }
+  }
+
+  /** Stops every croner job; none is due after it. */
+  stop(): void {
+    for (const cron of this.#crons.values()) {
+      cron.stop();
+    }
+    this.#crons.clear();
+  }
+}

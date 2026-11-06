@@ -1,0 +1,36 @@
+# Later phases
+
+Postponed on 2026-11-06 while designing (see `design.md`).
+
+## Phase 2
+
+- **Resuming** (decided 2026-11-06; a heavy topic): a run gets the last progress of the previous,
+  unfinished run (`ctx.previous?.progress.key`) and may go on from there. Until then a job starts
+  from the beginning and finds its own place (e.g. "the invoices not sent yet").
+
+## Phase 3
+
+- **`misfirePolicy: 'run-once'`** (decided 2026-11-06): a time missed while every pod was down is
+  run once at start (trigger `misfire`); needs a store. Phase 1 has only `'skip'`.
+
+## Later
+
+- **Live progress**: no WebSocket or SSE in the first phase; the panel polls the status endpoint.
+  The notifier interface has a throttled `progressed` event from the start, with no user. Later
+  `@leyyo/scheduler-ws` (once the `ws` area of leyyo exists) or an SSE endpoint in
+  `@leyyo/scheduler-http`.
+- **Metrics**: `scheduler_runs_total{job, status}`, `scheduler_run_duration_seconds{job}`,
+  `scheduler_run_errors_total{job, name}`, with the infra / OpenTelemetry phase.
+- **At least once**: a run whose pod died is taken over by another pod (heartbeat and an expiring
+  claim); today it is "at most once" and the run can only be cleared to `abandoned`.
+- **Document store**: the store on leyyo/document-mono (Couchbase `insert` fails on an existing
+  key).
+- **Kubernetes CronJob provider** (the third provider, decided 2026-11-06): `@leyyo/scheduler-k8s`.
+  A CronJob starts the service's image in a "one job" mode (the job's FQN in its env): the
+  application starts, runs that job, records it and exits, like the AWS Lambda server provider.
+  Heavy jobs leave the API pods; overlap and misfires are largely Kubernetes's
+  (`concurrencyPolicy: Forbid`, `startingDeadlineSeconds`). The pattern lives in code and in the
+  yaml: `leyyo generate` writes the CronJob yaml from the patterns. Depends on the devops topic
+  (the Helm chart). The base is kept ready for it (`design.md`, section 3.2).
+- **Kubernetes**: `terminationGracePeriodSeconds` longer than the scheduler's `shutdownWaitMs`
+  (30 s by default); a to-do of the devops topic.
