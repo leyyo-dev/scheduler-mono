@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-broker",
-  "version": "4.1.1",
+  "version": "4.1.2",
   "description": "The broker plug of the Leyyo scheduler: run events out and commands in, on a broker of @leyyo/broker",
   "keywords": [
     "leyyo",
@@ -55,13 +55,13 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^4.1.51",
-    "@leyyo/broker": "^4.1.0",
+    "@leyyo/core": "^4.1.53",
+    "@leyyo/broker": "^4.1.12",
     "@leyyo/scheduler": "^4.1.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.51",
-    "@leyyo/broker": "^4.1.10",
+    "@leyyo/core": "^4.1.53",
+    "@leyyo/broker": "^4.1.12",
     "@leyyo/scheduler": "*"
   }
 }

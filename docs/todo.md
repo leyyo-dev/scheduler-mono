@@ -15,6 +15,12 @@ Postponed on 2026-11-06 while designing (see `design.md`).
 
 ## Later
 
+- **Instances made while running** (2026-11-06): plugs are resolved at start, so a connection
+  attached later (one per tenant, made on demand) cannot be given by name. Open: a factory or a
+  callback in place of the reference (`store: (job) => sqlSchedulerStore(sqls.get(...))`), or a
+  lookup at each use.
+- **HTTP client by name** (2026-11-06): once http-mono has its pool of clients (`prv.6.4`),
+  `httpSchedulerNotifier` takes a name too (`find: (name) => httpClients.find(name)`).
 - **Live progress**: no WebSocket or SSE in the first phase; the panel polls the status endpoint.
   The notifier interface has a throttled `progressed` event from the start, with no user. Later
   `@leyyo/scheduler-ws` (once the `ws` area of leyyo exists) or an SSE endpoint in
