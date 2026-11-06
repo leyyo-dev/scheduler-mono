@@ -20,7 +20,7 @@ import {
   RunNotStuckError,
   RunTimeoutError,
 } from './errors.ts';
-import { cronCall } from './cron-call.ts';
+import { cronCall } from './cron-call.ctx.ts';
 import { BaseScheduler, schedulerDef, type JobOptions, type SchedulerContext } from './job.ts';
 import type { SchedulerExtension } from './extension.ts';
 import type { SchedulerNotifier } from './notifier.ts';
