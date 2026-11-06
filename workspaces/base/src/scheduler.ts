@@ -20,6 +20,7 @@ import {
   RunNotStuckError,
   RunTimeoutError,
 } from './errors.ts';
+import { cronCall } from './cron-call.ts';
 import { BaseScheduler, schedulerDef, type JobOptions, type SchedulerContext } from './job.ts';
 import type { SchedulerExtension } from './extension.ts';
 import type { SchedulerNotifier } from './notifier.ts';
@@ -684,6 +685,13 @@ export class SchedulerEngine {
       .invoke(ctx, () => {
         if (asl.isActive) {
           asl.setCorrelationId(base.correlationId);
+          // The call fields of the run (`ctx.9`), all or none.
+          cronCall.setAll({
+            job: base.job,
+            runId: base.runId,
+            attempt: 1,
+            scheduledAt: base.scheduledAt.toISOString(),
+          });
         }
       })
       .then(async (result) => {

@@ -243,6 +243,10 @@ its pattern and time zone; disabled jobs are listed as such.
 
 - Runs in its own `cron` context; the middleware and duration thresholds of the `cron` context
   apply.
+- Its call fields (`ctx.9`) are written with one `setAll` when it starts: `cronCall` of the
+  rule set `leyyo.scheduler.CronCall` (`job`, `runId`, `attempt` (1, no retries yet),
+  `scheduledAt` in ISO 8601 UTC), `cron` only, never propagated; the core adds
+  `callHandler.name`. A run triggered through a broker or HTTP is still a `cron` call with them.
 - The correlation id is the `runId`. A run triggered from the panel (over HTTP) takes the
   request's `Correlation-Id` instead, so the click and the job's last log line share one id.
 - `maxConcurrency` (setup option) limits the runs of the process; a due run waits for a place, and

@@ -1,6 +1,7 @@
 import './guard.ts';
 import './literals.ts';
 
+export { cronCall, type CronCallFields } from './cron-call.ts';
 export {
   DryRunRefusedError,
   JobNotFoundError,

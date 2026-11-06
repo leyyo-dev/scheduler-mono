@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { asl } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
 import { MemoryBroker } from '@leyyo/broker/testing';
 import {
   BaseScheduler,
+  cronCall,
   Scheduler,
   scheduler,
   SchedulerProvider,
@@ -45,11 +47,17 @@ class IdleProvider extends SchedulerProvider<undefined> {
 }
 
 let runs = 0;
+let seen: { kind: string | undefined; job: string | undefined; runId: string | undefined } = {
+  kind: undefined,
+  job: undefined,
+  runId: undefined,
+};
 
 @Scheduler()
 class ReportScheduler extends BaseScheduler<{ runs: number }, { note?: string }> {
   override run(): Promise<{ runs: number }> {
     runs++;
+    seen = { kind: asl.kind, job: cronCall.job, runId: cronCall.runId };
     return Promise.resolve({ runs });
   }
 }
@@ -122,6 +130,8 @@ describe('[2.2] the commands', () => {
     expect(items).toHaveLength(1);
     expect(items[0]?.trigger).toBe('manual');
     expect(items[0]?.payload).toEqual({ note: 'by hand' });
+    // Taken from a broker, the run still is a cron call with its own fields (ctx.9).
+    expect(seen).toEqual({ kind: 'cron', job: 'ReportScheduler', runId: items[0]?.runId });
   });
 
   it('[2.2.2] a pause and a resume reach the job', async () => {
