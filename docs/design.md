@@ -388,9 +388,12 @@ their patterns and time zones (from the `scheduler` stereotype and the manifest)
 
 ## 11. Metrics
 
-Names and labels decided here, built with the infra / OpenTelemetry phase:
+Built 2026-11-07 (`schedulerMetrics`, through `@leyyo/app-infra`; `nam.10`):
 `scheduler_runs_total{job, status}`, `scheduler_run_duration_seconds{job}`,
-`scheduler_run_errors_total{job, name}` (`nam.10`).
+`scheduler_run_errors_total{job, name}`. `job` is the job's id, `status` its final `RunStatus`
+(skipped and abandoned runs included), `name` an error's class name. The duration and the errors
+are measured for executed runs only (not for skipped or cleared ones); the errors are those of
+`errorCount`.
 
 ## 12. Adapting it
 

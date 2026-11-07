@@ -13,6 +13,7 @@ export { ErrorModeItems, type ErrorMode } from './error-mode.ts';
 export type { SchedulerExtension } from './extension.ts';
 export { SchedulerHost } from './host.ts';
 export { BaseScheduler, Scheduler, type JobOptions, type SchedulerContext } from './job.ts';
+export { schedulerMetrics, type MetricFactory, type SchedulerMetrics } from './metrics.ts';
 export { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
 export type { SchedulerNotifier } from './notifier.ts';
 export { plugs, type PlugKind, type PlugRef } from './plug.ts';

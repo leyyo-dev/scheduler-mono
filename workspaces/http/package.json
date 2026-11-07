@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-http",
-  "version": "4.1.4",
+  "version": "4.1.5",
   "description": "The HTTP plug of the Leyyo scheduler: a notifier that calls a service, and the endpoints of the remote control",
   "keywords": [
     "leyyo",

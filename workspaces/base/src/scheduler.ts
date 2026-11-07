@@ -33,6 +33,7 @@ import type {
   SchedulerProgress,
   SchedulerResult,
 } from './run.ts';
+import { schedulerMetrics } from './metrics.ts';
 import { runIds } from './run-ids.ts';
 import type { RunStatus } from './run-status.ts';
 import type { RunTrigger } from './run-trigger.ts';
@@ -729,7 +730,7 @@ export class SchedulerEngine {
           },
           ctx,
           // The error that ended the run counts too, unless it was added with `ctx.addError`.
-          ctx.errors.includes(result.error) ? 0 : 1,
+          ctx.errors.includes(result.error) ? undefined : result.error,
         );
       })
       .finally(() => {
@@ -752,7 +753,7 @@ export class SchedulerEngine {
     run: ActiveRun,
     end: { status: RunStatus; result?: SchedulerResult | undefined; error?: RunError },
     ctx?: RunContext,
-    extraErrors = 0,
+    endingError?: BaseError,
   ): Promise<void> {
     if (run.isClosed) {
       return;
@@ -767,12 +768,17 @@ export class SchedulerEngine {
       status: end.status,
       finishedAt,
       durationMs: finishedAt.getTime() - run.record.startedAt.getTime(),
-      errorCount: (ctx?.errors.length ?? 0) + extraErrors,
+      errorCount: (ctx?.errors.length ?? 0) + (endingError === undefined ? 0 : 1),
       ...(end.result === undefined ? {} : { result: end.result }),
       ...(end.error === undefined ? {} : { error: end.error }),
       ...(progress === undefined ? {} : { progress }),
     };
     await this.#write(run.record);
+    const errorNames = [
+      ...(ctx?.errors ?? []),
+      ...(endingError === undefined ? [] : [endingError]),
+    ].map((e) => e.name);
+    schedulerMetrics.executed(run.record.job, (run.record.durationMs ?? 0) / 1000, errorNames);
     log.info('run finished', {
       job: run.record.job,
       runId: run.record.runId,
@@ -794,6 +800,9 @@ export class SchedulerEngine {
   }
 
   async #notify(event: 'started' | 'finished', record: RunRecord): Promise<void> {
+    if (event === 'finished') {
+      schedulerMetrics.finished(record.job, record.status);
+    }
     for (const notifier of this.#getSettings().notifiers) {
       try {
         await notifier[event]?.(record);

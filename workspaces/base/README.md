@@ -60,3 +60,19 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 `SchedulerHost` mounts and starts the jobs when the application is ready and drains them at
 shutdown. `@leyyo/scheduler/testing` has `schedulerTesting.run(Job)` and `schedulerSuite`, the tests
 every timing provider passes. The design is in `docs/design.md` of the monorepo.
+
+## Metrics
+
+When the application has imported `@leyyo/app-infra`, `SchedulerHost` attaches `schedulerMetrics`,
+which measures the runs on the metrics endpoint:
+
+| Metric                           | Labels          |
+| -------------------------------- | --------------- |
+| `scheduler_runs_total`           | `job`, `status` |
+| `scheduler_run_duration_seconds` | `job`           |
+| `scheduler_run_errors_total`     | `job`, `name`   |
+
+`job` is the job's id and `status` the final status of a run (`success`, `partial`, `failed`,
+`timeout`, `skipped`, `interrupted`, `abandoned`). The duration and the errors (by class name,
+those of `errorCount`) are measured for runs that were executed. Without `@leyyo/app-infra`
+nothing is measured.

@@ -25,8 +25,6 @@ Postponed on 2026-11-06 while designing (see `design.md`).
   The notifier interface has a throttled `progressed` event from the start, with no user. Later
   `@leyyo/scheduler-ws` (once the `ws` area of leyyo exists) or an SSE endpoint in
   `@leyyo/scheduler-http`.
-- **Metrics**: `scheduler_runs_total{job, status}`, `scheduler_run_duration_seconds{job}`,
-  `scheduler_run_errors_total{job, name}`, with the infra / OpenTelemetry phase.
 - **At least once**: a run whose pod died is taken over by another pod (heartbeat and an expiring
   claim); today it is "at most once" and the run can only be cleared to `abandoned`.
 - **Document store**: the store on leyyo/document-mono (Couchbase `insert` fails on an existing
