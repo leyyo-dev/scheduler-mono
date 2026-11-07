@@ -16,12 +16,12 @@ const format = (bytes: Buffer): string => {
 class RunIds {
   /** The id of the run of a job at the time of its pattern. */
   scheduled(job: string, scheduledAt: Date): string {
-    return this.#nameBased(`${job}@${scheduledAt.toISOString()}`);
+    return this._nameBased(`${job}@${scheduledAt.toISOString()}`);
   }
 
   /** The id of the start run of a job in one version of the application. */
   start(job: string, version: string): string {
-    return this.#nameBased(`${job}@start:${version}`);
+    return this._nameBased(`${job}@start:${version}`);
   }
 
   /** A new id, ordered by time. */
@@ -33,7 +33,7 @@ class RunIds {
     return format(bytes);
   }
 
-  #nameBased(name: string): string {
+  private _nameBased(name: string): string {
     const hash = createHash('sha1').update(NAMESPACE).update(name, 'utf8').digest();
     const bytes = hash.subarray(0, 16);
     bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;

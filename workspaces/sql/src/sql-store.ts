@@ -123,18 +123,18 @@ const time = (value: unknown): Date | undefined =>
  * `scheduler_controls`. A run's id is its primary key, so of two pods the first insert wins.
  */
 class SqlSchedulerStore implements SchedulerStore {
-  readonly #ref: PlugRef<SqlDatabase>;
-  readonly #shouldCreateTables: boolean;
-  #db: SqlDatabase | undefined;
-  #dialect: Dialect | undefined;
+  private readonly _ref: PlugRef<SqlDatabase>;
+  private readonly _shouldCreateTables: boolean;
+  private _db: SqlDatabase | undefined;
+  private _dialect: Dialect | undefined;
 
   constructor(ref: PlugRef<SqlDatabase>, options: SqlSchedulerStoreOptions) {
-    this.#ref = ref;
-    this.#shouldCreateTables = options.shouldCreateTables ?? false;
+    this._ref = ref;
+    this._shouldCreateTables = options.shouldCreateTables ?? false;
   }
 
   get name(): string {
-    return `sql:${this.#db?.name ?? (typeof this.#ref === 'string' ? this.#ref : '?')}`;
+    return `sql:${this._db?.name ?? (typeof this._ref === 'string' ? this._ref : '?')}`;
   }
 
   /**
@@ -143,7 +143,7 @@ class SqlSchedulerStore implements SchedulerStore {
    * `leyyo.scheduler.sql.unsupported-database`, `leyyo.scheduler.sql.missing-tables`.
    */
   async open(): Promise<void> {
-    const db = plugs.resolve(this.#ref, {
+    const db = plugs.resolve(this._ref, {
       kind: 'SQL connection',
       find: (name) => sqls.find(name),
       is: (value): value is SqlDatabase => value instanceof SqlDatabase,
@@ -156,10 +156,10 @@ class SqlSchedulerStore implements SchedulerStore {
         { database: db.name, tech: db.tech },
       );
     }
-    this.#db = db;
-    this.#dialect = dialect;
-    if (this.#shouldCreateTables) {
-      for (const statement of this.#ddl(dialect)) {
+    this._db = db;
+    this._dialect = dialect;
+    if (this._shouldCreateTables) {
+      for (const statement of this._ddl(dialect)) {
         await db.execute(statement);
       }
       return;
@@ -180,8 +180,8 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   async claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome> {
-    const { db, dialect } = this.#ready();
-    const values = this.#values(record, dialect);
+    const { db, dialect } = this._ready();
+    const values = this._values(record, dialect);
     const n = values.length;
     // One statement: the record is `running`, or `skipped` (overlap) when another run of the job
     // is still going with a fresh heartbeat; a taken run id inserts nothing.
@@ -218,29 +218,29 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   async update(record: RunRecord): Promise<void> {
-    const { db, dialect } = this.#ready();
+    const { db, dialect } = this._ready();
     const updates = COLUMNS.filter((c) => c !== 'run_id').map((c) => `${c} = excluded.${c}`);
     const sql =
       `INSERT INTO scheduler_runs (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
       `ON CONFLICT (run_id) DO UPDATE SET ${updates.join(', ')}`;
-    await db.execute(sql, this.#values(record, dialect));
+    await db.execute(sql, this._values(record, dialect));
   }
 
   async findRun(runId: string): Promise<RunRecord | undefined> {
-    const { db, dialect } = this.#ready();
+    const { db, dialect } = this._ready();
     const { rows } = await db.execute<Row>(
       `SELECT ${COLUMNS.join(', ')} FROM scheduler_runs WHERE run_id = ${dialect.param(1)}`,
       [runId],
     );
     const row = rows[0];
-    return row === undefined ? undefined : this.#record(row);
+    return row === undefined ? undefined : this._record(row);
   }
 
   async listRuns(
     job: string,
     page: { readonly limit: number; readonly offset: number },
   ): Promise<RunPage> {
-    const { db, dialect } = this.#ready();
+    const { db, dialect } = this._ready();
     const { rows } = await db.execute<Row>(
       `SELECT ${COLUMNS.join(', ')} FROM scheduler_runs WHERE job = ${dialect.param(1)} ` +
         `ORDER BY started_at DESC LIMIT ${dialect.param(2)} OFFSET ${dialect.param(3)}`,
@@ -251,13 +251,13 @@ class SqlSchedulerStore implements SchedulerStore {
       [job],
     );
     return {
-      items: rows.map((r) => this.#record(r)),
+      items: rows.map((r) => this._record(r)),
       total: Number(counted.rows[0]?.total ?? 0),
     };
   }
 
   async findControl(job: string): Promise<JobControl | undefined> {
-    const { db, dialect } = this.#ready();
+    const { db, dialect } = this._ready();
     const { rows } = await db.execute<ControlRow>(
       `SELECT pause FROM scheduler_controls WHERE job = ${dialect.param(1)}`,
       [job],
@@ -282,7 +282,7 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   async setControl(job: string, control: JobControl): Promise<void> {
-    const { db, dialect } = this.#ready();
+    const { db, dialect } = this._ready();
     await db.execute(
       `INSERT INTO scheduler_controls (job, pause, updated_at) VALUES (${dialect.param(1)}, ${dialect.param(2)}, ${dialect.param(3)}) ` +
         'ON CONFLICT (job) DO UPDATE SET pause = excluded.pause, updated_at = excluded.updated_at',
@@ -291,7 +291,7 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   async purge(before: Date): Promise<number> {
-    const { db, dialect } = this.#ready();
+    const { db, dialect } = this._ready();
     const { affected } = await db.execute(
       `DELETE FROM scheduler_runs WHERE started_at < ${dialect.param(1)}`,
       [dialect.toTime(before)],
@@ -299,17 +299,17 @@ class SqlSchedulerStore implements SchedulerStore {
     return affected;
   }
 
-  #ready(): { readonly db: SqlDatabase; readonly dialect: Dialect } {
-    if (this.#db === undefined || this.#dialect === undefined) {
+  private _ready(): { readonly db: SqlDatabase; readonly dialect: Dialect } {
+    if (this._db === undefined || this._dialect === undefined) {
       throw new DeveloperError(
         'leyyo.scheduler.sql.not-open',
         'The SQL store is used before the scheduler opened it',
       );
     }
-    return { db: this.#db, dialect: this.#dialect };
+    return { db: this._db, dialect: this._dialect };
   }
 
-  #values(record: RunRecord, dialect: Dialect): unknown[] {
+  private _values(record: RunRecord, dialect: Dialect): unknown[] {
     return [
       record.runId,
       record.job,
@@ -334,7 +334,7 @@ class SqlSchedulerStore implements SchedulerStore {
     ];
   }
 
-  #record(row: Row): RunRecord {
+  private _record(row: Row): RunRecord {
     const optional = <T>(key: string, value: T | undefined): Partial<Record<string, T>> =>
       value === undefined ? {} : { [key]: value };
     return {
@@ -361,7 +361,7 @@ class SqlSchedulerStore implements SchedulerStore {
     };
   }
 
-  #ddl(dialect: Dialect): string[] {
+  private _ddl(dialect: Dialect): string[] {
     return [
       'CREATE TABLE IF NOT EXISTS scheduler_runs (' +
         'run_id TEXT PRIMARY KEY, job TEXT NOT NULL, trigger_kind TEXT NOT NULL, ' +

@@ -56,19 +56,19 @@ export interface SchedulerStore {
  */
 class MemorySchedulerStore implements SchedulerStore {
   readonly name = 'memory';
-  readonly #runs = new Map<string, RunRecord>();
-  readonly #controls = new Map<string, JobControl>();
+  private readonly _runs = new Map<string, RunRecord>();
+  private readonly _controls = new Map<string, JobControl>();
 
   open(): Promise<void> {
     return Promise.resolve();
   }
 
   claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome> {
-    if (this.#runs.has(record.runId)) {
+    if (this._runs.has(record.runId)) {
       return Promise.resolve('taken');
     }
-    if (!options.canOverlap && this.#isRunning(record.job, options.staleBefore)) {
-      this.#runs.set(record.runId, {
+    if (!options.canOverlap && this._isRunning(record.job, options.staleBefore)) {
+      this._runs.set(record.runId, {
         ...record,
         status: 'skipped',
         skipReason: 'overlap',
@@ -77,24 +77,24 @@ class MemorySchedulerStore implements SchedulerStore {
       });
       return Promise.resolve('overlap');
     }
-    this.#runs.set(record.runId, record);
+    this._runs.set(record.runId, record);
     return Promise.resolve('claimed');
   }
 
   update(record: RunRecord): Promise<void> {
-    this.#runs.set(record.runId, record);
+    this._runs.set(record.runId, record);
     return Promise.resolve();
   }
 
   findRun(runId: string): Promise<RunRecord | undefined> {
-    return Promise.resolve(this.#runs.get(runId));
+    return Promise.resolve(this._runs.get(runId));
   }
 
   listRuns(
     job: string,
     page: { readonly limit: number; readonly offset: number },
   ): Promise<RunPage> {
-    const all = [...this.#runs.values()]
+    const all = [...this._runs.values()]
       .filter((r) => r.job === job)
       .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
     return Promise.resolve({
@@ -104,27 +104,27 @@ class MemorySchedulerStore implements SchedulerStore {
   }
 
   findControl(job: string): Promise<JobControl | undefined> {
-    return Promise.resolve(this.#controls.get(job));
+    return Promise.resolve(this._controls.get(job));
   }
 
   setControl(job: string, control: JobControl): Promise<void> {
-    this.#controls.set(job, control);
+    this._controls.set(job, control);
     return Promise.resolve();
   }
 
   purge(before: Date): Promise<number> {
     let count = 0;
-    for (const [runId, record] of this.#runs) {
+    for (const [runId, record] of this._runs) {
       if (record.startedAt < before) {
-        this.#runs.delete(runId);
+        this._runs.delete(runId);
         count++;
       }
     }
     return Promise.resolve(count);
   }
 
-  #isRunning(job: string, staleBefore: Date): boolean {
-    for (const r of this.#runs.values()) {
+  private _isRunning(job: string, staleBefore: Date): boolean {
+    for (const r of this._runs.values()) {
       if (
         r.job === job &&
         r.status === 'running' &&

@@ -121,31 +121,31 @@ const MESSAGE_LENGTH = 200;
 
 /** Waits for a free place when `maxConcurrency` is set. */
 class Slots {
-  #free: number;
-  readonly #waiting: (() => void)[] = [];
+  private _free: number;
+  private readonly _waiting: (() => void)[] = [];
 
   constructor(max: number | undefined) {
-    this.#free = max ?? Number.POSITIVE_INFINITY;
+    this._free = max ?? Number.POSITIVE_INFINITY;
   }
 
   get isFull(): boolean {
-    return this.#free <= 0;
+    return this._free <= 0;
   }
 
   async take(): Promise<void> {
-    if (this.#free > 0) {
-      this.#free--;
+    if (this._free > 0) {
+      this._free--;
       return;
     }
     await new Promise<void>((resolve) => {
-      this.#waiting.push(resolve);
+      this._waiting.push(resolve);
     });
   }
 
   give(): void {
-    const next = this.#waiting.shift();
+    const next = this._waiting.shift();
     if (next === undefined) {
-      this.#free++;
+      this._free++;
     } else {
       next();
     }
@@ -165,7 +165,7 @@ class RunContext implements SchedulerContext<unknown> {
   readonly errors: BaseError[] = [];
   readonly refs: (string | undefined)[] = [];
   progress: SchedulerProgress | undefined;
-  readonly #onError: 'stop' | 'continue';
+  private readonly _onError: 'stop' | 'continue';
 
   constructor(record: RunRecord, signal: AbortSignal, onError: 'stop' | 'continue') {
     this.job = record.job;
@@ -176,7 +176,7 @@ class RunContext implements SchedulerContext<unknown> {
     this.payload = record.payload;
     this.isDryRun = record.isDryRun;
     this.signal = signal;
-    this.#onError = onError;
+    this._onError = onError;
   }
 
   setProgress(progress: SchedulerProgress): void {
@@ -188,7 +188,7 @@ class RunContext implements SchedulerContext<unknown> {
     this.errors.push(error);
     this.refs.push(extra.ref);
     log.warn('run error', error, { job: this.job, runId: this.runId, ref: extra.ref });
-    if (this.#onError === 'stop') {
+    if (this._onError === 'stop') {
       throw error;
     }
   }
@@ -212,14 +212,14 @@ const toSecond = (date: Date): Date => new Date(Math.floor(date.getTime() / 1000
  * run in its own `cron` context, recorded and sent to the notifiers.
  */
 export class SchedulerEngine {
-  readonly #jobs = new Map<string, MountedJob>();
-  readonly #active = new Set<ActiveRun>();
-  #settings: Settings | undefined;
-  #slots: Slots | undefined;
-  #opened: Promise<void> | undefined;
-  #provider: SchedulerProvider | undefined;
-  #isDraining = false;
-  #lastPurgeAt = 0;
+  private readonly _jobs = new Map<string, MountedJob>();
+  private readonly _active = new Set<ActiveRun>();
+  private _settings: Settings | undefined;
+  private _slots: Slots | undefined;
+  private _opened: Promise<void> | undefined;
+  private _provider: SchedulerProvider | undefined;
+  private _isDraining = false;
+  private _lastPurgeAt = 0;
 
   /**
    * Compiles every job (or the given ones) and checks them; the lifecycle does it when the
@@ -232,7 +232,7 @@ export class SchedulerEngine {
     const classes = options.jobs ?? registry.classesBy(schedulerDef);
     for (const cls of classes) {
       const id = nameOf(cls);
-      const known = this.#jobs.get(id);
+      const known = this._jobs.get(id);
       if (known !== undefined && known.cls !== cls) {
         throw setupError(
           'leyyo.scheduler.duplicate-job',
@@ -241,10 +241,10 @@ export class SchedulerEngine {
         );
       }
       if (known === undefined) {
-        this.#jobs.set(id, this.#compile(cls, id));
+        this._jobs.set(id, this._compile(cls, id));
       }
     }
-    const timed = [...this.#jobs.values()].filter((j) => j.isEnabled && j.pattern !== undefined);
+    const timed = [...this._jobs.values()].filter((j) => j.isEnabled && j.pattern !== undefined);
     const found = provider.find(SchedulerProvider);
     if (timed.length > 0 && found === undefined) {
       throw setupError(
@@ -256,9 +256,9 @@ export class SchedulerEngine {
     for (const job of timed) {
       found?.check(job.pattern ?? '', job.timezone);
     }
-    this.#provider = found;
+    this._provider = found;
     log.info('jobs', {
-      jobs: [...this.#jobs.values()].map((j) => ({
+      jobs: [...this._jobs.values()].map((j) => ({
         job: j.id,
         pattern: j.pattern,
         timezone: j.timezone,
@@ -269,26 +269,26 @@ export class SchedulerEngine {
 
   /** Opens the store and the notifiers, starts timing and runs the start jobs (after `mount`). */
   async start(): Promise<void> {
-    await this.#open();
-    const timing = this.#provider;
+    await this._open();
+    const timing = this._provider;
     if (timing !== undefined) {
-      for (const job of this.#jobs.values()) {
+      for (const job of this._jobs.values()) {
         if (job.isEnabled && job.pattern !== undefined) {
           timing.addJob({
             id: job.id,
             pattern: job.pattern,
             timezone: job.timezone,
             due: (at) => {
-              void this.#run(job, 'schedule', toSecond(at), runIds.scheduled(job.id, toSecond(at)));
+              void this._run(job, 'schedule', toSecond(at), runIds.scheduled(job.id, toSecond(at)));
             },
           });
         }
       }
       timing.start();
     }
-    for (const job of this.#jobs.values()) {
+    for (const job of this._jobs.values()) {
       if (job.isEnabled && job.options.shouldRunOnStart === true) {
-        void this.#run(job, 'start', toSecond(new Date()), this.#startId(job));
+        void this._run(job, 'start', toSecond(new Date()), this._startId(job));
       }
     }
   }
@@ -298,10 +298,10 @@ export class SchedulerEngine {
    * going is recorded `interrupted`.
    */
   async drain(): Promise<void> {
-    this.#isDraining = true;
-    this.#provider?.stop();
-    if (this.#opened !== undefined) {
-      for (const extension of this.#getSettings().extensions) {
+    this._isDraining = true;
+    this._provider?.stop();
+    if (this._opened !== undefined) {
+      for (const extension of this._getSettings().extensions) {
         try {
           await extension.close?.();
         } catch (e) {
@@ -309,11 +309,11 @@ export class SchedulerEngine {
         }
       }
     }
-    const active = [...this.#active];
+    const active = [...this._active];
     for (const run of active) {
       run.controller.abort();
     }
-    const waitMs = this.#getSettings().shutdownWaitMs;
+    const waitMs = this._getSettings().shutdownWaitMs;
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
       Promise.allSettled(active.map((r) => r.done)),
@@ -322,8 +322,8 @@ export class SchedulerEngine {
       }),
     ]);
     clearTimeout(timer);
-    for (const run of this.#active) {
-      await this.#close(run, { status: 'interrupted' });
+    for (const run of this._active) {
+      await this._close(run, { status: 'interrupted' });
     }
   }
 
@@ -334,16 +334,16 @@ export class SchedulerEngine {
    * @throws {ServiceUnavailableError} while the application drains.
    */
   trigger(target: AnyClass | string, options: TriggerOptions = {}): TriggeredRun {
-    const job = this.#find(target);
+    const job = this._find(target);
     if (options.isDryRun === true && job.options.canDryRun !== true) {
       throw new DryRunRefusedError({ job: job.id });
     }
-    if (this.#isDraining) {
+    if (this._isDraining) {
       throw new ServiceUnavailableError('The application is shutting down', { job: job.id });
     }
     const runId = runIds.manual();
-    const finished = this.#run(job, 'manual', new Date(), runId, options).then(
-      (record) => record ?? this.#fail(job, runId),
+    const finished = this._run(job, 'manual', new Date(), runId, options).then(
+      (record) => record ?? this._fail(job, runId),
     );
     return { runId, finished };
   }
@@ -353,15 +353,15 @@ export class SchedulerEngine {
    * @throws {JobNotFoundError}
    */
   async pause(target: AnyClass | string, options: PauseOptions): Promise<void> {
-    const job = this.#find(target);
-    await this.#open();
+    const job = this._find(target);
+    await this._open();
     const pause: JobPause = {
       reason: options.reason,
       at: new Date(),
       ...(options.until === undefined ? {} : { until: options.until }),
       ...(options.by === undefined ? {} : { by: options.by }),
     };
-    await this.#getSettings().store.setControl(job.id, { pause });
+    await this._getSettings().store.setControl(job.id, { pause });
     log.info('job paused', { job: job.id, ...pause });
   }
 
@@ -370,9 +370,9 @@ export class SchedulerEngine {
    * @throws {JobNotFoundError}
    */
   async resume(target: AnyClass | string): Promise<void> {
-    const job = this.#find(target);
-    await this.#open();
-    await this.#getSettings().store.setControl(job.id, {});
+    const job = this._find(target);
+    await this._open();
+    await this._getSettings().store.setControl(job.id, {});
     log.info('job resumed', { job: job.id });
   }
 
@@ -382,15 +382,15 @@ export class SchedulerEngine {
    * @throws {RunNotStuckError} for a finished run, or one whose heartbeat is fresh.
    */
   async clear(runId: string): Promise<RunRecord> {
-    await this.#open();
-    const settings = this.#getSettings();
+    await this._open();
+    const settings = this._getSettings();
     const record = await settings.store.findRun(runId);
     if (record === undefined) {
       throw new RunNotFoundError({ runId });
     }
     if (
       record.status !== 'running' ||
-      (record.heartbeatAt ?? record.startedAt) >= this.#staleBefore()
+      (record.heartbeatAt ?? record.startedAt) >= this._staleBefore()
     ) {
       throw new RunNotStuckError({ runId, status: record.status });
     }
@@ -402,7 +402,7 @@ export class SchedulerEngine {
       durationMs: now.getTime() - record.startedAt.getTime(),
     };
     await settings.store.update(cleared);
-    await this.#notify('finished', cleared);
+    await this._notify('finished', cleared);
     log.info('run cleared', { job: record.job, runId });
     return cleared;
   }
@@ -412,9 +412,9 @@ export class SchedulerEngine {
    * @throws {JobNotFoundError}
    */
   async state(target: AnyClass | string): Promise<JobState> {
-    const job = this.#find(target);
-    await this.#open();
-    const store = this.#getSettings().store;
+    const job = this._find(target);
+    await this._open();
+    const store = this._getSettings().store;
     const control: JobControl = (await store.findControl(job.id)) ?? {};
     const { items } = await store.listRuns(job.id, { limit: 1, offset: 0 });
     const last = items[0];
@@ -422,7 +422,7 @@ export class SchedulerEngine {
       job: job.id,
       timezone: job.timezone,
       isEnabled: job.isEnabled,
-      isPaused: this.#isPaused(control),
+      isPaused: this._isPaused(control),
       ...(job.options.description === undefined ? {} : { description: job.options.description }),
       ...(job.pattern === undefined ? {} : { pattern: job.pattern }),
       ...(control.pause === undefined ? {} : { pause: control.pause }),
@@ -438,32 +438,32 @@ export class SchedulerEngine {
     target: AnyClass | string,
     page: { readonly limit?: number; readonly offset?: number } = {},
   ): Promise<RunList> {
-    const job = this.#find(target);
-    await this.#open();
+    const job = this._find(target);
+    await this._open();
     const limit = Math.min(100, Math.max(1, Math.trunc(page.limit ?? 20)));
     const offset = Math.max(0, Math.trunc(page.offset ?? 0));
-    const { items, total } = await this.#getSettings().store.listRuns(job.id, { limit, offset });
+    const { items, total } = await this._getSettings().store.listRuns(job.id, { limit, offset });
     return { items, pagination: { limit, offset, total } };
   }
 
   /** The identities of the jobs mounted so far. */
   get jobs(): readonly string[] {
-    return [...this.#jobs.keys()];
+    return [...this._jobs.keys()];
   }
 
   /** Forgets the jobs, the runs and the settings, so a test starts again. Only for tests. */
   $testReset(): void {
-    this.#jobs.clear();
-    this.#active.clear();
-    this.#settings = undefined;
-    this.#slots = undefined;
-    this.#opened = undefined;
-    this.#provider = undefined;
-    this.#isDraining = false;
-    this.#lastPurgeAt = 0;
+    this._jobs.clear();
+    this._active.clear();
+    this._settings = undefined;
+    this._slots = undefined;
+    this._opened = undefined;
+    this._provider = undefined;
+    this._isDraining = false;
+    this._lastPurgeAt = 0;
   }
 
-  #compile(cls: AnyClass, id: string): MountedJob {
+  private _compile(cls: AnyClass, id: string): MountedJob {
     if (!(cls.prototype instanceof BaseScheduler)) {
       throw setupError('leyyo.scheduler.not-a-job', `@Scheduler ${id} must extend BaseScheduler`, {
         job: id,
@@ -487,25 +487,25 @@ export class SchedulerEngine {
     return { cls, id, options, pattern, timezone, isEnabled, plan: compileHandler(cls, 'run') };
   }
 
-  #find(target: AnyClass | string): MountedJob {
+  private _find(target: AnyClass | string): MountedJob {
     const id = typeof target === 'string' ? target : nameOf(target);
-    const known = this.#jobs.get(id);
+    const known = this._jobs.get(id);
     if (known !== undefined) {
       return known;
     }
     // A job not mounted yet (before start, or in a test) is compiled when first asked for.
     if (typeof target !== 'string' && registry.has(target, schedulerDef)) {
-      const job = this.#compile(target, id);
-      this.#jobs.set(id, job);
+      const job = this._compile(target, id);
+      this._jobs.set(id, job);
       return job;
     }
     throw new JobNotFoundError({ job: id });
   }
 
-  #getSettings(): Settings {
-    if (this.#settings === undefined) {
+  private _getSettings(): Settings {
+    if (this._settings === undefined) {
       const timing = provider.find(SchedulerProvider);
-      this.#settings = {
+      this._settings = {
         store: timing?.store ?? memorySchedulerStore(),
         notifiers: timing?.notifiers ?? [],
         extensions: timing?.extensions ?? [],
@@ -513,14 +513,14 @@ export class SchedulerEngine {
         shutdownWaitMs: timing?.shutdownWaitMs ?? 30_000,
         heartbeatMs: timing?.heartbeatMs ?? 10_000,
       };
-      this.#slots = new Slots(this.#settings.maxConcurrency);
+      this._slots = new Slots(this._settings.maxConcurrency);
     }
-    return this.#settings;
+    return this._settings;
   }
 
-  #open(): Promise<void> {
-    this.#opened ??= (async () => {
-      const settings = this.#getSettings();
+  private _open(): Promise<void> {
+    this._opened ??= (async () => {
+      const settings = this._getSettings();
       await settings.store.open();
       for (const notifier of settings.notifiers) {
         await notifier.open?.();
@@ -534,11 +534,11 @@ export class SchedulerEngine {
         extensions: settings.extensions.map((e) => e.name),
       });
     })();
-    return this.#opened;
+    return this._opened;
   }
 
   /** The id of a start run: one per version with a shared store, one per process without a version. */
-  #startId(job: MountedJob): string {
+  private _startId(job: MountedJob): string {
     const version = systemInfo.version;
     if (version === undefined) {
       log.warn('no application version; the start run is claimed per process', { job: job.id });
@@ -547,17 +547,17 @@ export class SchedulerEngine {
     return runIds.start(job.id, version);
   }
 
-  #staleBefore(): Date {
-    return new Date(Date.now() - 3 * this.#getSettings().heartbeatMs);
+  private _staleBefore(): Date {
+    return new Date(Date.now() - 3 * this._getSettings().heartbeatMs);
   }
 
-  #isPaused(control: JobControl): boolean {
+  private _isPaused(control: JobControl): boolean {
     const pause = control.pause;
     return pause !== undefined && (pause.until === undefined || pause.until > new Date());
   }
 
   /** A record that is not `running`, for skips. */
-  #skipped(base: RunRecord, reason: SkipReason): RunRecord {
+  private _skipped(base: RunRecord, reason: SkipReason): RunRecord {
     return {
       ...base,
       status: 'skipped',
@@ -567,18 +567,18 @@ export class SchedulerEngine {
     };
   }
 
-  async #run(
+  private async _run(
     job: MountedJob,
     trigger: RunTrigger,
     scheduledAt: Date,
     runId: string,
     options: TriggerOptions = {},
   ): Promise<RunRecord | undefined> {
-    if (this.#isDraining) {
+    if (this._isDraining) {
       return undefined;
     }
-    await this.#open();
-    const settings = this.#getSettings();
+    await this._open();
+    const settings = this._getSettings();
     const startedAt = new Date();
     const base: RunRecord = {
       job: job.id,
@@ -601,54 +601,54 @@ export class SchedulerEngine {
       try {
         control = await settings.store.findControl(job.id);
       } catch (e) {
-        return this.#storeDown(base, e);
+        return this._storeDown(base, e);
       }
-      if (control !== undefined && this.#isPaused(control)) {
-        const skipped = this.#skipped(base, 'paused');
-        await this.#write(skipped);
-        await this.#notify('finished', skipped);
+      if (control !== undefined && this._isPaused(control)) {
+        const skipped = this._skipped(base, 'paused');
+        await this._write(skipped);
+        await this._notify('finished', skipped);
         return skipped;
       }
     }
-    if (this.#slots?.isFull === true) {
+    if (this._slots?.isFull === true) {
       log.info('run waits for a free place', { job: job.id, runId });
     }
-    await this.#slots?.take();
+    await this._slots?.take();
     let outcome;
     try {
       outcome = await settings.store.claim(base, {
         canOverlap: job.options.canOverlap === true,
-        staleBefore: this.#staleBefore(),
+        staleBefore: this._staleBefore(),
       });
     } catch (e) {
-      this.#slots?.give();
-      return this.#storeDown(base, e);
+      this._slots?.give();
+      return this._storeDown(base, e);
     }
     if (outcome === 'taken') {
-      this.#slots?.give();
+      this._slots?.give();
       log.debug('run taken by another pod', { job: job.id, runId });
       return undefined;
     }
     if (outcome === 'overlap') {
-      this.#slots?.give();
-      const skipped = this.#skipped(base, 'overlap');
+      this._slots?.give();
+      const skipped = this._skipped(base, 'overlap');
       log.info('run skipped, the previous one is still going', { job: job.id, runId });
-      await this.#notify('finished', skipped);
+      await this._notify('finished', skipped);
       return skipped;
     }
-    await this.#notify('started', base);
-    return this.#execute(job, base);
+    await this._notify('started', base);
+    return this._execute(job, base);
   }
 
-  async #storeDown(base: RunRecord, e: unknown): Promise<RunRecord> {
-    const skipped = this.#skipped(base, 'store-down');
+  private async _storeDown(base: RunRecord, e: unknown): Promise<RunRecord> {
+    const skipped = this._skipped(base, 'store-down');
     log.error('run skipped, the store cannot be reached', e, { job: base.job, runId: base.runId });
-    await this.#notify('finished', skipped);
+    await this._notify('finished', skipped);
     return skipped;
   }
 
-  #execute(job: MountedJob, base: RunRecord): Promise<RunRecord> {
-    const settings = this.#getSettings();
+  private _execute(job: MountedJob, base: RunRecord): Promise<RunRecord> {
+    const settings = this._getSettings();
     const controller = new AbortController();
     const ctx = new RunContext(base, controller.signal, job.options.onError ?? 'stop');
     let resolveDone: (record: RunRecord) => void = () => undefined;
@@ -660,7 +660,7 @@ export class SchedulerEngine {
         resolveDone = resolve;
       }),
     };
-    this.#active.add(run);
+    this._active.add(run);
     const heartbeat = setInterval(() => {
       run.record = {
         ...run.record,
@@ -678,7 +678,7 @@ export class SchedulerEngine {
       timeout = setTimeout(() => {
         const error = new RunTimeoutError({ job: job.id, runId: base.runId, timeoutMs });
         controller.abort(error);
-        void this.#close(run, { status: 'timeout', error: runErrorOf(error, undefined) }, ctx);
+        void this._close(run, { status: 'timeout', error: runErrorOf(error, undefined) }, ctx);
       }, timeoutMs);
       timeout.unref();
     }
@@ -712,20 +712,20 @@ export class SchedulerEngine {
           const status: RunStatus = first === undefined ? 'success' : 'partial';
           const end = {
             status,
-            result: this.#resultOf(result.body),
+            result: this._resultOf(result.body),
             ...(first === undefined ? {} : { error: runErrorOf(first, ctx.refs[0]) }),
           };
-          await this.#close(run, end, ctx);
+          await this._close(run, end, ctx);
           return;
         }
         const error =
           first === undefined
             ? runErrorOf(result.error, undefined)
             : runErrorOf(first, ctx.refs[0]);
-        await this.#close(
+        await this._close(
           run,
           {
-            status: controller.signal.aborted && this.#isDraining ? 'interrupted' : 'failed',
+            status: controller.signal.aborted && this._isDraining ? 'interrupted' : 'failed',
             error,
           },
           ctx,
@@ -739,7 +739,7 @@ export class SchedulerEngine {
     return run.done;
   }
 
-  #resultOf(body: unknown): SchedulerResult | undefined {
+  private _resultOf(body: unknown): SchedulerResult | undefined {
     if (body === undefined || body === null) {
       return undefined;
     }
@@ -749,7 +749,7 @@ export class SchedulerEngine {
   }
 
   /** Makes a run's record final, once: writes it, frees its place, notifies. */
-  async #close(
+  private async _close(
     run: ActiveRun,
     end: { status: RunStatus; result?: SchedulerResult | undefined; error?: RunError },
     ctx?: RunContext,
@@ -759,8 +759,8 @@ export class SchedulerEngine {
       return;
     }
     run.isClosed = true;
-    this.#active.delete(run);
-    this.#slots?.give();
+    this._active.delete(run);
+    this._slots?.give();
     const finishedAt = new Date();
     const progress = ctx?.progress ?? run.record.progress;
     run.record = {
@@ -773,7 +773,7 @@ export class SchedulerEngine {
       ...(end.error === undefined ? {} : { error: end.error }),
       ...(progress === undefined ? {} : { progress }),
     };
-    await this.#write(run.record);
+    await this._write(run.record);
     const errorNames = [
       ...(ctx?.errors ?? []),
       ...(endingError === undefined ? [] : [endingError]),
@@ -787,23 +787,23 @@ export class SchedulerEngine {
       errorCount: run.record.errorCount,
       result: run.record.result,
     });
-    await this.#notify('finished', run.record);
-    await this.#purge();
+    await this._notify('finished', run.record);
+    await this._purge();
   }
 
-  async #write(record: RunRecord): Promise<void> {
+  private async _write(record: RunRecord): Promise<void> {
     try {
-      await this.#getSettings().store.update(record);
+      await this._getSettings().store.update(record);
     } catch (e) {
       log.error('run record not written', e, { job: record.job, runId: record.runId });
     }
   }
 
-  async #notify(event: 'started' | 'finished', record: RunRecord): Promise<void> {
+  private async _notify(event: 'started' | 'finished', record: RunRecord): Promise<void> {
     if (event === 'finished') {
       schedulerMetrics.finished(record.job, record.status);
     }
-    for (const notifier of this.#getSettings().notifiers) {
+    for (const notifier of this._getSettings().notifiers) {
       try {
         await notifier[event]?.(record);
       } catch (e) {
@@ -813,16 +813,16 @@ export class SchedulerEngine {
   }
 
   /** Removes runs older than 30 days, at most once a day, unless a notifier keeps the history. */
-  async #purge(): Promise<void> {
-    const settings = this.#getSettings();
+  private async _purge(): Promise<void> {
+    const settings = this._getSettings();
     const now = Date.now();
     if (
       settings.notifiers.some((n) => n.keepsHistory === true) ||
-      now - this.#lastPurgeAt < DAY_MS
+      now - this._lastPurgeAt < DAY_MS
     ) {
       return;
     }
-    this.#lastPurgeAt = now;
+    this._lastPurgeAt = now;
     try {
       const removed = await settings.store.purge(new Date(now - KEEP_DAYS * DAY_MS));
       if (removed > 0) {
@@ -834,7 +834,7 @@ export class SchedulerEngine {
   }
 
   /** A manual run that was not claimed cannot happen (its id is new); reported as a mistake. */
-  #fail(job: MountedJob, runId: string): never {
+  private _fail(job: MountedJob, runId: string): never {
     throw new DeveloperError(
       'leyyo.scheduler.run-lost',
       `The run ${runId} of ${job.id} was not claimed`,

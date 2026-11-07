@@ -42,9 +42,9 @@ export class NodeCronSetup extends SchedulerSetup<NodeCronProvider, NodeCronSetu
  */
 export class NodeCronProvider extends SchedulerProvider<NodeCron> {
   readonly native: NodeCron = nodeCron;
-  readonly #tasks = new Map<string, ScheduledTask>();
-  readonly #jobs: SchedulerProviderJob[] = [];
-  readonly #options: TaskOptions;
+  private readonly _tasks = new Map<string, ScheduledTask>();
+  private readonly _jobs: SchedulerProviderJob[] = [];
+  private readonly _options: TaskOptions;
 
   /** The setup of a node-cron provider: `.nodeCron(...)`, `.scheduler(...)`, `.attach()`. */
   static create(name?: string): NodeCronSetup {
@@ -60,7 +60,7 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
     if (given.length > 0) {
       log.warn('node-cron options are overridden by the leyyo scheduler', { options: given });
     }
-    this.#options = {
+    this._options = {
       ...Object.fromEntries(
         Object.entries(options.nodeCron ?? {}).filter(
           ([key]) => !OWNED.includes(key as keyof TaskOptions),
@@ -86,7 +86,7 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
 
   /** The node-cron task of each job, by the job's identity; filled by `start`. */
   get tasks(): ReadonlyMap<string, ScheduledTask> {
-    return this.#tasks;
+    return this._tasks;
   }
 
   /**
@@ -110,30 +110,30 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
 
   /** Adds a job; it is timed from `start`. */
   addJob(job: SchedulerProviderJob): void {
-    this.#jobs.push(job);
+    this._jobs.push(job);
   }
 
   /** Creates and starts a node-cron task for every job. */
   start(): void {
-    for (const job of this.#jobs) {
+    for (const job of this._jobs) {
       // node-cron gives the time of the pattern as `date`.
       const task = nodeCron.createTask(
         job.pattern,
         (context) => {
           job.due(context.date);
         },
-        { ...this.#options, timezone: job.timezone, name: job.id },
+        { ...this._options, timezone: job.timezone, name: job.id },
       );
       void task.start();
-      this.#tasks.set(job.id, task);
+      this._tasks.set(job.id, task);
     }
   }
 
   /** Destroys every task; none is due after it. */
   stop(): void {
-    for (const task of this.#tasks.values()) {
+    for (const task of this._tasks.values()) {
       void task.destroy();
     }
-    this.#tasks.clear();
+    this._tasks.clear();
   }
 }

@@ -79,33 +79,33 @@ const isText = (value: unknown): value is string => typeof value === 'string' &&
 class BrokerNotifier implements SchedulerNotifier {
   readonly name: string;
   readonly keepsHistory: boolean;
-  readonly #ref: PlugRef<Broker>;
-  #broker: Broker | undefined;
+  private readonly _ref: PlugRef<Broker>;
+  private _broker: Broker | undefined;
 
   constructor(ref: PlugRef<Broker>, options: BrokerNotifierOptions) {
-    this.#ref = ref;
+    this._ref = ref;
     this.name = `broker:${nameOf(ref)}`;
     this.keepsHistory = options.keepsHistory ?? false;
   }
 
   open(): Promise<void> {
     return Promise.resolve().then(() => {
-      this.#broker = plugs.resolve(this.#ref, brokerKind);
+      this._broker = plugs.resolve(this._ref, brokerKind);
     });
   }
 
   async started(record: RunRecord): Promise<void> {
-    await this.#publish(SCHEDULER_TOPICS.runStarted, record);
+    await this._publish(SCHEDULER_TOPICS.runStarted, record);
   }
 
   async finished(record: RunRecord): Promise<void> {
-    await this.#publish(SCHEDULER_TOPICS.runFinished, record);
+    await this._publish(SCHEDULER_TOPICS.runFinished, record);
   }
 
-  async #publish(topic: string, record: RunRecord): Promise<void> {
+  private async _publish(topic: string, record: RunRecord): Promise<void> {
     const service = systemInfo.serviceName;
     const data: RunEvent = service === undefined ? record : { ...record, service };
-    await (this.#broker ?? plugs.resolve(this.#ref, brokerKind)).publish(topic, {
+    await (this._broker ?? plugs.resolve(this._ref, brokerKind)).publish(topic, {
       key: record.job,
       data,
     });
@@ -119,44 +119,44 @@ class BrokerNotifier implements SchedulerNotifier {
  */
 class BrokerCommands implements SchedulerExtension {
   readonly name: string;
-  readonly #ref: PlugRef<Broker>;
-  readonly #subscriptions: Subscription[] = [];
+  private readonly _ref: PlugRef<Broker>;
+  private readonly _subscriptions: Subscription[] = [];
 
   constructor(ref: PlugRef<Broker>) {
-    this.#ref = ref;
+    this._ref = ref;
     this.name = `broker-commands:${nameOf(ref)}`;
   }
 
   async open(): Promise<void> {
-    const broker = plugs.resolve(this.#ref, brokerKind);
-    this.#subscriptions.push(
+    const broker = plugs.resolve(this._ref, brokerKind);
+    this._subscriptions.push(
       await broker.subscribe({
         topics: [SCHEDULER_TOPICS.triggerJob, SCHEDULER_TOPICS.clearRun],
         purpose: 'scheduler-commands',
-        handler: (message) => this.#handle(message),
+        handler: (message) => this._handle(message),
       }),
       await broker.subscribe({
         topics: [SCHEDULER_TOPICS.pauseJob, SCHEDULER_TOPICS.resumeJob],
         purpose: 'scheduler-controls',
         isBroadcast: true,
-        handler: (message) => this.#handle(message),
+        handler: (message) => this._handle(message),
       }),
     );
   }
 
   async close(): Promise<void> {
-    const subscriptions = this.#subscriptions.splice(0);
+    const subscriptions = this._subscriptions.splice(0);
     await Promise.allSettled(subscriptions.map((s) => s.stop()));
   }
 
-  async #handle(message: BrokerMessage): Promise<void> {
+  private async _handle(message: BrokerMessage): Promise<void> {
     const data = (message.data ?? {}) as Record<string, unknown>;
     try {
       switch (message.topic) {
         case SCHEDULER_TOPICS.triggerJob: {
           const command = data as Partial<TriggerJobCommand>;
           if (!isText(command.job)) {
-            this.#drop(message);
+            this._drop(message);
             return;
           }
           scheduler.trigger(command.job, {
@@ -169,12 +169,12 @@ class BrokerCommands implements SchedulerExtension {
         case SCHEDULER_TOPICS.pauseJob: {
           const command = data as Partial<PauseJobCommand>;
           if (!isText(command.job) || !isText(command.reason)) {
-            this.#drop(message);
+            this._drop(message);
             return;
           }
           const until = isText(command.until) ? new Date(command.until) : undefined;
           if (until !== undefined && Number.isNaN(until.getTime())) {
-            this.#drop(message);
+            this._drop(message);
             return;
           }
           await scheduler.pause(command.job, {
@@ -187,7 +187,7 @@ class BrokerCommands implements SchedulerExtension {
         case SCHEDULER_TOPICS.resumeJob: {
           const command = data as Partial<ResumeJobCommand>;
           if (!isText(command.job)) {
-            this.#drop(message);
+            this._drop(message);
             return;
           }
           await scheduler.resume(command.job);
@@ -196,7 +196,7 @@ class BrokerCommands implements SchedulerExtension {
         case SCHEDULER_TOPICS.clearRun: {
           const command = data as Partial<ClearRunCommand>;
           if (!isText(command.runId)) {
-            this.#drop(message);
+            this._drop(message);
             return;
           }
           await scheduler.clear(command.runId);
@@ -215,7 +215,7 @@ class BrokerCommands implements SchedulerExtension {
     }
   }
 
-  #drop(message: BrokerMessage): void {
+  private _drop(message: BrokerMessage): void {
     log.warn('malformed scheduler command dropped', { topic: message.topic });
   }
 }

@@ -32,9 +32,9 @@ export class CronerSetup extends SchedulerSetup<CronerProvider, CronerSetupOptio
  * may have seconds (6 fields). `native` holds the croner job of each job, by the job's identity.
  */
 export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>> {
-  readonly #crons = new Map<string, Cron>();
-  readonly #jobs: SchedulerProviderJob[] = [];
-  readonly #options: CronOptions;
+  private readonly _crons = new Map<string, Cron>();
+  private readonly _jobs: SchedulerProviderJob[] = [];
+  private readonly _options: CronOptions;
 
   /** The setup of a croner provider: `.croner(...)`, `.scheduler(...)`, `.attach()`. */
   static create(name?: string): CronerSetup {
@@ -51,7 +51,7 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
         .named('leyyo.scheduler.CronerProvider')
         .warn('croner options are overridden by the leyyo scheduler', { options: given });
     }
-    this.#options = Object.fromEntries(
+    this._options = Object.fromEntries(
       Object.entries(options.croner ?? {}).filter(
         ([key]) => !OWNED.includes(key as keyof CronOptions),
       ),
@@ -60,7 +60,7 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
 
   /** The croner job of each job, by the job's identity; filled by `start`. */
   get native(): ReadonlyMap<string, Cron> {
-    return this.#crons;
+    return this._crons;
   }
 
   /**
@@ -69,7 +69,7 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
    */
   check(pattern: string, timezone: string): void {
     try {
-      new Cron(pattern, { ...this.#options, timezone, paused: true }).stop();
+      new Cron(pattern, { ...this._options, timezone, paused: true }).stop();
     } catch (e) {
       throw DeveloperError.from(e, `Invalid cron pattern: ${pattern}`, {
         $code: 'leyyo.scheduler.invalid-pattern',
@@ -81,18 +81,18 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
 
   /** Adds a job; it is timed from `start`. */
   addJob(job: SchedulerProviderJob): void {
-    this.#jobs.push(job);
+    this._jobs.push(job);
   }
 
   /** Starts a croner job for every job. */
   start(): void {
-    for (const job of this.#jobs) {
+    for (const job of this._jobs) {
       // croner calls back with the time of the call; the time of the pattern is the run it
       // planned, read before each call.
       let planned: Date | null = null;
       const cron = new Cron(
         job.pattern,
-        { ...this.#options, timezone: job.timezone, protect: false, catch: false, paused: true },
+        { ...this._options, timezone: job.timezone, protect: false, catch: false, paused: true },
         (self) => {
           const at = planned ?? new Date();
           planned = self.nextRun();
@@ -101,15 +101,15 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
       );
       planned = cron.nextRun();
       cron.resume();
-      this.#crons.set(job.id, cron);
+      this._crons.set(job.id, cron);
     }
   }
 
   /** Stops every croner job; none is due after it. */
   stop(): void {
-    for (const cron of this.#crons.values()) {
+    for (const cron of this._crons.values()) {
       cron.stop();
     }
-    this.#crons.clear();
+    this._crons.clear();
   }
 }

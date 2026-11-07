@@ -19,18 +19,18 @@ export interface HttpNotifierOptions {
 class HttpNotifier implements SchedulerNotifier {
   readonly name: string;
   readonly keepsHistory: boolean;
-  readonly #ref: PlugRef<HttpClient>;
-  #client: HttpClient | undefined;
+  private readonly _ref: PlugRef<HttpClient>;
+  private _client: HttpClient | undefined;
 
   constructor(ref: PlugRef<HttpClient>, options: HttpNotifierOptions) {
-    this.#ref = ref;
+    this._ref = ref;
     this.name = `http:${typeof ref === 'string' ? ref : 'client'}`;
     this.keepsHistory = options.keepsHistory ?? false;
   }
 
   open(): Promise<void> {
     return Promise.resolve().then(() => {
-      this.#client = plugs.resolve(this.#ref, {
+      this._client = plugs.resolve(this._ref, {
         kind: 'HTTP client',
         // Clients are not pooled by name: give the client itself or a token of it.
         find: () => undefined,
@@ -40,17 +40,17 @@ class HttpNotifier implements SchedulerNotifier {
   }
 
   async started(record: RunRecord): Promise<void> {
-    await this.#send('started', record);
+    await this._send('started', record);
   }
 
   async finished(record: RunRecord): Promise<void> {
-    await this.#send('finished', record);
+    await this._send('finished', record);
   }
 
-  async #send(event: 'started' | 'finished', record: RunRecord): Promise<void> {
+  private async _send(event: 'started' | 'finished', record: RunRecord): Promise<void> {
     const service = systemInfo.serviceName;
     const run = service === undefined ? record : { ...record, service };
-    await this.#client?.post('/scheduler-runs', { event, run });
+    await this._client?.post('/scheduler-runs', { event, run });
   }
 }
 
