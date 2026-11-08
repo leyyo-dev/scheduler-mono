@@ -22,10 +22,9 @@ The scheduler never knows a database, a broker library or an HTTP library: it de
 packages of leyyo/sql-mono, leyyo/broker-mono and leyyo/http-mono, and the application gives it a
 connection, a broker or a target.
 
-Samples taken from samet-it/scheduler-mono (a central scheduler service with a manager and a
-panel): the deterministic run id and the claim by insert, the split of a job into its declaration
-(code) and its control (remote), the misfire and overlap policies, the run statuses. Its manager,
-panel, chunk protocol, declarations and HMAC signatures are not part of this repository.
+The deterministic run id and the claim by insert, the split of a job into its declaration (code)
+and its control (remote), the misfire and overlap policies and the run statuses are this
+repository's. A central manager, a panel, a chunk protocol and HMAC signatures are not part of it.
 
 ## 2. Packages
 
@@ -453,8 +452,8 @@ The test suites live in `@leyyo/scheduler/testing`. Packages written outside Ley
 
 ## 13. Not in this repository
 
-The central manager, the panel, the chunk protocol, HMAC signatures, alerts and daily statistics
-of samet-it/scheduler-mono. Declarations to a central service are now the hook's `announced`
+A central manager, a panel, a chunk protocol, HMAC signatures, alerts and daily statistics.
+Declarations to a central service are now the hook's `announced`
 event (section 7); the server that receives them is not part of this repository.
 
 ## 14. Open questions
