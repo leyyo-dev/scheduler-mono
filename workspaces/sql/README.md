@@ -66,11 +66,26 @@ CREATE TABLE scheduler_runs (
   duration_ms BIGINT, pod TEXT NOT NULL, status TEXT NOT NULL, skip_reason TEXT,
   result JSONB, progress JSONB, error_count INTEGER NOT NULL, error JSONB,
   heartbeat_at TIMESTAMPTZ, correlation_id TEXT NOT NULL, is_dry_run BOOLEAN NOT NULL,
-  payload JSONB, pattern TEXT, timezone TEXT NOT NULL
+  payload JSONB, pattern TEXT, timezone TEXT NOT NULL, triggered_by TEXT, cancelled_by TEXT
 );
 CREATE INDEX ix_scheduler_runs_job_started ON scheduler_runs (job, started_at);
 CREATE INDEX ix_scheduler_runs_job_status ON scheduler_runs (job, status);
-CREATE TABLE scheduler_controls (job TEXT PRIMARY KEY, pause JSONB, updated_at TIMESTAMPTZ NOT NULL);
+CREATE TABLE scheduler_controls (
+  job TEXT PRIMARY KEY, pause JSONB, disabled JSONB, stopped JSONB, changes JSONB,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+```
+
+Tables made by an earlier version lack the columns of the remote control. With
+`shouldCreateTables` the store adds them at start; otherwise DevOps adds them, and a table that
+lacks one stops the start (`leyyo.scheduler.sql.missing-tables`):
+
+```sql
+ALTER TABLE scheduler_runs ADD COLUMN triggered_by TEXT;
+ALTER TABLE scheduler_runs ADD COLUMN cancelled_by TEXT;
+ALTER TABLE scheduler_controls ADD COLUMN disabled JSONB;
+ALTER TABLE scheduler_controls ADD COLUMN stopped JSONB;
+ALTER TABLE scheduler_controls ADD COLUMN changes JSONB;
 ```
 
 The tests run the shared store suite on SQLite in memory, and on PostgreSQL when `SQL_POSTGRES_HOST`

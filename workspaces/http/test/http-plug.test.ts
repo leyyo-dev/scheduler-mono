@@ -5,6 +5,24 @@ import { AxiosProvider } from '@leyyo/http-axios';
 import { Controller, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import { BaseScheduler, Scheduler, scheduler, type SchedulerContext } from '@leyyo/scheduler';
+
+const wait = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/** Waits until its signal is aborted. */
+@Scheduler()
+class WaitingScheduler extends BaseScheduler {
+  override async run(ctx: SchedulerContext): Promise<{ aborted: boolean }> {
+    await new Promise<void>((resolve) => {
+      ctx.signal.addEventListener('abort', () => {
+        resolve();
+      });
+    });
+    return { aborted: ctx.signal.aborted };
+  }
+}
 import { schedulerTesting } from '@leyyo/scheduler/testing';
 import {
   httpSchedulerApi,
@@ -51,7 +69,7 @@ let base = '';
 let api: SchedulerApi;
 
 const call = (path: string, init?: RequestInit): Promise<Response> =>
-  fetch(`${base}/billing/scheduler${path}`, init);
+  fetch(`${base}/billing/leyyo/scheduler${path}`, init);
 const post = (path: string, body?: unknown): Promise<Response> =>
   call(path, {
     method: 'POST',
@@ -76,9 +94,10 @@ beforeAll(async () => {
   // The service's own scheduler reports to the panel (here the same process).
   const panel = new HttpClient({ baseUrl: `${base}/billing` });
   FakeTiming.create()
-    .scheduler({ notifiers: [httpSchedulerNotifier(panel)], extensions: [extension] })
+    .scheduler({ extensions: [extension] })
     .attach();
-  scheduler.mount({ jobs: [InvoiceScheduler, ReportScheduler] });
+  scheduler.hook(httpSchedulerNotifier(panel));
+  scheduler.mount({ jobs: [InvoiceScheduler, ReportScheduler, WaitingScheduler] });
   await scheduler.start();
 
   // Another service calls the remote control with `@Remote`, extending the contract.
@@ -99,7 +118,11 @@ afterAll(async () => {
 describe('[2.1] the endpoints', () => {
   it('[2.1.1] list the jobs and give a job', async () => {
     const list = (await (await call('/jobs')).json()) as { items: { job: string }[] };
-    expect(list.items.map((j) => j.job).sort()).toEqual(['InvoiceScheduler', 'ReportScheduler']);
+    expect(list.items.map((j) => j.job).sort()).toEqual([
+      'InvoiceScheduler',
+      'ReportScheduler',
+      'WaitingScheduler',
+    ]);
     const job = (await (await call('/jobs/InvoiceScheduler')).json()) as {
       description: string;
       isPaused: boolean;
@@ -170,8 +193,65 @@ describe('[2.2] the notifier', () => {
 
   it('[2.2.2] an HTTP client is given as itself or a token, never by name', async () => {
     const notifier = httpSchedulerNotifier('panel');
-    await expect(notifier.open?.()).rejects.toThrow(
+    await expect(notifier.open()).rejects.toThrow(
       expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
     );
+  });
+});
+
+describe('[2.3] the remote control under /leyyo/scheduler', () => {
+  const del = (path: string): Promise<Response> => call(path, { method: 'DELETE' });
+
+  it('[2.3.1] enable and disable answer 204 and switch the job', async () => {
+    expect(
+      (await post('/jobs/ReportScheduler/disable', { reason: 'broken', by: 'ops' })).status,
+    ).toBe(204);
+    expect(await scheduler.state(ReportScheduler)).toMatchObject({ isDisabled: true });
+    expect((await post('/jobs/ReportScheduler/enable', {})).status).toBe(204);
+    expect(await scheduler.state(ReportScheduler)).toMatchObject({ isDisabled: false });
+  });
+
+  it('[2.3.2] a timed change is set and removed; an invalid one is 400', async () => {
+    const at = new Date(Date.now() + 3_600_000).toISOString();
+    const set = await post('/jobs/ReportScheduler/changes', {
+      id: 'c-1',
+      action: 'deactivate',
+      at,
+    });
+    expect(set.status).toBe(204);
+    expect((await scheduler.state(ReportScheduler)).changes.map((c) => c.id)).toEqual(['c-1']);
+    expect((await del('/jobs/ReportScheduler/changes/c-1')).status).toBe(204);
+    expect((await scheduler.state(ReportScheduler)).changes).toEqual([]);
+    const bad = await post('/jobs/ReportScheduler/changes', { id: 'c-2', action: 'explode', at });
+    expect(bad.status).toBe(400);
+  });
+
+  it('[2.3.3] a cancel ends the run cancelled; a finished run is 409', async () => {
+    const { runId } = (await (
+      await post('/jobs/WaitingScheduler/trigger', { by: 'alice' })
+    ).json()) as {
+      runId: string;
+    };
+    await wait(30);
+    expect((await post(`/runs/${runId}/cancel`, { by: 'ops' })).status).toBe(204);
+    const last = (await scheduler.state(WaitingScheduler)).last;
+    expect(last).toMatchObject({
+      runId,
+      status: 'cancelled',
+      triggeredBy: 'alice',
+      cancelledBy: 'ops',
+    });
+    expect((await post(`/runs/${runId}/cancel`, {})).status).toBe(409);
+  });
+
+  it('[2.3.4] stop-all and start-all switch every job', async () => {
+    expect((await post('/stop-all', { reason: 'incident' })).status).toBe(204);
+    expect((await scheduler.state(InvoiceScheduler)).isStopped).toBe(true);
+    expect((await post('/start-all', {})).status).toBe(204);
+    expect((await scheduler.state(InvoiceScheduler)).isStopped).toBe(false);
+  });
+
+  it('[2.3.5] the old path without /leyyo is gone', async () => {
+    expect((await fetch(`${base}/billing/scheduler/jobs`)).status).toBe(404);
   });
 });

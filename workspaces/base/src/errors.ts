@@ -28,3 +28,31 @@ export class RunNotStuckError extends ConflictError {}
   fqn: 'leyyo.scheduler.RunTimeoutError',
 })
 export class RunTimeoutError extends BaseError {}
+
+/** A cancel names a run that is not running in this process (finished, or on another pod). */
+@ErrorDef({
+  message: 'Run {{runId}} is not running in this process',
+  fqn: 'leyyo.scheduler.RunNotActiveError',
+})
+export class RunNotActiveError extends ConflictError {}
+
+/** A run was cancelled (`cancel`); the reason its `ctx.signal` gets. */
+@ErrorDef({
+  message: 'Run {{runId}} of {{job}} was cancelled',
+  fqn: 'leyyo.scheduler.RunCancelledError',
+})
+export class RunCancelledError extends BaseError {}
+
+/** A command gave a time that is not an ISO 8601 time. */
+@ErrorDef({
+  message: '{{field}} is not an ISO 8601 time: {{value}}',
+  fqn: 'leyyo.scheduler.InvalidTimeError',
+})
+export class InvalidTimeError extends BadRequestError {}
+
+/** A timed change has no id, or an action other than `activate` and `deactivate`. */
+@ErrorDef({
+  message: 'The timed change has an invalid {{field}}: {{value}}',
+  fqn: 'leyyo.scheduler.InvalidChangeError',
+})
+export class InvalidChangeError extends BadRequestError {}

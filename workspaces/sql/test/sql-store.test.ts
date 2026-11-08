@@ -81,3 +81,46 @@ describe('[2.2] opening', () => {
     );
   });
 });
+
+describe('[2.3] tables of an earlier version', () => {
+  /** The tables as the first version made them, without the columns of the remote control. */
+  const oldTables = async (db: SqlSqlite): Promise<void> => {
+    await db.execute(
+      'CREATE TABLE scheduler_runs (run_id TEXT PRIMARY KEY, job TEXT NOT NULL, ' +
+        'trigger_kind TEXT NOT NULL, scheduled_at TEXT NOT NULL, started_at TEXT NOT NULL, ' +
+        'finished_at TEXT, duration_ms BIGINT, pod TEXT NOT NULL, status TEXT NOT NULL, ' +
+        'skip_reason TEXT, result TEXT, progress TEXT, error_count INTEGER NOT NULL, error TEXT, ' +
+        'heartbeat_at TEXT, correlation_id TEXT NOT NULL, is_dry_run INTEGER NOT NULL, ' +
+        'payload TEXT, pattern TEXT, timezone TEXT NOT NULL)',
+    );
+    await db.execute(
+      'CREATE TABLE scheduler_controls (job TEXT PRIMARY KEY, pause TEXT, updated_at TEXT NOT NULL)',
+    );
+  };
+
+  it('[2.3.1] the missing columns are added when tables may be created', async () => {
+    const db = await sqlite();
+    await oldTables(db);
+    const store = sqlSchedulerStore(db, { shouldCreateTables: true });
+    await store.open();
+    const at = new Date('2026-11-08T01:00:00.000Z');
+    await store.setControl('Job', {
+      disabled: { at },
+      changes: [{ id: 'c-1', action: 'activate', at }],
+    });
+    expect(await store.findControl('Job')).toEqual({
+      disabled: { at },
+      changes: [{ id: 'c-1', action: 'activate', at }],
+    });
+    // A second open finds the columns there.
+    await sqlSchedulerStore(db, { shouldCreateTables: true }).open();
+  });
+
+  it('[2.3.2] without shouldCreateTables, a table that lacks a column stops the start', async () => {
+    const db = await sqlite();
+    await oldTables(db);
+    await expect(sqlSchedulerStore(db).open()).rejects.toThrow(
+      expect.objectContaining({ code: 'leyyo.scheduler.sql.missing-tables' }),
+    );
+  });
+});

@@ -29,14 +29,14 @@ panel, chunk protocol, declarations and HMAC signatures are not part of this rep
 
 ## 2. Packages
 
-| Folder                 | Package                      | Depends on                              | Holds                                                                                                                                                 |
-| ---------------------- | ---------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workspaces/base`      | `@leyyo/scheduler`           | `@leyyo/core`                           | the area, `@Scheduler`, `BaseScheduler`, the runner, `SchedulerHost`, the store and notifier interfaces, the memory store, `@leyyo/scheduler/testing` |
-| `workspaces/croner`    | `@leyyo/scheduler-croner`    | croner                                  | `CronerProvider`: timing in the process                                                                                                               |
-| `workspaces/node-cron` | `@leyyo/scheduler-node-cron` | node-cron                               | `NodeCronProvider`: timing in the process                                                                                                             |
-| `workspaces/sql`       | `@leyyo/scheduler-sql`       | `@leyyo/sql` (the base, never a driver) | the store on a SQL connection: claims, runs, controls                                                                                                 |
-| `workspaces/broker`    | `@leyyo/scheduler-broker`    | `@leyyo/broker` (the base)              | the notifier that publishes events; the consumer of commands                                                                                          |
-| `workspaces/http`      | `@leyyo/scheduler-http`      | `@leyyo/http`, `@leyyo/server`          | the notifier that calls a service; the `SchedulerApi` contract and its controller                                                                     |
+| Folder                 | Package                      | Depends on                              | Holds                                                                                                                                                      |
+| ---------------------- | ---------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaces/base`      | `@leyyo/scheduler`           | `@leyyo/core`                           | the area, `@Scheduler`, `BaseScheduler`, the runner, `SchedulerHost`, the store, hook and command interfaces, the memory store, `@leyyo/scheduler/testing` |
+| `workspaces/croner`    | `@leyyo/scheduler-croner`    | croner                                  | `CronerProvider`: timing in the process                                                                                                                    |
+| `workspaces/node-cron` | `@leyyo/scheduler-node-cron` | node-cron                               | `NodeCronProvider`: timing in the process                                                                                                                  |
+| `workspaces/sql`       | `@leyyo/scheduler-sql`       | `@leyyo/sql` (the base, never a driver) | the store on a SQL connection: claims, runs, controls                                                                                                      |
+| `workspaces/broker`    | `@leyyo/scheduler-broker`    | `@leyyo/broker` (the base)              | the hook that publishes run events; the consumer of commands                                                                                               |
+| `workspaces/http`      | `@leyyo/scheduler-http`      | `@leyyo/http`, `@leyyo/server`          | the hook that calls a service; the `SchedulerApi` contract and its controller                                                                              |
 
 - `@leyyo/core` is a peer dependency of every package; `@leyyo/scheduler` is a peer of the others,
   and the base package of each plug (`@leyyo/sql`, `@leyyo/broker`, ...) a peer of its package.
@@ -69,12 +69,12 @@ CronerProvider.create()
   .croner({ ... }) // croner's own options
   .scheduler({
     store: sqlSchedulerStore('billing'),
-    notifiers: [brokerSchedulerNotifier('events'), httpSchedulerNotifier(PANEL_TARGET)],
     maxConcurrency: 4,
     shutdownWaitMs: 30_000,
     heartbeatMs: 10_000, // a run is stuck after three missed heartbeats
   })
   .attach();
+scheduler.hook(brokerHookTransport(brokers.get('events'))); // section 7
 ```
 
 ### 3.1 Plugs are given by name, token or object
@@ -214,8 +214,9 @@ interface SchedulerProgress {
 - `ctx.setProgress(...)` only sets the value in memory; it is cheap enough to call on every step.
 - With a store, the last value is written with the heartbeat, every few seconds, never on every
   call. The status endpoint shows it from any pod.
-- No event per progress; the start and finish events carry it. The notifier interface has a
-  throttled `progressed` event from the start, with no user yet (live progress is a later phase).
+- No event per `setProgress` call. The hook's `progressed` event (section 7) is sent on the
+  heartbeat tick, only when the progress changed since the last one sent; the start and finish
+  events carry it too.
 - The last progress stays in the history: a failed run shows where it stopped.
 - The percentage is never stored; whoever shows it computes it.
 
@@ -311,66 +312,103 @@ Checked on 2026-11-06: the claim needs nothing new from `@leyyo/sql`.
 `job`, `runId`, `trigger`, `scheduledAt`, `startedAt`, `finishedAt`, `durationMs`, `pod`
 (`HOSTNAME`), `status`, `result` (the `SchedulerResult`), `progress`, `errorCount`, `error` (the first one,
 section 4.3), `heartbeatAt`, `correlationId` (to find the run's log lines), `isDryRun`,
-`payload`.
+`payload`, `triggeredBy` (the `by` of a manual trigger), `cancelledBy`.
 
 Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with its reason:
-`overlap`, `paused`, `disabled`, `store-down`), `interrupted` (shutdown), `abandoned` (cleared by hand).
+`overlap`, `paused`, `disabled`, `store-down`, `stopped`), `interrupted` (shutdown), `abandoned`
+(cleared by hand), `cancelled` (section 8).
 
 - The running pod writes `heartbeatAt` (and the progress) every few seconds. A `running` record
   whose heartbeat stopped is stuck; it can be cleared by hand to `abandoned` (the "reset" of the
   remote control).
-- How long records are kept (user's decision, 2026-11-06): with an HTTP notifier plugged in (a
-  service that receives the records, section 7), that service or the database decides and removes
-  them. Without one, the store removes records older than 30 days itself (a purge after the runs,
+- How long records are kept (user's decision, 2026-11-06): with a hook that keeps the history
+  (`scheduler.hook(h, { keepsHistory: true })`, a service that receives the records, section 7),
+  that service or the database decides and removes them. Without one, the store removes records older than 30 days itself (a purge after the runs,
   at most once a day per process).
 
 ### 6.3 The control
 
-The remote state of a job, apart from its declaration: `pause: { until?, reason, by, at }` (no
-`until`: until resumed). The effective state is the declaration and the control together: a job
-runs when `isEnabled` and not paused. With a store the control is durable and shared; pods read it
-before each run.
+The remote state of a job, apart from its declaration (`JobControl`):
 
-## 7. Notifiers
+- `pause: { from?, until?, reason, by?, at }`: holds from `from` (at once without it) until `until`
+  (until resumed without it);
+- `disabled: { reason?, by?, at }`: the remote `disable`, a switch over the code's `isEnabled`. The
+  code still wins when it says `false`: such a job is never timed, and `enable` does not change it;
+- `stopped: { reason?, by?, at }`: set on every job of the process by `stopAll`, removed by
+  `startAll`;
+- `changes`: timed changes (`{ id, action: 'activate' | 'deactivate', at, reason?, by? }`) not done
+  yet. They are kept in the store and done before each scheduled or start run (and when the state
+  is read): a `deactivate` sets a pause, an `activate` ends it, and the hooks hear `applied`. So
+  they hold while a central server is down; the server only sets them (the proposal of
+  leyyo/common-mono's `docs/hooks.md`, built so). Pods sharing the store may both do a due change;
+  the result is the same.
 
-Where the start and the finish of a run go out. An interface of `@leyyo/scheduler`, several may be
-plugged in:
+A scheduled or start run is skipped when the job is disabled (`disabled`), stopped (`stopped`) or
+paused (`paused`), in that order; a manual trigger is not (the call is explicit). With a store the
+control is durable and shared; pods read it before each run. The SQL store keeps each part in its
+own JSON column of `scheduler_controls`.
 
-- `@leyyo/scheduler-broker`: publishes `scheduler.run-started` and `scheduler.run-finished`
-  (`nam.9`) on the given broker, keyed by the job; any driver of broker-mono (Kafka, RabbitMQ,
-  ...).
-- `@leyyo/scheduler-http`: calls a given service (a manager, a panel's backend) through an
-  `HttpClient` of `@leyyo/http`: `POST /scheduler-runs` with `{ event, run }`. The receiver serves
-  the contract `SchedulerRunsApi`. HTTP clients have no pool of names, so the client is given as
-  itself or a token (`prv.6.3` with the name form left out).
+## 7. Hooks
 
-The payload is the run record (section 6.2). The `progressed` event exists in the interface and is
-off.
+Built 2026-11-08 after leyyo/common-mono's `docs/hooks.md` (section 5). The notifier of the first
+phase became the area's hook, `SchedulerHook`, attached with `scheduler.hook(hookOrTransport,
+options?)`: the scheduler has no pool, so its singleton carries the method every area has
+(`sqls.hook`, `brokers.hook`, ...). It is backed by core's `HookSet<SchedulerHook>('scheduler',
+'@leyyo/scheduler')`: only the application attaches, several hooks may be attached, nothing is
+built while none is, and a call runs after the work, unawaited; a failure is logged and dropped.
 
-A notification that fails (the broker or the service is down) is only logged; it never changes
-the run or its record (user's decision, 2026-11-06). Retries are the broker's own, or `@Retry` of
-`@leyyo/http`.
+| Event            | When                                               | Data                                      |
+| ---------------- | -------------------------------------------------- | ----------------------------------------- |
+| `announced`      | at start                                           | service, version, pod, `JobDeclaration[]` |
+| `started`        | a run started                                      | the run record                            |
+| `progressed`     | the heartbeat tick, only when the progress changed | the run record                            |
+| `finished`       | a run ended, also skipped, cancelled, abandoned    | the run record                            |
+| `beat`           | every heartbeat (`heartbeatMs`)                    | service, pod, the running run ids         |
+| `controlChanged` | a job's control changed (`JobControlAction`)       | job, action, control, change id, by       |
+| `drained`        | the drain ended                                    | service, pod, the interrupted run ids     |
+
+A transport (`HookTransport` of `@leyyo/core`: Leyyo's HTTP or broker transport, or one of the
+application's) gets every event on `scheduler.{event}` in kebab-case (`scheduler.control-changed`).
+`announced` replaces "declarations to a central service", which section 13 left out before: a
+server keeps a registry of jobs from it, and ignores an older version's.
+
+The plugs of the first phase stay as hooks: `brokerSchedulerNotifier(ref)` publishes
+`scheduler.run-started` and `scheduler.run-finished` keyed by the job, `httpSchedulerNotifier(client)`
+posts `{ event, run }` to `POST /scheduler-runs` (`SchedulerRunsApi`). Both send only the start and
+the end; the transports send every event. The `.scheduler({ notifiers })` option is gone;
+`SchedulerNotifier` is a deprecated alias of the hook for one version.
 
 ## 8. Remote control
 
-The control comes in through the broker or through HTTP; both are extensions
-(`.scheduler({ extensions: [...] })`, `SchedulerExtension`: opened with the scheduler, closed first
-when it drains). On the broker (`brokerSchedulerCommands(ref)`): `scheduler.trigger-job` and
-`scheduler.clear-run` go to one pod of each service (its group), `scheduler.pause-job` and
-`scheduler.resume-job` to every pod (a broadcast group, `nam.9.7`); a command of a job or a run
-the service does not have is skipped, a malformed one dropped. Or or through the endpoints of `@leyyo/scheduler-http` (the `SchedulerApi` contract, which
-another service can also call with `@Remote`). The endpoints are opened only when the setup asks
-for them (`.scheduler({ extensions: [httpSchedulerApi()] })`), never by importing the package (user's
-decision, 2026-11-06; nothing is attached on import, `prv.7.7`). The package may be installed for
-its notifier alone. The endpoints:
+`SchedulerCommands` is the one interface of the commands, served by the scheduler
+(`scheduler.commands`): `trigger` (`by` kept as `triggeredBy`), `pause` (`from`, `until`, `reason`,
+`by`), `resume`, `enable`, `disable`, `schedule` / `unschedule` (timed changes, section 6.3),
+`cancel` (aborts the run's `ctx.signal` with a `RunCancelledError`, as a timeout does; the run ends
+`cancelled` at once with `cancelledBy`, and a run that ignores the signal goes on), `clear`,
+`stopAll`, `startAll`, `state`, `jobs`. Jobs are named by their identity, times are ISO strings.
+The engine keeps its own typed methods (classes, `Date`s) for code.
 
-- trigger a job (with `payload`, and `isDryRun` for a job with `canDryRun`; refused otherwise),
-- pause, pause until a time, resume,
-- the current state (running or not, progress, last run),
-- clear a stuck run (`abandoned`),
-- the history of a job (lists follow `pag`).
+Every way in goes through it:
 
-Without a store, a pause holds only in the pod that received it and only until restart; with a
+- **A transport** attached with `scheduler.hook(transport)`: from start until the drain, the
+  scheduler consumes its command channels (`SCHEDULER_COMMAND_CHANNELS`: `scheduler.trigger-job`,
+  `pause-job`, `resume-job`, `enable-job`, `disable-job`, `schedule-change`, `unschedule-change`,
+  `cancel-run`, `clear-run`, `stop-all`, `start-all`). A transport attached after the start is
+  consumed at once.
+- **The broker plug** (`brokerSchedulerCommands(ref)`, an extension): the same channels as topics.
+  `scheduler.trigger-job` and `scheduler.clear-run` go to one pod of each service (its group); the
+  controls and `scheduler.cancel-run` to every pod (a broadcast group, `nam.9.7`), so they hold with
+  a store in memory and only the pod of the run cancels it.
+- **The HTTP endpoints** of `@leyyo/scheduler-http` (`SchedulerApi`, under Leyyo's reserved prefix
+  `/leyyo/scheduler/...`, which another service can also call with `@Remote`). They are opened only
+  when the setup asks for them (`.scheduler({ extensions: [httpSchedulerApi()] })`), never by
+  importing the package (user's decision, 2026-11-06; `prv.7.7`).
+
+Both the transport and the broker plug hand the data to `scheduler.runCommand(channel, data)`: a
+command of a job or a run this process does not have (`JobNotFoundError`, `RunNotFoundError`,
+`RunNotActiveError`) is skipped, a malformed one dropped with a warning.
+
+Without a store, a control holds only in the pod that received it and only until restart; with a
 broker it reaches every pod but is still lost on restart. Durable control needs a store.
 
 ## 9. Testing
@@ -404,8 +442,8 @@ own fits in without changing this repository:
 | ---------------------------------- | ------------------------------------------------------ | --------------------- |
 | a timing library                   | `SchedulerProvider` and `SchedulerSetup`               | `schedulerSuite`      |
 | a store (another database)         | `SchedulerStore`                                       | `schedulerStoreSuite` |
-| where the runs go                  | `SchedulerNotifier`                                    | —                     |
-| control from outside               | `SchedulerExtension` (calls `scheduler.*`)             | —                     |
+| where the events go                | `SchedulerHook`, or a `HookTransport`                  | —                     |
+| control from outside               | `SchedulerExtension` (calls `scheduler.commands`)      | —                     |
 | a panel or manager receiving runs  | a `@Controller` extending `SchedulerRunsApi`           | —                     |
 | a client of a service's control    | a `@Remote` extending `SchedulerApi`                   | —                     |
 | commands from another broker topic | publish `TriggerJobCommand`, ... on `SCHEDULER_TOPICS` | —                     |
@@ -415,8 +453,9 @@ The test suites live in `@leyyo/scheduler/testing`. Packages written outside Ley
 
 ## 13. Not in this repository
 
-The central manager, the panel, declarations to a central service, the chunk protocol, HMAC
-signatures, alerts and daily statistics of samet-it/scheduler-mono.
+The central manager, the panel, the chunk protocol, HMAC signatures, alerts and daily statistics
+of samet-it/scheduler-mono. Declarations to a central service are now the hook's `announced`
+event (section 7); the server that receives them is not part of this repository.
 
 ## 14. Open questions
 

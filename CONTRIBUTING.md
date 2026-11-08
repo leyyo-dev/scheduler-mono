@@ -33,6 +33,15 @@ standard TC39 decorators, `@leyyo/core` imported first.
 
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
+- Hooks (leyyo/common-mono's `docs/hooks.md`, section 5): `scheduler.hook(hookOrTransport)` puts a
+  `SchedulerHook` or a transport into core's `HookSet`; the engine emits through `_emit`, never
+  awaited, never built without a hook. Every command, from a transport, the broker plug or the
+  HTTP endpoints, goes through `SchedulerCommands` (`scheduler.commands`, `scheduler.runCommand`);
+  a new command gets a method there, a channel in `SCHEDULER_COMMAND_CHANNELS`, a case in the
+  router of `commands.ts` and a route in `SchedulerApi`.
+- A new field of the run record or of the control goes into the memory store, the SQL store (a
+  column, with an entry in `ADDED_COLUMNS` for tables of an earlier version, and the README's DDL)
+  and the shared store suite.
 - Error texts live in `src/assets/i18n/en.json` (the leyyo `txt` rule); a test checks them.
 
 ## Tests

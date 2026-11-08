@@ -7,7 +7,8 @@
     "timeout": "Timed out",
     "skipped": "Skipped",
     "interrupted": "Interrupted",
-    "abandoned": "Abandoned"
+    "abandoned": "Abandoned",
+    "cancelled": "Cancelled"
   },
   "leyyo.scheduler.RunTrigger": {
     "schedule": "Schedule",
@@ -18,7 +19,8 @@
     "overlap": "The previous run was still going",
     "paused": "Paused",
     "disabled": "Disabled",
-    "store-down": "The store could not be reached"
+    "store-down": "The store could not be reached",
+    "stopped": "The jobs were stopped"
   },
   "leyyo.scheduler.ErrorMode": {
     "stop": "Stop at the first error",
@@ -27,11 +29,30 @@
   "leyyo.scheduler.MisfirePolicy": {
     "skip": "Skip"
   },
+  "leyyo.scheduler.ScheduledAction": {
+    "activate": "Activate",
+    "deactivate": "Deactivate"
+  },
+  "leyyo.scheduler.JobControlAction": {
+    "paused": "Paused",
+    "resumed": "Resumed",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "stopped": "Stopped",
+    "started": "Started",
+    "scheduled": "Timed change set",
+    "unscheduled": "Timed change removed",
+    "applied": "Timed change done"
+  },
   "leyyo.scheduler.error": {
     "JobNotFoundError": "Job {{job}} was not found",
     "DryRunRefusedError": "Job {{job}} does not support a dry run",
     "RunNotFoundError": "Run {{runId}} was not found",
     "RunNotStuckError": "Run {{runId}} is not stuck; only a running run without a heartbeat can be cleared",
-    "RunTimeoutError": "Run {{runId}} of {{job}} went on longer than {{timeoutMs}} ms"
+    "RunTimeoutError": "Run {{runId}} of {{job}} went on longer than {{timeoutMs}} ms",
+    "RunNotActiveError": "Run {{runId}} is not running in this process",
+    "RunCancelledError": "Run {{runId}} of {{job}} was cancelled",
+    "InvalidTimeError": "{{field}} is not an ISO 8601 time: {{value}}",
+    "InvalidChangeError": "The timed change has an invalid {{field}}: {{value}}"
   }
 }

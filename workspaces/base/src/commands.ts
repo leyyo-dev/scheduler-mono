@@ -1,0 +1,456 @@
+import { asl, logger } from '@leyyo/core';
+import {
+  InvalidChangeError,
+  InvalidTimeError,
+  JobNotFoundError,
+  RunNotActiveError,
+  RunNotFoundError,
+} from './errors.ts';
+import type { RunRecord } from './run.ts';
+import { ScheduledActionItems, type ScheduledAction } from './scheduled-action.ts';
+import type { JobState, SchedulerEngine } from './scheduler.ts';
+
+/** A change of a job planned for a time, as a command gives it. */
+export interface ScheduledChange {
+  /** Given by the caller; `unschedule` removes it by this id. A change with the same id is replaced. */
+  readonly id: string;
+  /** `deactivate` pauses the job at `at`; `activate` ends its pause. */
+  readonly action: ScheduledAction;
+  /** ISO 8601. */
+  readonly at: string;
+  /** The reason of the pause a `deactivate` sets. */
+  readonly reason?: string;
+  /** Who planned it. */
+  readonly by?: string;
+}
+
+/**
+ * The commands of the scheduler (leyyo/common-mono's `docs/hooks.md`, section 5): one path for the
+ * command channels of a transport, the broker plug and the HTTP routes under `/leyyo/scheduler/`.
+ * Jobs are named by their identity (their class's FQN), times are ISO 8601 strings.
+ * `scheduler.commands` is the scheduler's own.
+ */
+export interface SchedulerCommands {
+  /**
+   * Runs a job now; answers with the run's id without waiting for the run.
+   * @throws {JobNotFoundError}
+   * @throws {DryRunRefusedError}
+   */
+  trigger(
+    job: string,
+    options?: { readonly payload?: unknown; readonly isDryRun?: boolean; readonly by?: string },
+  ): Promise<{ readonly runId: string }>;
+  /**
+   * Pauses (deactivates) a job from `from` (at once without it) until `until` (until resumed).
+   * @throws {JobNotFoundError}
+   * @throws {InvalidTimeError}
+   */
+  pause(
+    job: string,
+    options: {
+      readonly reason: string;
+      readonly from?: string;
+      readonly until?: string;
+      readonly by?: string;
+    },
+  ): Promise<void>;
+  /**
+   * Ends a pause (activates the job).
+   * @throws {JobNotFoundError}
+   */
+  resume(job: string, options?: { readonly by?: string }): Promise<void>;
+  /**
+   * Ends the remote `disable`; a job the code disables stays disabled.
+   * @throws {JobNotFoundError}
+   */
+  enable(job: string, options?: { readonly reason?: string; readonly by?: string }): Promise<void>;
+  /**
+   * Disables a job from outside: a switch over the code's `isEnabled`; its runs are skipped.
+   * @throws {JobNotFoundError}
+   */
+  disable(job: string, options?: { readonly reason?: string; readonly by?: string }): Promise<void>;
+  /**
+   * Plans an activation or a deactivation for a time; kept in the store and done before the
+   * first run after it.
+   * @throws {JobNotFoundError}
+   * @throws {InvalidTimeError}
+   * @throws {InvalidChangeError}
+   */
+  schedule(job: string, change: ScheduledChange): Promise<void>;
+  /**
+   * Removes a timed change that is not done yet.
+   * @throws {JobNotFoundError}
+   */
+  unschedule(job: string, changeId: string): Promise<void>;
+  /**
+   * Aborts a run's `ctx.signal`; the run ends `cancelled`.
+   * @throws {RunNotFoundError}
+   * @throws {RunNotActiveError} for a run that is not running in this process.
+   */
+  cancel(
+    runId: string,
+    options?: { readonly reason?: string; readonly by?: string },
+  ): Promise<void>;
+  /**
+   * A stuck run becomes `abandoned`.
+   * @throws {RunNotFoundError}
+   * @throws {RunNotStuckError}
+   */
+  clear(runId: string): Promise<RunRecord>;
+  /** Stops every job of the service: their runs are skipped (`stopped`) until `startAll`. */
+  stopAll(options?: { readonly reason?: string; readonly by?: string }): Promise<void>;
+  /** Ends `stopAll`. */
+  startAll(options?: { readonly by?: string }): Promise<void>;
+  /**
+   * What a job is now.
+   * @throws {JobNotFoundError}
+   */
+  state(job: string): Promise<JobState>;
+  /** Every job of the process with its state. */
+  jobs(): Promise<readonly JobState[]>;
+}
+
+/**
+ * The command channels (`{area}.{command}`): a transport attached with `scheduler.hook(...)` is
+ * consumed on them, and the broker plug takes them as topics.
+ */
+export const SCHEDULER_COMMAND_CHANNELS = {
+  triggerJob: 'scheduler.trigger-job',
+  pauseJob: 'scheduler.pause-job',
+  resumeJob: 'scheduler.resume-job',
+  enableJob: 'scheduler.enable-job',
+  disableJob: 'scheduler.disable-job',
+  scheduleChange: 'scheduler.schedule-change',
+  unscheduleChange: 'scheduler.unschedule-change',
+  cancelRun: 'scheduler.cancel-run',
+  clearRun: 'scheduler.clear-run',
+  stopAll: 'scheduler.stop-all',
+  startAll: 'scheduler.start-all',
+} as const;
+
+/** `scheduler.trigger-job`: runs a job once. */
+export interface TriggerJobCommand {
+  readonly job: string;
+  readonly payload?: unknown;
+  readonly isDryRun?: boolean;
+  readonly by?: string;
+}
+
+/** `scheduler.pause-job`: pauses a job; `from` and `until` are ISO times. */
+export interface PauseJobCommand {
+  readonly job: string;
+  readonly reason: string;
+  readonly from?: string;
+  readonly until?: string;
+  readonly by?: string;
+}
+
+/** `scheduler.resume-job`: ends a pause. */
+export interface ResumeJobCommand {
+  readonly job: string;
+  readonly by?: string;
+}
+
+/** `scheduler.enable-job` and `scheduler.disable-job`: the remote switch of a job. */
+export interface SwitchJobCommand {
+  readonly job: string;
+  readonly reason?: string;
+  readonly by?: string;
+}
+
+/** `scheduler.schedule-change`: plans a change of a job for a time. */
+export interface ScheduleChangeCommand {
+  readonly job: string;
+  readonly change: ScheduledChange;
+}
+
+/** `scheduler.unschedule-change`: removes a timed change. */
+export interface UnscheduleChangeCommand {
+  readonly job: string;
+  readonly changeId: string;
+}
+
+/** `scheduler.cancel-run`: aborts a run. */
+export interface CancelRunCommand {
+  readonly runId: string;
+  readonly reason?: string;
+  readonly by?: string;
+}
+
+/** `scheduler.clear-run`: a stuck run becomes `abandoned`. */
+export interface ClearRunCommand {
+  readonly runId: string;
+}
+
+/** `scheduler.stop-all` and `scheduler.start-all`. */
+export interface AllJobsCommand {
+  readonly reason?: string;
+  readonly by?: string;
+}
+
+const log = logger.named('leyyo.scheduler.commands');
+
+const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
+/** A value of a command as an error shows it. */
+const shown = (value: unknown): string =>
+  typeof value === 'string' ? value : value === undefined ? 'undefined' : JSON.stringify(value);
+
+/** `{ key: value }` when the value is text, else nothing: for optional fields of a command. */
+const textOf = <K extends string>(key: K, value: unknown): Partial<Record<K, string>> =>
+  (isText(value) ? { [key]: value } : {}) as Partial<Record<K, string>>;
+
+/** The scheduler's commands over its engine: strings and ISO times in, the engine's types out. */
+export class SchedulerCommandsImpl implements SchedulerCommands {
+  private readonly _engine: SchedulerEngine;
+
+  constructor(engine: SchedulerEngine) {
+    this._engine = engine;
+  }
+
+  trigger(
+    job: string,
+    options: { readonly payload?: unknown; readonly isDryRun?: boolean; readonly by?: string } = {},
+  ): Promise<{ readonly runId: string }> {
+    // The caller's correlation id goes on with the run: the call and the job's last log line
+    // share it.
+    const correlationId = asl.correlationId;
+    return Promise.resolve().then(() => {
+      const run = this._engine.trigger(job, {
+        ...(options.payload === undefined ? {} : { payload: options.payload }),
+        ...(options.isDryRun === true ? { isDryRun: true } : {}),
+        ...(options.by === undefined ? {} : { by: options.by }),
+        ...(correlationId === undefined ? {} : { correlationId }),
+      });
+      // The answer does not wait for the run; its end is in the history and the hooks.
+      run.finished.catch(() => undefined);
+      return { runId: run.runId };
+    });
+  }
+
+  async pause(
+    job: string,
+    options: {
+      readonly reason: string;
+      readonly from?: string;
+      readonly until?: string;
+      readonly by?: string;
+    },
+  ): Promise<void> {
+    const from = this._time('from', options.from);
+    const until = this._time('until', options.until);
+    await this._engine.pause(job, {
+      reason: options.reason,
+      ...(from === undefined ? {} : { from }),
+      ...(until === undefined ? {} : { until }),
+      ...(options.by === undefined ? {} : { by: options.by }),
+    });
+  }
+
+  resume(job: string, options: { readonly by?: string } = {}): Promise<void> {
+    return this._engine.resume(job, options);
+  }
+
+  enable(
+    job: string,
+    options: { readonly reason?: string; readonly by?: string } = {},
+  ): Promise<void> {
+    return this._engine.enable(job, options);
+  }
+
+  disable(
+    job: string,
+    options: { readonly reason?: string; readonly by?: string } = {},
+  ): Promise<void> {
+    return this._engine.disable(job, options);
+  }
+
+  async schedule(job: string, change: ScheduledChange): Promise<void> {
+    // A change from a transport is not checked by the compiler.
+    const raw = change as { readonly [K in keyof ScheduledChange]?: unknown };
+    if (!isText(raw.id)) {
+      throw new InvalidChangeError({ field: 'id', value: shown(raw.id) });
+    }
+    if (!(ScheduledActionItems as readonly unknown[]).includes(raw.action)) {
+      throw new InvalidChangeError({ field: 'action', value: shown(raw.action) });
+    }
+    const at = this._time('at', raw.at);
+    if (at === undefined) {
+      throw new InvalidTimeError({ field: 'at', value: shown(raw.at) });
+    }
+    await this._engine.schedule(job, {
+      id: change.id,
+      action: change.action,
+      at,
+      ...(change.reason === undefined ? {} : { reason: change.reason }),
+      ...(change.by === undefined ? {} : { by: change.by }),
+    });
+  }
+
+  unschedule(job: string, changeId: string): Promise<void> {
+    return this._engine.unschedule(job, changeId);
+  }
+
+  cancel(
+    runId: string,
+    options: { readonly reason?: string; readonly by?: string } = {},
+  ): Promise<void> {
+    return this._engine.cancel(runId, options);
+  }
+
+  clear(runId: string): Promise<RunRecord> {
+    return this._engine.clear(runId);
+  }
+
+  stopAll(options: { readonly reason?: string; readonly by?: string } = {}): Promise<void> {
+    return this._engine.stopAll(options);
+  }
+
+  startAll(options: { readonly by?: string } = {}): Promise<void> {
+    return this._engine.startAll(options);
+  }
+
+  state(job: string): Promise<JobState> {
+    return this._engine.state(job);
+  }
+
+  jobs(): Promise<readonly JobState[]> {
+    return Promise.all(this._engine.jobs.map((job) => this._engine.state(job)));
+  }
+
+  /** A time of a command, or `undefined` without one. */
+  private _time(field: string, value: unknown): Date | undefined {
+    if (value === undefined) {
+      return undefined;
+    }
+    const time = typeof value === 'string' ? new Date(value) : undefined;
+    if (time === undefined || Number.isNaN(time.getTime())) {
+      throw new InvalidTimeError({ field, value: shown(value) });
+    }
+    return time;
+  }
+}
+
+/**
+ * Runs the data of a command channel through `SchedulerCommands`: what a transport consumes and
+ * what the broker plug takes. Malformed data is dropped with a warning; a job or a run this process
+ * does not have is skipped (commands reach every service).
+ */
+class SchedulerCommandRouter {
+  /**
+   * Runs one command; rejects with what the command throws, except `JobNotFoundError`,
+   * `RunNotFoundError` and `RunNotActiveError`.
+   */
+  async run(commands: SchedulerCommands, channel: string, data: unknown): Promise<void> {
+    const command = (typeof data === 'object' && data !== null ? data : {}) as Record<
+      string,
+      unknown
+    >;
+    try {
+      const isRun = await this._dispatch(commands, channel, command);
+      if (!isRun) {
+        log.warn('malformed scheduler command dropped', { channel });
+      }
+    } catch (e) {
+      if (
+        e instanceof JobNotFoundError ||
+        e instanceof RunNotFoundError ||
+        e instanceof RunNotActiveError
+      ) {
+        log.debug('command for another service or pod skipped', { channel });
+        return;
+      }
+      throw e;
+    }
+  }
+
+  /** Runs the command; `false` when its data does not fit the channel. */
+  private async _dispatch(
+    commands: SchedulerCommands,
+    channel: string,
+    c: Record<string, unknown>,
+  ): Promise<boolean> {
+    const ch = SCHEDULER_COMMAND_CHANNELS;
+    const job = c['job'];
+    const runId = c['runId'];
+    const by = textOf('by', c['by']);
+    const reason = textOf('reason', c['reason']);
+    switch (channel) {
+      case ch.triggerJob:
+        if (!isText(job)) {
+          return false;
+        }
+        await commands.trigger(job, {
+          ...(c['payload'] === undefined ? {} : { payload: c['payload'] }),
+          ...(c['isDryRun'] === true ? { isDryRun: true } : {}),
+          ...by,
+        });
+        return true;
+      case ch.pauseJob:
+        if (!isText(job) || !isText(c['reason'])) {
+          return false;
+        }
+        await commands.pause(job, {
+          reason: c['reason'],
+          ...textOf('from', c['from']),
+          ...textOf('until', c['until']),
+          ...by,
+        });
+        return true;
+      case ch.resumeJob:
+        if (!isText(job)) {
+          return false;
+        }
+        await commands.resume(job, by);
+        return true;
+      case ch.enableJob:
+      case ch.disableJob:
+        if (!isText(job)) {
+          return false;
+        }
+        if (channel === ch.enableJob) {
+          await commands.enable(job, { ...reason, ...by });
+        } else {
+          await commands.disable(job, { ...reason, ...by });
+        }
+        return true;
+      case ch.scheduleChange: {
+        const change = c['change'];
+        if (!isText(job) || typeof change !== 'object' || change === null) {
+          return false;
+        }
+        await commands.schedule(job, change as ScheduledChange);
+        return true;
+      }
+      case ch.unscheduleChange:
+        if (!isText(job) || !isText(c['changeId'])) {
+          return false;
+        }
+        await commands.unschedule(job, c['changeId']);
+        return true;
+      case ch.cancelRun:
+        if (!isText(runId)) {
+          return false;
+        }
+        await commands.cancel(runId, { ...reason, ...by });
+        return true;
+      case ch.clearRun:
+        if (!isText(runId)) {
+          return false;
+        }
+        await commands.clear(runId);
+        return true;
+      case ch.stopAll:
+        await commands.stopAll({ ...reason, ...by });
+        return true;
+      case ch.startAll:
+        await commands.startAll(by);
+        return true;
+      default:
+        return false;
+    }
+  }
+}
+
+/** Runs the data of a command channel: `schedulerCommandRouter.run(commands, channel, data)`. */
+export const schedulerCommandRouter = new SchedulerCommandRouter();

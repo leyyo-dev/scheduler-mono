@@ -1,36 +1,47 @@
-import { asl, type AnyClass } from '@leyyo/core';
+import type { AnyClass } from '@leyyo/core';
 import { HttpList } from '@leyyo/common-http';
 import { Controller } from '@leyyo/server';
 import {
   scheduler,
   type JobState,
   type RunRecord,
+  type ScheduledAction,
   type SchedulerExtension,
 } from '@leyyo/scheduler';
 import {
   SchedulerApi,
+  type AllJobsInput,
+  type CancelRunInput,
+  type ChangePath,
   type JobPath,
   type JobRunsQuery,
   type PauseJobInput,
+  type ResumeJobInput,
   type RunPath,
+  type ScheduleChangeInput,
+  type SwitchJobInput,
   type TriggeredJob,
   type TriggerJobInput,
 } from './api.ts';
 
+/** `{ key: value }` when the value is given, else nothing: for the optional fields of a command. */
+const given = <K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> =>
+  (value === undefined ? {} : { [key]: value }) as Partial<Record<K, V>>;
+
 /**
- * Serves `SchedulerApi` with the scheduler of the process. The class is made when the setup
- * asks for it (`httpSchedulerApi()`), so importing the package opens no endpoint.
+ * Serves `SchedulerApi` with the commands of the scheduler (`scheduler.commands`), the same path
+ * as the transports and the broker plug. The class is made when the setup asks for it
+ * (`httpSchedulerApi()`), so importing the package opens no endpoint.
  */
 const makeController = (): AnyClass => {
   @Controller()
   class SchedulerController extends SchedulerApi {
     override async jobs(): Promise<HttpList<JobState>> {
-      const states = await Promise.all(scheduler.jobs.map((job) => scheduler.state(job)));
-      return HttpList.of(states);
+      return HttpList.of([...(await scheduler.commands.jobs())]);
     }
 
     override job(input: JobPath): Promise<JobState> {
-      return scheduler.state(input.job);
+      return scheduler.commands.state(input.job);
     }
 
     override async runs(input: JobRunsQuery): Promise<HttpList<RunRecord>> {
@@ -39,33 +50,76 @@ const makeController = (): AnyClass => {
     }
 
     override trigger(input: TriggerJobInput): Promise<TriggeredJob> {
-      // The request's correlation id goes on with the run: the click and the job's last log line
-      // share it.
-      const correlationId = asl.correlationId;
-      const run = scheduler.trigger(input.job, {
-        ...(input.payload === undefined ? {} : { payload: input.payload }),
+      // The request's correlation id goes on with the run (the commands take it from the call).
+      return scheduler.commands.trigger(input.job, {
+        ...given('payload', input.payload),
         ...(input.isDryRun === true ? { isDryRun: true } : {}),
-        ...(correlationId === undefined ? {} : { correlationId }),
+        ...given('by', input.by),
       });
-      // The answer does not wait for the run; its end is in the history and the notifications.
-      run.finished.catch(() => undefined);
-      return Promise.resolve({ runId: run.runId });
     }
 
     override pause(input: PauseJobInput): Promise<void> {
-      return scheduler.pause(input.job, {
+      return scheduler.commands.pause(input.job, {
         reason: input.reason,
-        ...(input.until === undefined ? {} : { until: input.until }),
-        ...(input.by === undefined ? {} : { by: input.by }),
+        ...given('from', input.from?.toISOString()),
+        ...given('until', input.until?.toISOString()),
+        ...given('by', input.by),
       });
     }
 
-    override resume(input: JobPath): Promise<void> {
-      return scheduler.resume(input.job);
+    override resume(input: ResumeJobInput): Promise<void> {
+      return scheduler.commands.resume(input.job, given('by', input.by));
+    }
+
+    override enable(input: SwitchJobInput): Promise<void> {
+      return scheduler.commands.enable(input.job, {
+        ...given('reason', input.reason),
+        ...given('by', input.by),
+      });
+    }
+
+    override disable(input: SwitchJobInput): Promise<void> {
+      return scheduler.commands.disable(input.job, {
+        ...given('reason', input.reason),
+        ...given('by', input.by),
+      });
+    }
+
+    override schedule(input: ScheduleChangeInput): Promise<void> {
+      return scheduler.commands.schedule(input.job, {
+        id: input.id,
+        // Checked by the commands: anything else is a 400.
+        action: input.action as ScheduledAction,
+        at: input.at,
+        ...given('reason', input.reason),
+        ...given('by', input.by),
+      });
+    }
+
+    override unschedule(input: ChangePath): Promise<void> {
+      return scheduler.commands.unschedule(input.job, input.changeId);
+    }
+
+    override cancel(input: CancelRunInput): Promise<void> {
+      return scheduler.commands.cancel(input.runId, {
+        ...given('reason', input.reason),
+        ...given('by', input.by),
+      });
+    }
+
+    override stopAll(input: AllJobsInput): Promise<void> {
+      return scheduler.commands.stopAll({
+        ...given('reason', input.reason),
+        ...given('by', input.by),
+      });
+    }
+
+    override startAll(input: AllJobsInput): Promise<void> {
+      return scheduler.commands.startAll(given('by', input.by));
     }
 
     override clear(input: RunPath): Promise<RunRecord> {
-      return scheduler.clear(input.runId);
+      return scheduler.commands.clear(input.runId);
     }
   }
   return SchedulerController;
@@ -92,7 +146,8 @@ class HttpSchedulerApi implements SchedulerExtension {
 /**
  * The endpoints of the remote control (`SchedulerApi`), opened only when the setup asks for them:
  * `.scheduler({ extensions: [httpSchedulerApi()] })`. The HTTP server of `@leyyo/server` serves
- * them under the service's context path. Calling it more than once gives the same controller.
+ * them under the service's context path, at `/leyyo/scheduler/...`. Calling it more than once
+ * gives the same controller.
  */
 export function httpSchedulerApi(): SchedulerExtension & { readonly controller: AnyClass } {
   return new HttpSchedulerApi();

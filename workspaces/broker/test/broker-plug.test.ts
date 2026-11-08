@@ -88,10 +88,10 @@ afterEach(async () => {
 describe('[2.1] the notifier', () => {
   it('[2.1.1] publishes the start and the end of a run, keyed by the job', async () => {
     const broker = await memory();
-    IdleProvider.create()
-      .scheduler({ notifiers: [brokerSchedulerNotifier('events')] })
-      .attach();
+    IdleProvider.create().scheduler({}).attach();
+    scheduler.hook(brokerSchedulerNotifier('events'));
     const record = await schedulerTesting.run(ReportScheduler);
+    await settle();
     const started = broker.native.get(SCHEDULER_TOPICS.runStarted) ?? [];
     const finished = messagesOf(broker, SCHEDULER_TOPICS.runFinished) as RunEvent[];
     expect(started).toHaveLength(1);
@@ -177,5 +177,37 @@ describe('[2.2] the commands', () => {
     await expect(scheduler.start()).rejects.toThrow(
       expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
     );
+  });
+});
+
+describe('[2.3] hooks and the new commands', () => {
+  it('[2.3.1] the notifier is a hook of the scheduler', async () => {
+    const broker = await memory();
+    IdleProvider.create().scheduler({}).attach();
+    scheduler.hook(brokerSchedulerNotifier('events'));
+    const record = await schedulerTesting.run(ReportScheduler);
+    await settle();
+    const finished = messagesOf(broker, SCHEDULER_TOPICS.runFinished) as RunEvent[];
+    expect(finished.map((r) => r.runId)).toEqual([record.runId]);
+  });
+
+  it('[2.3.2] disable, stop-all and cancel go through the scheduler commands', async () => {
+    const broker = await memory();
+    IdleProvider.create()
+      .scheduler({ extensions: [brokerSchedulerCommands('events')] })
+      .attach();
+    scheduler.mount({ jobs: [ReportScheduler] });
+    await scheduler.start();
+    await broker.publish(SCHEDULER_TOPICS.disableJob, {
+      data: { job: 'ReportScheduler', reason: 'broken', by: 'ops' },
+    });
+    await broker.publish(SCHEDULER_TOPICS.stopAll, { data: { reason: 'incident' } });
+    await broker.publish(SCHEDULER_TOPICS.cancelRun, { data: { runId: 'not-here' } });
+    await broker.drain();
+    const state = await scheduler.state(ReportScheduler);
+    expect(state.isDisabled).toBe(true);
+    expect(state.disabled?.by).toBe('ops');
+    expect(state.isStopped).toBe(true);
+    expect(broker.native.get(`${SCHEDULER_TOPICS.cancelRun}.dlq`) ?? []).toEqual([]);
   });
 });

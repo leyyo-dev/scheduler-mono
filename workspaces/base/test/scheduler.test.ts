@@ -10,7 +10,7 @@ import {
   scheduler,
   type RunRecord,
   type SchedulerContext,
-  type SchedulerNotifier,
+  type SchedulerHook,
   type SchedulerStore,
 } from '@leyyo/scheduler';
 import { schedulerTesting } from '@leyyo/scheduler/testing';
@@ -109,10 +109,9 @@ class BadZoneScheduler extends BaseScheduler {}
 @Scheduler()
 class NoRunScheduler extends BaseScheduler {}
 
-const recording = (): SchedulerNotifier & { events: string[] } => {
+const recording = (): SchedulerHook & { events: string[] } => {
   const events: string[] = [];
   return {
-    name: 'recording',
     events,
     started: (r) => {
       events.push(`started:${r.job}`);
@@ -284,9 +283,8 @@ describe('[1.4] scheduled runs', () => {
     const store = memorySchedulerStore();
     store.claim = () => Promise.reject(new BadRequestError('down'));
     const notifier = recording();
-    FakeProvider.create()
-      .scheduler({ store, notifiers: [notifier] })
-      .attach();
+    FakeProvider.create().scheduler({ store }).attach();
+    scheduler.hook(notifier);
     scheduler.mount({ jobs: [NightlyScheduler] });
     await scheduler.start();
     const fake = (await import('@leyyo/core')).provider.get(FakeProvider);
@@ -314,13 +312,12 @@ describe('[1.4] scheduled runs', () => {
 describe('[1.5] notifiers and clearing', () => {
   it('[1.5.1] notifiers hear the start and the end; a failing one changes nothing', async () => {
     const notifier = recording();
-    const broken: SchedulerNotifier = {
-      name: 'broken',
+    const broken: SchedulerHook = {
       finished: () => Promise.reject(new BadRequestError('down')),
     };
-    FakeProvider.create()
-      .scheduler({ notifiers: [notifier, broken] })
-      .attach();
+    FakeProvider.create().scheduler({}).attach();
+    scheduler.hook(notifier);
+    scheduler.hook(broken);
     const record = await schedulerTesting.run(CountScheduler);
     expect(record.status).toBe('success');
     expect(notifier.events).toEqual(['started:CountScheduler', 'finished:success']);

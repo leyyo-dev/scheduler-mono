@@ -5,6 +5,7 @@ export {
   brokerSchedulerNotifier,
   SCHEDULER_TOPICS,
   type BrokerNotifierOptions,
+  type BrokerSchedulerNotifier,
   type ClearRunCommand,
   type PauseJobCommand,
   type ResumeJobCommand,

@@ -4,7 +4,10 @@ import {
   plugs,
   type ClaimOptions,
   type ClaimOutcome,
+  type JobChange,
   type JobControl,
+  type JobPause,
+  type JobSwitch,
   type PlugRef,
   type RunPage,
   type RunRecord,
@@ -100,12 +103,34 @@ const COLUMNS = [
   'payload',
   'pattern',
   'timezone',
+  'triggered_by',
+  'cancelled_by',
 ] as const;
 
+/** The columns of `scheduler_controls` besides `job` and `updated_at`: one JSON value each. */
+const CONTROL_COLUMNS = ['pause', 'disabled', 'stopped', 'changes'] as const;
+
+/**
+ * Columns added after the first version of the tables. `shouldCreateTables` adds them to tables
+ * made before; without it, a table that lacks one stops the start like a missing table.
+ */
+const ADDED_COLUMNS: readonly {
+  readonly table: string;
+  readonly column: string;
+  readonly type: (dialect: Dialect) => string;
+}[] = [
+  { table: 'scheduler_runs', column: 'triggered_by', type: () => 'TEXT' },
+  { table: 'scheduler_runs', column: 'cancelled_by', type: () => 'TEXT' },
+  { table: 'scheduler_controls', column: 'disabled', type: (d) => d.json },
+  { table: 'scheduler_controls', column: 'stopped', type: (d) => d.json },
+  { table: 'scheduler_controls', column: 'changes', type: (d) => d.json },
+];
+
 type Row = Record<(typeof COLUMNS)[number], unknown>;
-interface ControlRow {
-  readonly pause: unknown;
-}
+type ControlRow = Record<(typeof CONTROL_COLUMNS)[number], unknown>;
+
+/** A control part as JSON gives it back: its times are strings. */
+type Stored<T> = { readonly [K in keyof T]: T[K] extends Date | undefined ? string : T[K] };
 
 const json = (value: unknown): string | null =>
   value === undefined ? null : JSON.stringify(value);
@@ -162,16 +187,25 @@ class SqlSchedulerStore implements SchedulerStore {
       for (const statement of this._ddl(dialect)) {
         await db.execute(statement);
       }
+      for (const added of ADDED_COLUMNS) {
+        if (!(await this._hasColumn(db, added.table, added.column))) {
+          await db.execute(
+            `ALTER TABLE ${added.table} ADD COLUMN ${added.column} ${added.type(dialect)}`,
+          );
+        }
+      }
       return;
     }
     try {
-      await db.execute('SELECT run_id FROM scheduler_runs WHERE 1 = 0');
-      await db.execute('SELECT job FROM scheduler_controls WHERE 1 = 0');
+      await db.execute(`SELECT ${COLUMNS.join(', ')} FROM scheduler_runs WHERE 1 = 0`);
+      await db.execute(
+        `SELECT job, ${CONTROL_COLUMNS.join(', ')} FROM scheduler_controls WHERE 1 = 0`,
+      );
     } catch (e) {
       if (e instanceof SqlQueryError) {
         throw DeveloperError.from(
           e,
-          'The tables of the scheduler are missing; create them (README) or set shouldCreateTables',
+          'The tables of the scheduler are missing or lack columns; create them (README) or set shouldCreateTables',
           { $code: 'leyyo.scheduler.sql.missing-tables', database: db.name },
         );
       }
@@ -259,34 +293,62 @@ class SqlSchedulerStore implements SchedulerStore {
   async findControl(job: string): Promise<JobControl | undefined> {
     const { db, dialect } = this._ready();
     const { rows } = await db.execute<ControlRow>(
-      `SELECT pause FROM scheduler_controls WHERE job = ${dialect.param(1)}`,
+      `SELECT ${CONTROL_COLUMNS.join(', ')} FROM scheduler_controls WHERE job = ${dialect.param(1)}`,
       [job],
     );
     const row = rows[0];
     if (row === undefined) {
       return undefined;
     }
-    const pause = parsed(row.pause) as
-      { until?: string; reason: string; by?: string; at: string } | undefined;
-    if (pause === undefined) {
-      return {};
-    }
+    const pause = parsed(row.pause) as Stored<JobPause> | undefined;
+    const disabled = parsed(row.disabled) as Stored<JobSwitch> | undefined;
+    const stopped = parsed(row.stopped) as Stored<JobSwitch> | undefined;
+    const changes = parsed(row.changes) as readonly Stored<JobChange>[] | undefined;
     return {
-      pause: {
-        reason: pause.reason,
-        at: new Date(pause.at),
-        ...(pause.until === undefined ? {} : { until: new Date(pause.until) }),
-        ...(pause.by === undefined ? {} : { by: pause.by }),
-      },
+      ...(pause === undefined
+        ? {}
+        : {
+            pause: {
+              reason: pause.reason,
+              at: new Date(pause.at),
+              ...(pause.from === undefined ? {} : { from: new Date(pause.from) }),
+              ...(pause.until === undefined ? {} : { until: new Date(pause.until) }),
+              ...(pause.by === undefined ? {} : { by: pause.by }),
+            },
+          }),
+      ...(disabled === undefined ? {} : { disabled: this._switch(disabled) }),
+      ...(stopped === undefined ? {} : { stopped: this._switch(stopped) }),
+      ...(changes === undefined || changes.length === 0
+        ? {}
+        : {
+            changes: changes.map((c): JobChange => ({
+              id: c.id,
+              action: c.action,
+              at: new Date(c.at),
+              ...(c.reason === undefined ? {} : { reason: c.reason }),
+              ...(c.by === undefined ? {} : { by: c.by }),
+            })),
+          }),
     };
   }
 
   async setControl(job: string, control: JobControl): Promise<void> {
     const { db, dialect } = this._ready();
+    const columns = ['job', ...CONTROL_COLUMNS, 'updated_at'];
+    const updates = columns.filter((c) => c !== 'job').map((c) => `${c} = excluded.${c}`);
     await db.execute(
-      `INSERT INTO scheduler_controls (job, pause, updated_at) VALUES (${dialect.param(1)}, ${dialect.param(2)}, ${dialect.param(3)}) ` +
-        'ON CONFLICT (job) DO UPDATE SET pause = excluded.pause, updated_at = excluded.updated_at',
-      [job, json(control.pause), dialect.toTime(new Date())],
+      `INSERT INTO scheduler_controls (${columns.join(', ')}) VALUES (${columns.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
+        `ON CONFLICT (job) DO UPDATE SET ${updates.join(', ')}`,
+      [
+        job,
+        json(control.pause),
+        json(control.disabled),
+        json(control.stopped),
+        control.changes === undefined || control.changes.length === 0
+          ? null
+          : json(control.changes),
+        dialect.toTime(new Date()),
+      ],
     );
   }
 
@@ -297,6 +359,27 @@ class SqlSchedulerStore implements SchedulerStore {
       [dialect.toTime(before)],
     );
     return affected;
+  }
+
+  private _switch(stored: Stored<JobSwitch>): JobSwitch {
+    return {
+      at: new Date(stored.at),
+      ...(stored.reason === undefined ? {} : { reason: stored.reason }),
+      ...(stored.by === undefined ? {} : { by: stored.by }),
+    };
+  }
+
+  /** Whether a table has a column: a query of it fails when it has not. */
+  private async _hasColumn(db: SqlBase, table: string, column: string): Promise<boolean> {
+    try {
+      await db.execute(`SELECT ${column} FROM ${table} WHERE 1 = 0`);
+      return true;
+    } catch (e) {
+      if (e instanceof SqlQueryError) {
+        return false;
+      }
+      throw e;
+    }
   }
 
   private _ready(): { readonly db: SqlBase; readonly dialect: Dialect } {
@@ -331,6 +414,8 @@ class SqlSchedulerStore implements SchedulerStore {
       json(record.payload),
       record.pattern ?? null,
       record.timezone,
+      record.triggeredBy ?? null,
+      record.cancelledBy ?? null,
     ];
   }
 
@@ -358,6 +443,8 @@ class SqlSchedulerStore implements SchedulerStore {
       ...optional('heartbeatAt', time(row.heartbeat_at)),
       ...optional('payload', parsed(row.payload)),
       ...optional('pattern', (row.pattern ?? undefined) as string | undefined),
+      ...optional('triggeredBy', (row.triggered_by ?? undefined) as string | undefined),
+      ...optional('cancelledBy', (row.cancelled_by ?? undefined) as string | undefined),
     };
   }
 
@@ -369,10 +456,12 @@ class SqlSchedulerStore implements SchedulerStore {
         'duration_ms BIGINT, pod TEXT NOT NULL, status TEXT NOT NULL, skip_reason TEXT, ' +
         `result ${dialect.json}, progress ${dialect.json}, error_count INTEGER NOT NULL, error ${dialect.json}, ` +
         `heartbeat_at ${dialect.time}, correlation_id TEXT NOT NULL, is_dry_run ${dialect.bool} NOT NULL, ` +
-        `payload ${dialect.json}, pattern TEXT, timezone TEXT NOT NULL)`,
+        `payload ${dialect.json}, pattern TEXT, timezone TEXT NOT NULL, triggered_by TEXT, cancelled_by TEXT)`,
       'CREATE INDEX IF NOT EXISTS ix_scheduler_runs_job_started ON scheduler_runs (job, started_at)',
       'CREATE INDEX IF NOT EXISTS ix_scheduler_runs_job_status ON scheduler_runs (job, status)',
-      `CREATE TABLE IF NOT EXISTS scheduler_controls (job TEXT PRIMARY KEY, pause ${dialect.json}, updated_at ${dialect.time} NOT NULL)`,
+      'CREATE TABLE IF NOT EXISTS scheduler_controls (job TEXT PRIMARY KEY, ' +
+        `pause ${dialect.json}, disabled ${dialect.json}, stopped ${dialect.json}, changes ${dialect.json}, ` +
+        `updated_at ${dialect.time} NOT NULL)`,
     ];
   }
 }

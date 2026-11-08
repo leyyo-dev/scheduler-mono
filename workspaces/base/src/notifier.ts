@@ -1,12 +1,14 @@
-import type { RunRecord } from './run.ts';
+import type { SchedulerHook } from './hook.ts';
 
 /**
- * Where the start and the end of a run go out (a broker, a service). A notification that fails
- * is only logged; it never changes the run.
+ * The notifier of the first phase, now a `SchedulerHook` with a name for the logs. The
+ * `.scheduler({ notifiers })` option is gone: attach it with `scheduler.hook(notifier, {
+ * keepsHistory })`; `open()` is not called and `keepsHistory` is read from the options.
+ * @deprecated Use `SchedulerHook`; this type goes in the next version.
  */
-export interface SchedulerNotifier {
+export interface SchedulerNotifier extends SchedulerHook {
   /** For logs: `broker:events`, `http:panel`. */
-  readonly name: string;
+  readonly name?: string;
   /**
    * Whether the receiver keeps the history and removes old runs itself; without such a notifier
    * the store removes runs older than 30 days.
@@ -14,10 +16,4 @@ export interface SchedulerNotifier {
   readonly keepsHistory?: boolean;
   /** Resolves what the notifier is plugged into and checks it; called once at start. */
   open?(): Promise<void>;
-  /** A run started (`running`). */
-  started?(record: RunRecord): Promise<void>;
-  /** A run ended, or was skipped. */
-  finished?(record: RunRecord): Promise<void>;
-  /** The progress of a running run, throttled; nothing sends it yet (a later phase). */
-  progressed?(record: RunRecord): Promise<void>;
 }

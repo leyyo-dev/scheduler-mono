@@ -4,13 +4,19 @@ import {
   BaseScheduler,
   DryRunRefusedError,
   ErrorModeItems,
+  InvalidChangeError,
+  InvalidTimeError,
+  JobControlActionItems,
   JobNotFoundError,
   MisfirePolicyItems,
+  RunCancelledError,
+  RunNotActiveError,
   RunNotFoundError,
   RunNotStuckError,
   RunStatusItems,
   RunTimeoutError,
   RunTriggerItems,
+  ScheduledActionItems,
   Scheduler,
   scheduler,
   SkipReasonItems,
@@ -129,6 +135,8 @@ describe('[2.2] en texts', () => {
     check('leyyo.scheduler.SkipReason', SkipReasonItems);
     check('leyyo.scheduler.ErrorMode', ErrorModeItems);
     check('leyyo.scheduler.MisfirePolicy', MisfirePolicyItems);
+    check('leyyo.scheduler.ScheduledAction', ScheduledActionItems);
+    check('leyyo.scheduler.JobControlAction', JobControlActionItems);
   });
 
   it('[2.2.2] every error class has a text', () => {
@@ -139,6 +147,10 @@ describe('[2.2] en texts', () => {
       RunNotFoundError,
       RunNotStuckError,
       RunTimeoutError,
+      RunNotActiveError,
+      RunCancelledError,
+      InvalidTimeError,
+      InvalidChangeError,
     ]) {
       expect(errors[cls.name], cls.name).toBeTypeOf('string');
     }

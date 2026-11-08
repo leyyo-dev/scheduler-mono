@@ -1,14 +1,11 @@
 import { DeveloperError, provider, Provider, ProviderSetup } from '@leyyo/core';
 import type { SchedulerExtension } from './extension.ts';
-import type { SchedulerNotifier } from './notifier.ts';
 import type { SchedulerStore } from './store.ts';
 
 /** Leyyo options of every timing provider (`.scheduler(...)`). */
 export interface SchedulerOptions {
   /** Where runs and controls are kept; in memory by default (one process, lost on restart). */
   readonly store?: SchedulerStore;
-  /** Where the start and the end of each run go out. */
-  readonly notifiers?: readonly SchedulerNotifier[];
   /** What works with the scheduler from outside: commands from a broker, HTTP endpoints. */
   readonly extensions?: readonly SchedulerExtension[];
   /** The most runs of the process at once; a due run waits for a place. No limit by default. */
@@ -60,7 +57,6 @@ const isPositiveInteger = (value: number | undefined): boolean =>
 export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
   readonly area = 'scheduler';
   readonly store: SchedulerStore | undefined;
-  readonly notifiers: readonly SchedulerNotifier[];
   readonly extensions: readonly SchedulerExtension[];
   readonly maxConcurrency: number | undefined;
   readonly shutdownWaitMs: number;
@@ -82,7 +78,6 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
       }
     }
     this.store = options.store;
-    this.notifiers = options.notifiers ?? [];
     this.extensions = options.extensions ?? [];
     this.maxConcurrency = options.maxConcurrency;
     this.shutdownWaitMs = options.shutdownWaitMs ?? 30_000;

@@ -3,6 +3,8 @@ import {
   BaseError,
   compileHandler,
   DeveloperError,
+  HookSet,
+  isHookTransport,
   logger,
   nameOf,
   provider,
@@ -12,10 +14,19 @@ import {
   systemInfo,
   type AnyClass,
   type HandlerPlan,
+  type HookTransport,
 } from '@leyyo/core';
+import {
+  SCHEDULER_COMMAND_CHANNELS,
+  schedulerCommandRouter,
+  SchedulerCommandsImpl,
+  type SchedulerCommands,
+} from './commands.ts';
 import {
   DryRunRefusedError,
   JobNotFoundError,
+  RunCancelledError,
+  RunNotActiveError,
   RunNotFoundError,
   RunNotStuckError,
   RunTimeoutError,
@@ -23,11 +34,14 @@ import {
 import { cronCall } from './cron-call.ctx.ts';
 import { BaseScheduler, schedulerDef, type JobOptions, type SchedulerContext } from './job.ts';
 import type { SchedulerExtension } from './extension.ts';
-import type { SchedulerNotifier } from './notifier.ts';
+import type { JobDeclaration, SchedulerHook, SchedulerHookOptions } from './hook.ts';
+import type { JobControlAction } from './job-control-action.ts';
 import { SchedulerProvider } from './provider.ts';
 import type {
+  JobChange,
   JobControl,
   JobPause,
+  JobSwitch,
   RunError,
   RunRecord,
   SchedulerProgress,
@@ -47,6 +61,8 @@ export interface TriggerOptions {
   readonly isDryRun?: boolean;
   /** The correlation id of the call that triggered it (e.g. the panel's request). */
   readonly correlationId?: string;
+  /** Who triggered it; kept as the run's `triggeredBy`. */
+  readonly by?: string;
 }
 
 /** A manual run that started: its id at once, its record when it ends. */
@@ -57,6 +73,8 @@ export interface TriggeredRun {
 
 /** Options of a pause. */
 export interface PauseOptions {
+  /** Paused at once when left out. */
+  readonly from?: Date;
   /** Paused until resumed when left out. */
   readonly until?: Date;
   readonly reason: string;
@@ -73,8 +91,16 @@ export interface JobState {
   /** The code's switch (`isEnabled`). */
   readonly isEnabled: boolean;
   readonly pause?: JobPause;
-  /** Paused now (a pause without `until`, or one whose `until` has not passed). */
+  /** Paused now (a pause whose `from` has come and whose `until` has not passed). */
   readonly isPaused: boolean;
+  /** The remote `disable`; the code's `isEnabled: false` wins over it. */
+  readonly disabled?: JobSwitch;
+  readonly isDisabled: boolean;
+  /** Set by `stopAll`. */
+  readonly stopped?: JobSwitch;
+  readonly isStopped: boolean;
+  /** Timed changes not done yet, earliest first. */
+  readonly changes: readonly JobChange[];
   /** The newest run, from the store. */
   readonly last?: RunRecord;
 }
@@ -99,7 +125,6 @@ interface MountedJob {
 /** The settings of the process: the provider's, or the defaults without one. */
 interface Settings {
   readonly store: SchedulerStore;
-  readonly notifiers: readonly SchedulerNotifier[];
   readonly extensions: readonly SchedulerExtension[];
   readonly maxConcurrency: number | undefined;
   readonly shutdownWaitMs: number;
@@ -109,13 +134,18 @@ interface Settings {
 /** A run going on in this process. */
 interface ActiveRun {
   record: RunRecord;
+  readonly ctx: RunContext;
   readonly controller: AbortController;
+  /** The progress last sent to the hooks, as JSON. */
+  lastProgress?: string;
   /** Set once its record is final; a late end changes nothing. */
   isClosed: boolean;
   readonly done: Promise<RunRecord>;
 }
 
 const DAY_MS = 86_400_000;
+/** The reason of a pause a timed `deactivate` sets without one. */
+const TIMED_REASON = 'timed change';
 const KEEP_DAYS = 30;
 const MESSAGE_LENGTH = 200;
 
@@ -206,20 +236,80 @@ const runErrorOf = (error: BaseError, ref: string | undefined): RunError => ({
 /** The time cut to the second: every pod gives the same time for one tick. */
 const toSecond = (date: Date): Date => new Date(Math.floor(date.getTime() / 1000) * 1000);
 
+/** `{ by }` when given, else nothing. */
+const byOf = (by: string | undefined): { readonly by?: string } => (by === undefined ? {} : { by });
+
+/** A control being changed: a part set to `undefined` is removed. */
+type ControlDraft = { readonly [K in keyof JobControl]?: JobControl[K] | undefined };
+
+/** A control without empty parts, so a cleared one reads back as `{}`. */
+const tidy = (control: ControlDraft): JobControl => ({
+  ...(control.pause === undefined ? {} : { pause: control.pause }),
+  ...(control.disabled === undefined ? {} : { disabled: control.disabled }),
+  ...(control.stopped === undefined ? {} : { stopped: control.stopped }),
+  ...(control.changes === undefined || control.changes.length === 0
+    ? {}
+    : { changes: [...control.changes].sort((a, b) => a.at.getTime() - b.at.getTime()) }),
+});
+
 /**
  * The jobs of the process: at start it finds the `@Scheduler` classes, compiles them once and
  * hands the ones with a pattern to the timing provider; each due run is claimed in the store,
- * run in its own `cron` context, recorded and sent to the notifiers.
+ * run in its own `cron` context, recorded and sent to the hooks. It takes its commands through
+ * `commands` (`SchedulerCommands`) and from the transports attached with `hook(...)`.
  */
 export class SchedulerEngine {
   private readonly _jobs = new Map<string, MountedJob>();
   private readonly _active = new Set<ActiveRun>();
+  private readonly _hooks = new HookSet<SchedulerHook>('scheduler', '@leyyo/scheduler');
+  private readonly _commands: SchedulerCommands = new SchedulerCommandsImpl(this);
+  private readonly _consumed = new Set<HookTransport>();
+  private _stoppers: (() => Promise<void>)[] = [];
+  private _beat: NodeJS.Timeout | undefined;
+  private _keepsHistory = false;
+  private _isStarted = false;
   private _settings: Settings | undefined;
   private _slots: Slots | undefined;
   private _opened: Promise<void> | undefined;
   private _provider: SchedulerProvider | undefined;
   private _isDraining = false;
   private _lastPurgeAt = 0;
+
+  /**
+   * Attaches a hook (leyyo/common-mono's `docs/hooks.md`): a `SchedulerHook`, or a transport whose
+   * `send` takes every event on `scheduler.{event}` and whose command channels
+   * (`scheduler.trigger-job`, ...) the scheduler consumes from its start until it drains. Only the
+   * application attaches.
+   * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
+   * `leyyo.core.pool.attach-from-package`.
+   */
+  hook(value: SchedulerHook | HookTransport, options: SchedulerHookOptions = {}): void {
+    this._hooks.add(value, options.digestKey === undefined ? {} : { digestKey: options.digestKey });
+    // A notifier of the first phase says it itself (`brokerSchedulerNotifier(ref, { keepsHistory })`).
+    if (
+      options.keepsHistory === true ||
+      (value as { readonly keepsHistory?: unknown }).keepsHistory === true
+    ) {
+      this._keepsHistory = true;
+    }
+    if (this._isStarted && isHookTransport(value)) {
+      void this._consume(value);
+    }
+  }
+
+  /** The commands of the scheduler, with jobs by identity and ISO times: one path for every caller. */
+  get commands(): SchedulerCommands {
+    return this._commands;
+  }
+
+  /**
+   * Runs the data of a command channel (`scheduler.pause-job`, ...) through `commands`: what the
+   * transports and the broker plug hand over. Malformed data is dropped; a job or a run this
+   * process does not have is skipped.
+   */
+  runCommand(channel: string, data: unknown): Promise<void> {
+    return schedulerCommandRouter.run(this._commands, channel, data);
+  }
 
   /**
    * Compiles every job (or the given ones) and checks them; the lifecycle does it when the
@@ -267,9 +357,26 @@ export class SchedulerEngine {
     });
   }
 
-  /** Opens the store and the notifiers, starts timing and runs the start jobs (after `mount`). */
+  /**
+   * Opens the store and the extensions, starts timing, announces the jobs to the hooks, consumes
+   * the command channels of the transports and runs the start jobs (after `mount`).
+   */
   async start(): Promise<void> {
     await this._open();
+    this._isStarted = true;
+    this._announce();
+    this._beat = setInterval(() => {
+      this._emit('beat', () => ({
+        service: systemInfo.serviceName ?? '',
+        pod: systemInfo.hostname,
+        runIds: [...this._active].map((r) => r.record.runId),
+        at: new Date().toISOString(),
+      }));
+    }, this._getSettings().heartbeatMs);
+    this._beat.unref();
+    for (const transport of this._hooks.$leyyo.transports) {
+      await this._consume(transport);
+    }
     const timing = this._provider;
     if (timing !== undefined) {
       for (const job of this._jobs.values()) {
@@ -300,6 +407,14 @@ export class SchedulerEngine {
   async drain(): Promise<void> {
     this._isDraining = true;
     this._provider?.stop();
+    clearInterval(this._beat);
+    const stoppers = this._stoppers.splice(0);
+    this._consumed.clear();
+    for (const result of await Promise.allSettled(stoppers.map((stop) => stop()))) {
+      if (result.status === 'rejected') {
+        log.warn('a command channel not stopped', result.reason);
+      }
+    }
     if (this._opened !== undefined) {
       for (const extension of this._getSettings().extensions) {
         try {
@@ -322,9 +437,16 @@ export class SchedulerEngine {
       }),
     ]);
     clearTimeout(timer);
+    const interrupted = [...this._active].map((r) => r.record.runId);
     for (const run of this._active) {
-      await this._close(run, { status: 'interrupted' });
+      await this._close(run, { status: 'interrupted' }, run.ctx);
     }
+    this._emit('drained', () => ({
+      service: systemInfo.serviceName ?? '',
+      pod: systemInfo.hostname,
+      interruptedRunIds: interrupted,
+      at: new Date().toISOString(),
+    }));
   }
 
   /**
@@ -354,14 +476,14 @@ export class SchedulerEngine {
    */
   async pause(target: AnyClass | string, options: PauseOptions): Promise<void> {
     const job = this._find(target);
-    await this._open();
     const pause: JobPause = {
       reason: options.reason,
       at: new Date(),
+      ...(options.from === undefined ? {} : { from: options.from }),
       ...(options.until === undefined ? {} : { until: options.until }),
-      ...(options.by === undefined ? {} : { by: options.by }),
+      ...byOf(options.by),
     };
-    await this._getSettings().store.setControl(job.id, { pause });
+    await this._change(job.id, 'paused', (c) => ({ ...c, pause }), byOf(options.by));
     log.info('job paused', { job: job.id, ...pause });
   }
 
@@ -369,11 +491,131 @@ export class SchedulerEngine {
    * Ends a pause.
    * @throws {JobNotFoundError}
    */
-  async resume(target: AnyClass | string): Promise<void> {
+  async resume(target: AnyClass | string, options: { readonly by?: string } = {}): Promise<void> {
+    const job = this._find(target);
+    await this._change(job.id, 'resumed', (c) => ({ ...c, pause: undefined }), byOf(options.by));
+    log.info('job resumed', { job: job.id, by: options.by });
+  }
+
+  /**
+   * Ends the remote `disable` of a job; a job the code disables (`isEnabled: false`) stays
+   * disabled.
+   * @throws {JobNotFoundError}
+   */
+  async enable(
+    target: AnyClass | string,
+    options: { readonly reason?: string; readonly by?: string } = {},
+  ): Promise<void> {
+    const job = this._find(target);
+    await this._change(job.id, 'enabled', (c) => ({ ...c, disabled: undefined }), byOf(options.by));
+    log.info('job enabled', { job: job.id, reason: options.reason, by: options.by });
+  }
+
+  /**
+   * Disables a job from outside, a switch over the code's `isEnabled`: its scheduled and start
+   * runs are skipped (`disabled`) until `enable`.
+   * @throws {JobNotFoundError}
+   */
+  async disable(
+    target: AnyClass | string,
+    options: { readonly reason?: string; readonly by?: string } = {},
+  ): Promise<void> {
+    const job = this._find(target);
+    const disabled = this._switchOf(options);
+    await this._change(job.id, 'disabled', (c) => ({ ...c, disabled }), byOf(options.by));
+    log.info('job disabled', { job: job.id, ...disabled });
+  }
+
+  /**
+   * Plans an activation (end of the pause) or a deactivation (a pause) of a job for a time. It is
+   * kept in the store and done before the first run at or after its time, on any pod; a change
+   * with the same id is replaced.
+   * @throws {JobNotFoundError}
+   */
+  async schedule(target: AnyClass | string, change: JobChange): Promise<void> {
+    const job = this._find(target);
+    await this._change(
+      job.id,
+      'scheduled',
+      (c) => ({ ...c, changes: [...(c.changes ?? []).filter((x) => x.id !== change.id), change] }),
+      { changeId: change.id, ...byOf(change.by) },
+    );
+    log.info('job change scheduled', { job: job.id, ...change });
+  }
+
+  /**
+   * Removes a timed change that is not done yet; an unknown id changes nothing.
+   * @throws {JobNotFoundError}
+   */
+  async unschedule(target: AnyClass | string, changeId: string): Promise<void> {
     const job = this._find(target);
     await this._open();
-    await this._getSettings().store.setControl(job.id, {});
-    log.info('job resumed', { job: job.id });
+    const control = await this._controlOf(job.id);
+    if (!(control.changes ?? []).some((c) => c.id === changeId)) {
+      return;
+    }
+    await this._change(
+      job.id,
+      'unscheduled',
+      (c) => ({ ...c, changes: (c.changes ?? []).filter((x) => x.id !== changeId) }),
+      { changeId },
+    );
+    log.info('job change unscheduled', { job: job.id, changeId });
+  }
+
+  /**
+   * Stops every job of the process: their scheduled and start runs are skipped (`stopped`) until
+   * `startAll`. Runs going on are not aborted.
+   */
+  async stopAll(options: { readonly reason?: string; readonly by?: string } = {}): Promise<void> {
+    const stopped = this._switchOf(options);
+    for (const job of this._jobs.values()) {
+      await this._change(job.id, 'stopped', (c) => ({ ...c, stopped }), byOf(options.by));
+    }
+    log.info('jobs stopped', { ...stopped, jobs: this.jobs });
+  }
+
+  /** Ends `stopAll`; pauses and remote disables stay. */
+  async startAll(options: { readonly by?: string } = {}): Promise<void> {
+    for (const job of this._jobs.values()) {
+      await this._change(
+        job.id,
+        'started',
+        (c) => ({ ...c, stopped: undefined }),
+        byOf(options.by),
+      );
+    }
+    log.info('jobs started', { by: options.by, jobs: this.jobs });
+  }
+
+  /**
+   * Cancels a run of this process: its `ctx.signal` is aborted with a `RunCancelledError` and it
+   * ends `cancelled` at once; a run that ignores the signal goes on, and its late end changes
+   * nothing.
+   * @throws {RunNotFoundError}
+   * @throws {RunNotActiveError} for a run that is not running in this process.
+   */
+  async cancel(
+    runId: string,
+    options: { readonly reason?: string; readonly by?: string } = {},
+  ): Promise<void> {
+    const run = [...this._active].find((r) => r.record.runId === runId);
+    if (run === undefined) {
+      await this._open();
+      const record = await this._getSettings().store.findRun(runId);
+      if (record === undefined) {
+        throw new RunNotFoundError({ runId });
+      }
+      throw new RunNotActiveError({ runId, status: record.status });
+    }
+    const { job } = run.record;
+    run.controller.abort(new RunCancelledError({ job, runId, ...byOf(options.by) }));
+    run.record = {
+      ...run.record,
+      ...(options.by === undefined ? {} : { cancelledBy: options.by }),
+    };
+    log.info('run cancelled', { job, runId, reason: options.reason, by: options.by });
+    await this._close(run, { status: 'cancelled' }, run.ctx);
   }
 
   /**
@@ -402,7 +644,7 @@ export class SchedulerEngine {
       durationMs: now.getTime() - record.startedAt.getTime(),
     };
     await settings.store.update(cleared);
-    await this._notify('finished', cleared);
+    this._finished(cleared);
     log.info('run cleared', { job: record.job, runId });
     return cleared;
   }
@@ -415,7 +657,7 @@ export class SchedulerEngine {
     const job = this._find(target);
     await this._open();
     const store = this._getSettings().store;
-    const control: JobControl = (await store.findControl(job.id)) ?? {};
+    const control = await this._controlOf(job.id);
     const { items } = await store.listRuns(job.id, { limit: 1, offset: 0 });
     const last = items[0];
     return {
@@ -423,9 +665,14 @@ export class SchedulerEngine {
       timezone: job.timezone,
       isEnabled: job.isEnabled,
       isPaused: this._isPaused(control),
+      isDisabled: control.disabled !== undefined,
+      isStopped: control.stopped !== undefined,
+      changes: control.changes ?? [],
       ...(job.options.description === undefined ? {} : { description: job.options.description }),
       ...(job.pattern === undefined ? {} : { pattern: job.pattern }),
       ...(control.pause === undefined ? {} : { pause: control.pause }),
+      ...(control.disabled === undefined ? {} : { disabled: control.disabled }),
+      ...(control.stopped === undefined ? {} : { stopped: control.stopped }),
       ...(last === undefined ? {} : { last }),
     };
   }
@@ -461,6 +708,13 @@ export class SchedulerEngine {
     this._provider = undefined;
     this._isDraining = false;
     this._lastPurgeAt = 0;
+    this._hooks.$testReset();
+    this._consumed.clear();
+    this._stoppers = [];
+    clearInterval(this._beat);
+    this._beat = undefined;
+    this._keepsHistory = false;
+    this._isStarted = false;
   }
 
   private _compile(cls: AnyClass, id: string): MountedJob {
@@ -507,7 +761,6 @@ export class SchedulerEngine {
       const timing = provider.find(SchedulerProvider);
       this._settings = {
         store: timing?.store ?? memorySchedulerStore(),
-        notifiers: timing?.notifiers ?? [],
         extensions: timing?.extensions ?? [],
         maxConcurrency: timing?.maxConcurrency,
         shutdownWaitMs: timing?.shutdownWaitMs ?? 30_000,
@@ -522,15 +775,11 @@ export class SchedulerEngine {
     this._opened ??= (async () => {
       const settings = this._getSettings();
       await settings.store.open();
-      for (const notifier of settings.notifiers) {
-        await notifier.open?.();
-      }
       for (const extension of settings.extensions) {
         await extension.open();
       }
       log.info('scheduler opened', {
         store: settings.store.name,
-        notifiers: settings.notifiers.map((n) => n.name),
         extensions: settings.extensions.map((e) => e.name),
       });
     })();
@@ -553,7 +802,127 @@ export class SchedulerEngine {
 
   private _isPaused(control: JobControl): boolean {
     const pause = control.pause;
-    return pause !== undefined && (pause.until === undefined || pause.until > new Date());
+    const now = new Date();
+    return (
+      pause !== undefined &&
+      (pause.from === undefined || pause.from <= now) &&
+      (pause.until === undefined || pause.until > now)
+    );
+  }
+
+  private _switchOf(options: { readonly reason?: string; readonly by?: string }): JobSwitch {
+    return {
+      at: new Date(),
+      ...(options.reason === undefined ? {} : { reason: options.reason }),
+      ...byOf(options.by),
+    };
+  }
+
+  /**
+   * The control of a job, with its timed changes whose time has come done first: written back to
+   * the store and sent to the hooks (`applied`). Pods that share the store may both do a change;
+   * the result is the same.
+   */
+  private async _controlOf(job: string): Promise<JobControl> {
+    const store = this._getSettings().store;
+    const control = (await store.findControl(job)) ?? {};
+    const now = new Date();
+    const due = (control.changes ?? [])
+      .filter((c) => c.at <= now)
+      .sort((a, b) => a.at.getTime() - b.at.getTime());
+    if (due.length === 0) {
+      return control;
+    }
+    let next: ControlDraft = {
+      ...control,
+      changes: (control.changes ?? []).filter((c) => c.at > now),
+    };
+    for (const change of due) {
+      next =
+        change.action === 'deactivate'
+          ? {
+              ...next,
+              pause: { reason: change.reason ?? TIMED_REASON, at: change.at, ...byOf(change.by) },
+            }
+          : { ...next, pause: undefined };
+    }
+    const done = tidy(next);
+    await store.setControl(job, done);
+    for (const change of due) {
+      log.info('job change done', { job, ...change });
+      this._controlChanged(job, 'applied', done, { changeId: change.id, ...byOf(change.by) });
+    }
+    return done;
+  }
+
+  /** Changes the control of a job in the store and tells the hooks. */
+  private async _change(
+    job: string,
+    action: JobControlAction,
+    change: (control: JobControl) => ControlDraft,
+    extra: { readonly changeId?: string; readonly by?: string },
+  ): Promise<void> {
+    await this._open();
+    const control = tidy(change(await this._controlOf(job)));
+    await this._getSettings().store.setControl(job, control);
+    this._controlChanged(job, action, control, extra);
+  }
+
+  private _controlChanged(
+    job: string,
+    action: JobControlAction,
+    control: JobControl,
+    extra: { readonly changeId?: string; readonly by?: string },
+  ): void {
+    this._emit('controlChanged', () => ({
+      service: systemInfo.serviceName ?? '',
+      pod: systemInfo.hostname,
+      job,
+      action,
+      control,
+      ...extra,
+      at: new Date().toISOString(),
+    }));
+  }
+
+  /** Tells the hooks what the process runs. */
+  private _announce(): void {
+    this._emit('announced', () => ({
+      service: systemInfo.serviceName ?? '',
+      version: systemInfo.version ?? '',
+      pod: systemInfo.hostname,
+      jobs: [...this._jobs.values()].map((j): JobDeclaration => ({
+        job: j.id,
+        timezone: j.timezone,
+        isEnabled: j.isEnabled,
+        shouldRunOnStart: j.options.shouldRunOnStart === true,
+        canOverlap: j.options.canOverlap === true,
+        canDryRun: j.options.canDryRun === true,
+        onError: j.options.onError ?? 'stop',
+        misfirePolicy: j.options.misfirePolicy ?? 'skip',
+        ...(j.options.description === undefined ? {} : { description: j.options.description }),
+        ...(j.pattern === undefined ? {} : { pattern: j.pattern }),
+        ...(j.options.timeoutMs === undefined ? {} : { timeoutMs: j.options.timeoutMs }),
+      })),
+      at: new Date().toISOString(),
+    }));
+  }
+
+  /** Consumes the command channels of a transport until the scheduler drains. */
+  private async _consume(transport: HookTransport): Promise<void> {
+    if (this._consumed.has(transport)) {
+      return;
+    }
+    this._consumed.add(transport);
+    for (const channel of Object.values(SCHEDULER_COMMAND_CHANNELS)) {
+      try {
+        this._stoppers.push(
+          await transport.consume(channel, (data) => this.runCommand(channel, data)),
+        );
+      } catch (e) {
+        log.warn('a command channel not consumed', e, { channel });
+      }
+    }
   }
 
   /** A record that is not `running`, for skips. */
@@ -595,18 +964,27 @@ export class SchedulerEngine {
       timezone: job.timezone,
       ...(options.payload === undefined ? {} : { payload: options.payload }),
       ...(job.pattern === undefined ? {} : { pattern: job.pattern }),
+      ...(options.by === undefined ? {} : { triggeredBy: options.by }),
     };
     if (trigger !== 'manual') {
-      let control: JobControl | undefined;
+      let control: JobControl;
       try {
-        control = await settings.store.findControl(job.id);
+        control = await this._controlOf(job.id);
       } catch (e) {
         return this._storeDown(base, e);
       }
-      if (control !== undefined && this._isPaused(control)) {
-        const skipped = this._skipped(base, 'paused');
+      const reason: SkipReason | undefined =
+        control.disabled !== undefined
+          ? 'disabled'
+          : control.stopped !== undefined
+            ? 'stopped'
+            : this._isPaused(control)
+              ? 'paused'
+              : undefined;
+      if (reason !== undefined) {
+        const skipped = this._skipped(base, reason);
         await this._write(skipped);
-        await this._notify('finished', skipped);
+        this._finished(skipped);
         return skipped;
       }
     }
@@ -633,18 +1011,18 @@ export class SchedulerEngine {
       this._slots?.give();
       const skipped = this._skipped(base, 'overlap');
       log.info('run skipped, the previous one is still going', { job: job.id, runId });
-      await this._notify('finished', skipped);
+      this._finished(skipped);
       return skipped;
     }
-    await this._notify('started', base);
+    this._emit('started', () => base);
     return this._execute(job, base);
   }
 
-  private async _storeDown(base: RunRecord, e: unknown): Promise<RunRecord> {
+  private _storeDown(base: RunRecord, e: unknown): Promise<RunRecord> {
     const skipped = this._skipped(base, 'store-down');
     log.error('run skipped, the store cannot be reached', e, { job: base.job, runId: base.runId });
-    await this._notify('finished', skipped);
-    return skipped;
+    this._finished(skipped);
+    return Promise.resolve(skipped);
   }
 
   private _execute(job: MountedJob, base: RunRecord): Promise<RunRecord> {
@@ -654,6 +1032,7 @@ export class SchedulerEngine {
     let resolveDone: (record: RunRecord) => void = () => undefined;
     const run: ActiveRun = {
       record: base,
+      ctx,
       controller,
       isClosed: false,
       done: new Promise<RunRecord>((resolve) => {
@@ -670,6 +1049,12 @@ export class SchedulerEngine {
       settings.store.update(run.record).catch((e: unknown) => {
         log.warn('heartbeat not written', e, { job: job.id, runId: base.runId });
       });
+      const progress = ctx.progress === undefined ? undefined : JSON.stringify(ctx.progress);
+      if (progress !== undefined && progress !== run.lastProgress) {
+        run.lastProgress = progress;
+        const record = run.record;
+        this._emit('progressed', () => record);
+      }
     }, settings.heartbeatMs);
     heartbeat.unref();
     let timeout: NodeJS.Timeout | undefined;
@@ -787,7 +1172,7 @@ export class SchedulerEngine {
       errorCount: run.record.errorCount,
       result: run.record.result,
     });
-    await this._notify('finished', run.record);
+    this._finished(run.record);
     await this._purge();
   }
 
@@ -799,27 +1184,27 @@ export class SchedulerEngine {
     }
   }
 
-  private async _notify(event: 'started' | 'finished', record: RunRecord): Promise<void> {
-    if (event === 'finished') {
-      schedulerMetrics.finished(record.job, record.status);
-    }
-    for (const notifier of this._getSettings().notifiers) {
-      try {
-        await notifier[event]?.(record);
-      } catch (e) {
-        log.warn('notification failed', e, { notifier: notifier.name, event, runId: record.runId });
-      }
+  /** A run ended or was skipped: counted and sent to the hooks. */
+  private _finished(record: RunRecord): void {
+    schedulerMetrics.finished(record.job, record.status);
+    this._emit('finished', () => record);
+  }
+
+  /**
+   * Sends an event to the hooks, after the work and without waiting (`HookSet`); `build` runs only
+   * when a hook is attached, and a failure is only logged.
+   */
+  private _emit(event: keyof SchedulerHook, build: () => object): void {
+    if (!this._hooks.isEmpty) {
+      this._hooks.$leyyo.emit(event, build);
     }
   }
 
-  /** Removes runs older than 30 days, at most once a day, unless a notifier keeps the history. */
+  /** Removes runs older than 30 days, at most once a day, unless a hook keeps the history. */
   private async _purge(): Promise<void> {
     const settings = this._getSettings();
     const now = Date.now();
-    if (
-      settings.notifiers.some((n) => n.keepsHistory === true) ||
-      now - this._lastPurgeAt < DAY_MS
-    ) {
+    if (this._keepsHistory || now - this._lastPurgeAt < DAY_MS) {
       return;
     }
     this._lastPurgeAt = now;

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-http",
-  "version": "4.1.8",
+  "version": "4.1.9",
   "description": "The HTTP plug of the Leyyo scheduler: a notifier that calls a service, and the endpoints of the remote control",
   "keywords": [
     "leyyo",
@@ -54,17 +54,17 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^4.1.78",
-    "@leyyo/common-http": "^4.1.78",
-    "@leyyo/http": "^4.1.14",
+    "@leyyo/core": "^4.1.81",
+    "@leyyo/common-http": "^4.1.81",
+    "@leyyo/http": "^4.1.16",
     "@leyyo/scheduler": "^4.1.0",
     "@leyyo/server": "^4.1.33"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.78",
-    "@leyyo/common-http": "^4.1.78",
-    "@leyyo/http": "^4.1.14",
-    "@leyyo/http-axios": "^4.1.14",
+    "@leyyo/core": "^4.1.81",
+    "@leyyo/common-http": "^4.1.81",
+    "@leyyo/http": "^4.1.16",
+    "@leyyo/http-axios": "^4.1.16",
     "@leyyo/scheduler": "*",
     "@leyyo/server": "^4.1.33",
     "@leyyo/server-node": "^4.1.33"

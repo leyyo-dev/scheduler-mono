@@ -218,5 +218,53 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       expect(await store.findRun('old')).toBeUndefined();
       expect(await store.findRun('new')).toBeDefined();
     });
+
+    it(`${id(1, 8)} a control keeps its switches and timed changes`, async () => {
+      const store = await create();
+      const control = {
+        pause: {
+          reason: 'window',
+          at: new Date('2026-11-07T02:00:00.000Z'),
+          from: new Date('2026-11-07T03:00:00.000Z'),
+          until: new Date('2026-11-07T05:00:00.000Z'),
+        },
+        disabled: { reason: 'broken', by: 'ops', at: new Date('2026-11-07T02:10:00.000Z') },
+        stopped: { at: new Date('2026-11-07T02:20:00.000Z') },
+        changes: [
+          {
+            id: 'c-1',
+            action: 'deactivate' as const,
+            at: new Date('2026-11-08T01:00:00.000Z'),
+            reason: 'night',
+            by: 'panel',
+          },
+          { id: 'c-2', action: 'activate' as const, at: new Date('2026-11-08T05:00:00.000Z') },
+        ],
+      };
+      await store.setControl('suite.StoreJob', control);
+      expect(await store.findControl('suite.StoreJob')).toEqual(control);
+      await store.setControl('suite.StoreJob', { disabled: { at: control.disabled.at } });
+      expect(await store.findControl('suite.StoreJob')).toEqual({
+        disabled: { at: control.disabled.at },
+      });
+    });
+
+    it(`${id(1, 9)} a record keeps who triggered and who cancelled it`, async () => {
+      const store = await create();
+      const cancelled = record({
+        runId: 'r-1',
+        trigger: 'manual',
+        status: 'cancelled',
+        finishedAt: new Date('2026-11-07T03:00:02.000Z'),
+        durationMs: 1_880,
+        triggeredBy: 'alice',
+        cancelledBy: 'bob',
+      });
+      await store.update(cancelled);
+      expect(await store.findRun('r-1')).toEqual(cancelled);
+      const stopped = record({ runId: 'r-2', status: 'skipped', skipReason: 'stopped' });
+      await store.update(stopped);
+      expect(await store.findRun('r-2')).toEqual(stopped);
+    });
   });
 }

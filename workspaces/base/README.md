@@ -26,7 +26,7 @@
 The scheduler base of the Leyyo platform for Node.js. A job is a class with `@Scheduler` that
 extends `BaseScheduler`; a timing provider (`@leyyo/scheduler-croner`, `@leyyo/scheduler-node-cron`)
 says when it is due. Each run is claimed in the store, runs in its own `cron` context, is recorded
-and sent to the notifiers. Without a plugged-in store the runs are kept in memory.
+and sent to the hooks. Without a plugged-in store the runs are kept in memory.
 
 ```ts
 import { BaseScheduler, Scheduler, type SchedulerContext } from '@leyyo/scheduler';
@@ -50,16 +50,52 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 }
 ```
 
-| Member of `scheduler`                           | What it does                                          |
-| ----------------------------------------------- | ----------------------------------------------------- |
-| `trigger(Job, { payload, isDryRun })`           | runs a job now: `{ runId, finished }`                 |
-| `pause(Job, { reason, until? })`, `resume(Job)` | skips its scheduled and start runs, or ends the pause |
-| `state(Job)`, `history(Job, { limit, offset })` | its declaration, pause and newest run; its runs       |
-| `clear(runId)`                                  | a stuck run (no heartbeat) becomes `abandoned`        |
+| Member of `scheduler`                                  | What it does                                              |
+| ------------------------------------------------------ | --------------------------------------------------------- |
+| `trigger(Job, { payload, isDryRun, by })`              | runs a job now: `{ runId, finished }`                     |
+| `pause(Job, { reason, from?, until? })`, `resume(Job)` | skips its scheduled and start runs, or ends the pause     |
+| `disable(Job)`, `enable(Job)`                          | the remote switch over the code's `isEnabled` (code wins) |
+| `schedule(Job, change)`, `unschedule(Job, id)`         | a pause or its end at a time, kept in the store           |
+| `stopAll()`, `startAll()`                              | skips the runs of every job (`stopped`), or ends it       |
+| `cancel(runId)`                                        | aborts the run's `ctx.signal`; it ends `cancelled`        |
+| `state(Job)`, `history(Job, { limit, offset })`        | its declaration, control and newest run; its runs         |
+| `clear(runId)`                                         | a stuck run (no heartbeat) becomes `abandoned`            |
+| `commands`                                             | the same as `SchedulerCommands`: jobs by id, ISO times    |
+| `hook(hookOrTransport, options?)`                      | attaches a hook (below)                                   |
 
 `SchedulerHost` mounts and starts the jobs when the application is ready and drains them at
 shutdown. `@leyyo/scheduler/testing` has `schedulerTesting.run(Job)` and `schedulerSuite`, the tests
 every timing provider passes. The design is in `docs/design.md` of the monorepo.
+
+## Hooks
+
+`scheduler.hook(...)` attaches a `SchedulerHook` or a transport (`HookTransport` of `@leyyo/core`),
+as `sqls.hook(...)` does in every area; only the application attaches. The scheduler has no pool,
+so its singleton carries the method.
+
+```ts
+scheduler.hook({
+  finished: (run) => alerts.check(run), // never blocks the run; a failure is only logged
+});
+scheduler.hook(transport, { keepsHistory: true }); // the receiver removes old runs itself
+```
+
+| Event            | Sent                                                          |
+| ---------------- | ------------------------------------------------------------- |
+| `announced`      | at start: service, version, pod, the declarations of the jobs |
+| `started`        | the run record                                                |
+| `progressed`     | on the heartbeat, only when the progress changed              |
+| `finished`       | also skipped, cancelled and abandoned runs                    |
+| `beat`           | every heartbeat: pod, time, the running run ids               |
+| `controlChanged` | paused, resumed, enabled, disabled, stopped, a timed change   |
+| `drained`        | the process stopped                                           |
+
+A transport gets each event on `scheduler.{event}` (`scheduler.control-changed`), and the scheduler
+consumes its command channels (`scheduler.trigger-job`, `scheduler.pause-job`, ...,
+`SCHEDULER_COMMAND_CHANNELS`) from start until the drain, running them through
+`scheduler.commands`. The contract of hooks and transports is `docs/hooks.md` of
+leyyo/common-mono. `SchedulerNotifier` is a deprecated alias of the hook; the
+`.scheduler({ notifiers })` option is gone.
 
 ## Metrics
 
@@ -73,6 +109,6 @@ which measures the runs on the metrics endpoint:
 | `scheduler_run_errors_total`     | `job`, `name`   |
 
 `job` is the job's id and `status` the final status of a run (`success`, `partial`, `failed`,
-`timeout`, `skipped`, `interrupted`, `abandoned`). The duration and the errors (by class name,
+`timeout`, `skipped`, `interrupted`, `abandoned`, `cancelled`). The duration and the errors (by class name,
 those of `errorCount`) are measured for runs that were executed. Without `@leyyo/app-infra`
 nothing is measured.

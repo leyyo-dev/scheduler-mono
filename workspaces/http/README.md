@@ -34,33 +34,52 @@
 # @leyyo/scheduler-http
 
 The HTTP plug of `@leyyo/scheduler`: the endpoints of the remote control (`SchedulerApi`), opened
-only when the setup asks for them, and a notifier that sends every run to a service of your own.
+only when the setup asks for them, and a hook that sends every run to a service of your own.
 
 ```ts
 import { HttpClient } from '@leyyo/http';
+import { scheduler } from '@leyyo/scheduler';
 import { CronerProvider } from '@leyyo/scheduler-croner';
 import { httpSchedulerApi, httpSchedulerNotifier } from '@leyyo/scheduler-http';
 
 CronerProvider.create()
-  .scheduler({
-    extensions: [httpSchedulerApi()], // opens /{service}/scheduler/...
-    notifiers: [httpSchedulerNotifier(new HttpClient({ baseUrl: panelUrl, timeoutMs: 3000 }))],
-  })
+  .scheduler({ extensions: [httpSchedulerApi()] }) // opens /{service}/leyyo/scheduler/...
   .attach();
+scheduler.hook(httpSchedulerNotifier(new HttpClient({ baseUrl: panelUrl, timeoutMs: 3000 })));
 ```
 
-| Endpoint (`SchedulerApi`, under the context path) | Answer                                 |
-| ------------------------------------------------- | -------------------------------------- |
-| `GET /scheduler/jobs`                             | every job with its state               |
-| `GET /scheduler/jobs/:job`                        | the job's declaration, pause, last run |
-| `GET /scheduler/jobs/:job/runs?limit&offset`      | its runs, newest first (`pag`)         |
-| `POST /scheduler/jobs/:job/trigger`               | 202 `{ runId }`; `payload`, `isDryRun` |
-| `POST /scheduler/jobs/:job/pause`                 | 204; `reason`, `until?`, `by?`         |
-| `POST /scheduler/jobs/:job/resume`                | 204                                    |
-| `POST /scheduler/runs/:runId/clear`               | the run, now `abandoned`               |
+Every endpoint runs through `scheduler.commands` (`SchedulerCommands`), the same path as the
+command channels of a transport and the broker plug.
+
+| Endpoint (`SchedulerApi`, under the context path)       | Answer                                       |
+| ------------------------------------------------------- | -------------------------------------------- |
+| `GET /leyyo/scheduler/jobs`                             | every job with its state                     |
+| `GET /leyyo/scheduler/jobs/:job`                        | the job's declaration, control, last run     |
+| `GET /leyyo/scheduler/jobs/:job/runs?limit&offset`      | its runs, newest first (`pag`)               |
+| `POST /leyyo/scheduler/jobs/:job/trigger`               | 202 `{ runId }`; `payload`, `isDryRun`, `by` |
+| `POST /leyyo/scheduler/jobs/:job/pause`                 | 204; `reason`, `from?`, `until?`, `by?`      |
+| `POST /leyyo/scheduler/jobs/:job/resume`                | 204; `by?`                                   |
+| `POST /leyyo/scheduler/jobs/:job/enable`, `.../disable` | 204; `reason?`, `by?`                        |
+| `POST /leyyo/scheduler/jobs/:job/changes`               | 204; `id`, `action`, `at`, `reason?`, `by?`  |
+| `DELETE /leyyo/scheduler/jobs/:job/changes/:changeId`   | 204                                          |
+| `POST /leyyo/scheduler/runs/:runId/cancel`              | 204; 409 when it is not running on this pod  |
+| `POST /leyyo/scheduler/runs/:runId/clear`               | the run, now `abandoned`                     |
+| `POST /leyyo/scheduler/stop-all`, `.../start-all`       | 204; `reason?`, `by?`                        |
 
 `:job` is the job's identity, its class's FQN. Another service calls these endpoints with
 `@Remote`, extending `SchedulerApi`.
+
+**Changed on 2026-11-08:** the endpoints moved from `/scheduler/...` to `/leyyo/scheduler/...`
+(every endpoint Leyyo defines is under `/leyyo/`); a caller with `@Remote` gets the new paths by
+updating the package. `resume` takes `ResumeJobInput` (with `by`). `httpSchedulerNotifier` is a
+hook now: attach it with `scheduler.hook(...)`, the `.scheduler({ notifiers })` option is gone.
+
+## Hooks
+
+`httpSchedulerNotifier(client)` is a `SchedulerHook` that sends only the start and the end of each
+run. To send every event of the scheduler (and take its commands), attach the HTTP hook transport
+of `@leyyo/http` instead: `scheduler.hook(transport)`; its receiver serves `/leyyo/hooks/{channel}`
+(`docs/hooks.md` of leyyo/common-mono).
 
 ## A service of your own
 

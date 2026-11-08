@@ -21,10 +21,10 @@ Postponed on 2026-11-06 while designing (see `design.md`).
   lookup at each use.
 - **HTTP client by name** (2026-11-06): once http-mono has its pool of clients (`prv.6.4`),
   `httpSchedulerNotifier` takes a name too (`find: (name) => httpClients.find(name)`).
-- **Live progress**: no WebSocket or SSE in the first phase; the panel polls the status endpoint.
-  The notifier interface has a throttled `progressed` event from the start, with no user. Later
-  `@leyyo/scheduler-ws` (once the `ws` area of leyyo exists) or an SSE endpoint in
-  `@leyyo/scheduler-http`.
+- **Live progress**: no WebSocket or SSE yet; the panel polls the status endpoint. Since
+  2026-11-08 the hook's `progressed` event goes out on the heartbeat tick when the progress
+  changed, so a server that takes the hook events has it. Later `@leyyo/scheduler-ws` (once the
+  `ws` area of leyyo exists) or an SSE endpoint in `@leyyo/scheduler-http`.
 - **At least once**: a run whose pod died is taken over by another pod (heartbeat and an expiring
   claim); today it is "at most once" and the run can only be cleared to `abandoned`.
 - **Document store**: the store on leyyo/document-mono (Couchbase `insert` fails on an existing
@@ -38,3 +38,13 @@ Postponed on 2026-11-06 while designing (see `design.md`).
   (the Helm chart). The base is kept ready for it (`design.md`, section 3.2).
 - **Kubernetes**: `terminationGracePeriodSeconds` longer than the scheduler's `shutdownWaitMs`
   (30 s by default); a to-do of the devops topic.
+- **Hooks, what is left** (2026-11-08, `design.md` sections 7 and 8):
+  - The commands come only through `consume`; `request` of a transport is not used (no command
+    needs an answer back yet).
+  - The `.scheduler({ notifiers })` option is gone; the deprecated `SchedulerNotifier` alias is
+    removed in the next version.
+  - `brokerSchedulerNotifier` and `httpSchedulerNotifier` send only the start and the end of runs,
+    on their own topics and route; once the transports of `@leyyo/broker` and `@leyyo/http` are
+    published, decide whether to deprecate them in favour of `scheduler.hook(transport)`.
+  - A due timed change is done by the first pod that reads the control; two pods may both do it
+    and both send `applied` (same result). A claim of the change, if a server needs one event.

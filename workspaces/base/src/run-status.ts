@@ -8,6 +8,7 @@ const ITEMS = [
   'skipped',
   'interrupted',
   'abandoned',
+  'cancelled',
 ] as const;
 /** The state of a run: `running` is active, every other one is final. */
 export type RunStatus = (typeof ITEMS)[number];
