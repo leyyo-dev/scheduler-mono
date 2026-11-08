@@ -93,7 +93,8 @@ scheduler.hook(transport, { keepsHistory: true }); // the receiver removes old r
 A transport gets each event on `scheduler.{event}` (`scheduler.control-changed`), and the scheduler
 consumes its command channels (`scheduler.trigger-job`, `scheduler.pause-job`, ...,
 `SCHEDULER_COMMAND_CHANNELS`) from start until the drain, running them through
-`scheduler.commands`. The contract of hooks and transports is `docs/hooks.md` of
+`scheduler.commands`. A trigger and a clear are consumed `shared` (one pod of the service runs
+them), every other command `broadcast` (every pod). The contract of hooks and transports is `docs/hooks.md` of
 leyyo/common-mono. `SchedulerNotifier` is a deprecated alias of the hook; the
 `.scheduler({ notifiers })` option is gone.
 

@@ -160,6 +160,28 @@ describe('[9.1] commands from a transport', () => {
     await scheduler.runCommand('scheduler.pause-job', { job: 'NightlyScheduler', reason: 'x' });
     expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(true);
   });
+
+  it('[9.1.5] a trigger and a clear go to one pod, every other command to every pod', async () => {
+    const transport = new FakeTransport();
+    scheduler.hook(transport);
+    await start();
+    expect(transport.modes.get('scheduler.trigger-job')).toBe('shared');
+    expect(transport.modes.get('scheduler.clear-run')).toBe('shared');
+    const broadcast = [...transport.modes].filter(([, mode]) => mode === 'broadcast');
+    expect(broadcast.map(([channel]) => channel).sort()).toEqual(
+      [
+        'scheduler.cancel-run',
+        'scheduler.disable-job',
+        'scheduler.enable-job',
+        'scheduler.pause-job',
+        'scheduler.resume-job',
+        'scheduler.schedule-change',
+        'scheduler.start-all',
+        'scheduler.stop-all',
+        'scheduler.unschedule-change',
+      ].sort(),
+    );
+  });
 });
 
 describe('[9.2] timed changes', () => {

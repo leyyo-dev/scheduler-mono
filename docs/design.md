@@ -393,7 +393,8 @@ Every way in goes through it:
   scheduler consumes its command channels (`SCHEDULER_COMMAND_CHANNELS`: `scheduler.trigger-job`,
   `pause-job`, `resume-job`, `enable-job`, `disable-job`, `schedule-change`, `unschedule-change`,
   `cancel-run`, `clear-run`, `stop-all`, `start-all`). A transport attached after the start is
-  consumed at once.
+  consumed at once. A trigger and a clear are consumed `shared`, the other commands `broadcast`
+  (`HookConsumeOptions` of core), as the broker plug splits its topics.
 - **The broker plug** (`brokerSchedulerCommands(ref)`, an extension): the same channels as topics.
   `scheduler.trigger-job` and `scheduler.clear-run` go to one pod of each service (its group); the
   controls and `scheduler.cancel-run` to every pod (a broadcast group, `nam.9.7`), so they hold with

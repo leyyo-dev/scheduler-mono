@@ -1,6 +1,7 @@
 import {
   BadRequestError,
   DeveloperError,
+  type HookConsumeOptions,
   type HookTransport,
   type ProviderFactory,
 } from '@leyyo/core';
@@ -62,6 +63,8 @@ export class FakeTransport implements HookTransport {
   readonly sent: { readonly channel: string; readonly data: object }[] = [];
   readonly handlers = new Map<string, (data: unknown) => Promise<void>>();
   readonly stopped: string[] = [];
+  /** The consume mode of each channel. */
+  readonly modes = new Map<string, string>();
 
   send(channel: string, data: object): Promise<void> {
     this.sent.push({ channel, data });
@@ -75,8 +78,10 @@ export class FakeTransport implements HookTransport {
   consume(
     channel: string,
     handler: (data: unknown) => Promise<void>,
+    options?: HookConsumeOptions,
   ): Promise<() => Promise<void>> {
     this.handlers.set(channel, handler);
+    this.modes.set(channel, options?.mode ?? 'shared');
     return Promise.resolve(() => {
       this.handlers.delete(channel);
       this.stopped.push(channel);

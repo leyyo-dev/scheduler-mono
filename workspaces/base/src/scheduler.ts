@@ -224,6 +224,16 @@ class RunContext implements SchedulerContext<unknown> {
   }
 }
 
+/**
+ * The commands one pod of the service runs (a trigger, a clear); every other command reaches
+ * every pod (`broadcast`): the controls hold also with a store in memory, and only the pod of a
+ * run can cancel it. The broker plug splits them the same way.
+ */
+const SHARED_COMMANDS: ReadonlySet<string> = new Set([
+  SCHEDULER_COMMAND_CHANNELS.triggerJob,
+  SCHEDULER_COMMAND_CHANNELS.clearRun,
+]);
+
 const log = logger.named('leyyo.scheduler.Scheduler');
 
 /** The short form of an error a record keeps. */
@@ -917,7 +927,9 @@ export class SchedulerEngine {
     for (const channel of Object.values(SCHEDULER_COMMAND_CHANNELS)) {
       try {
         this._stoppers.push(
-          await transport.consume(channel, (data) => this.runCommand(channel, data)),
+          await transport.consume(channel, (data) => this.runCommand(channel, data), {
+            mode: SHARED_COMMANDS.has(channel) ? 'shared' : 'broadcast',
+          }),
         );
       } catch (e) {
         log.warn('a command channel not consumed', e, { channel });
