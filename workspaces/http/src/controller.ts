@@ -1,4 +1,4 @@
-import type { AnyClass } from '@leyyo/core';
+import { Fqn, type AnyClass } from '@leyyo/core';
 import { HttpList } from '@leyyo/common-http';
 import { Controller } from '@leyyo/server';
 import {
@@ -34,6 +34,8 @@ const given = <K extends string, V>(key: K, value: V | undefined): Partial<Recor
  * (`httpSchedulerApi()`), so importing the package opens no endpoint.
  */
 const makeController = (): AnyClass => {
+  // Its FQN is in Leyyo's scope, so @leyyo/server serves it under /leyyo/.
+  @Fqn('leyyo.scheduler.http.SchedulerController')
   @Controller()
   class SchedulerController extends SchedulerApi {
     override async jobs(): Promise<HttpList<JobState>> {
