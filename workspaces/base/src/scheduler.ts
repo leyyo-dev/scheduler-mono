@@ -15,6 +15,7 @@ import {
   type AnyClass,
   type HandlerPlan,
   type HookTransport,
+  testResets,
 } from '@leyyo/core';
 import {
   SCHEDULER_COMMAND_CHANNELS,
@@ -1269,3 +1270,8 @@ export class SchedulerEngine {
 
 /** The jobs of the process: `scheduler.trigger(InvoiceScheduler)`, `scheduler.pause(...)`. */
 export const scheduler = new SchedulerEngine();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.scheduler.scheduler', () => {
+  scheduler.$testReset();
+});

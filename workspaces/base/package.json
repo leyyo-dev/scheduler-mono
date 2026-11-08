@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler",
-  "version": "4.1.13",
+  "version": "4.1.14",
   "description": "The scheduler base of the Leyyo platform for Node.js: the scheduler area, @Scheduler jobs, the runner, the store and notifier interfaces and the shared provider tests",
   "keywords": [
     "leyyo",

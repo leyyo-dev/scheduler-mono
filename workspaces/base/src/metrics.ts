@@ -1,4 +1,5 @@
 import type { RunStatus } from './run-status.ts';
+import { testResets } from '@leyyo/core';
 
 /** A counter of `@leyyo/app-infra`, as far as the scheduler uses it. */
 interface MetricCounter {
@@ -88,3 +89,8 @@ class SchedulerMetricsImpl implements SchedulerMetrics {
 
 /** The metrics of the scheduler of the process. */
 export const schedulerMetrics: SchedulerMetrics = new SchedulerMetricsImpl();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.scheduler.metrics', () => {
+  schedulerMetrics.$testReset();
+});
