@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { asl } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { MemoryBroker } from '@leyyo/broker/testing';
+import { BrokerMemory } from '@leyyo/broker/testing';
 import {
   BaseScheduler,
   cronCall,
@@ -67,13 +67,13 @@ const settle = (ms = 20): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
-const memory = async (): Promise<MemoryBroker> => {
-  const broker = MemoryBroker.create('events').attach();
+const memory = async (): Promise<BrokerMemory> => {
+  const broker = BrokerMemory.create('events').configure({}).attach();
   await broker.connect();
   return broker;
 };
 
-const messagesOf = (broker: MemoryBroker, topic: string): unknown[] =>
+const messagesOf = (broker: BrokerMemory, topic: string): unknown[] =>
   (broker.native.get(topic) ?? []).map((m) => JSON.parse(m.value) as unknown);
 
 afterEach(async () => {
@@ -108,7 +108,7 @@ describe('[2.1] the notifier', () => {
 });
 
 describe('[2.2] the commands', () => {
-  const start = async (): Promise<MemoryBroker> => {
+  const start = async (): Promise<BrokerMemory> => {
     const broker = await memory();
     IdleProvider.create()
       .scheduler({ extensions: [brokerSchedulerCommands('events')] })

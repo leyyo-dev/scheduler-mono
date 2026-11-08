@@ -39,11 +39,11 @@ scheduled time across pods, the run history and the remote control of the jobs. 
 SQLite for now.
 
 ```ts
-import { PostgresDatabase } from '@leyyo/sql-postgres';
+import { SqlPostgres } from '@leyyo/sql-postgres';
 import { CronerProvider } from '@leyyo/scheduler-croner';
 import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
 
-PostgresDatabase.create('billing').sql({ host, database, user, password }).attach();
+SqlPostgres.create('billing').configure({ host, database, user, password }).attach();
 
 CronerProvider.create()
   .scheduler({ store: sqlSchedulerStore('billing') }) // a name, a token or the connection itself
@@ -73,5 +73,5 @@ CREATE INDEX ix_scheduler_runs_job_status ON scheduler_runs (job, status);
 CREATE TABLE scheduler_controls (job TEXT PRIMARY KEY, pause JSONB, updated_at TIMESTAMPTZ NOT NULL);
 ```
 
-The tests run the shared store suite on SQLite in memory, and on PostgreSQL when `POSTGRES_URL`
-is set (`postgres://user:password@host:port/database`).
+The tests run the shared store suite on SQLite in memory, and on PostgreSQL when `SQL_POSTGRES_HOST`
+is set, with the other keys of the driver (`SQL_POSTGRES_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`).

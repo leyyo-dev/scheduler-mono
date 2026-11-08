@@ -1,5 +1,5 @@
 import { asl, logger, systemInfo } from '@leyyo/core';
-import { Broker, brokers, type BrokerMessage, type Subscription } from '@leyyo/broker';
+import { BrokerBase, brokers, type BrokerMessage, type Subscription } from '@leyyo/broker';
 import {
   JobNotFoundError,
   plugs,
@@ -67,11 +67,11 @@ const log = logger.named('leyyo.scheduler.broker');
 const brokerKind = {
   kind: 'broker',
   find: (name: string) => brokers.find(name),
-  is: (value: unknown): value is Broker => value instanceof Broker,
+  is: (value: unknown): value is BrokerBase => value instanceof BrokerBase,
 };
 
-const nameOf = (ref: PlugRef<Broker>): string =>
-  typeof ref === 'string' ? ref : ref instanceof Broker ? ref.name : '?';
+const nameOf = (ref: PlugRef<BrokerBase>): string =>
+  typeof ref === 'string' ? ref : ref instanceof BrokerBase ? ref.name : '?';
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 
@@ -79,10 +79,10 @@ const isText = (value: unknown): value is string => typeof value === 'string' &&
 class BrokerNotifier implements SchedulerNotifier {
   readonly name: string;
   readonly keepsHistory: boolean;
-  private readonly _ref: PlugRef<Broker>;
-  private _broker: Broker | undefined;
+  private readonly _ref: PlugRef<BrokerBase>;
+  private _broker: BrokerBase | undefined;
 
-  constructor(ref: PlugRef<Broker>, options: BrokerNotifierOptions) {
+  constructor(ref: PlugRef<BrokerBase>, options: BrokerNotifierOptions) {
     this._ref = ref;
     this.name = `broker:${nameOf(ref)}`;
     this.keepsHistory = options.keepsHistory ?? false;
@@ -119,10 +119,10 @@ class BrokerNotifier implements SchedulerNotifier {
  */
 class BrokerCommands implements SchedulerExtension {
   readonly name: string;
-  private readonly _ref: PlugRef<Broker>;
+  private readonly _ref: PlugRef<BrokerBase>;
   private readonly _subscriptions: Subscription[] = [];
 
-  constructor(ref: PlugRef<Broker>) {
+  constructor(ref: PlugRef<BrokerBase>) {
     this._ref = ref;
     this.name = `broker-commands:${nameOf(ref)}`;
   }
@@ -225,7 +225,7 @@ class BrokerCommands implements SchedulerExtension {
  * or object (`prv.6.3`): `notifiers: [brokerSchedulerNotifier('events')]`.
  */
 export function brokerSchedulerNotifier(
-  ref: PlugRef<Broker>,
+  ref: PlugRef<BrokerBase>,
   options: BrokerNotifierOptions = {},
 ): SchedulerNotifier {
   return new BrokerNotifier(ref, options);
@@ -235,6 +235,6 @@ export function brokerSchedulerNotifier(
  * Takes `scheduler.trigger-job`, `pause-job`, `resume-job` and `clear-run` from a broker:
  * `extensions: [brokerSchedulerCommands('events')]`.
  */
-export function brokerSchedulerCommands(ref: PlugRef<Broker>): SchedulerExtension {
+export function brokerSchedulerCommands(ref: PlugRef<BrokerBase>): SchedulerExtension {
   return new BrokerCommands(ref);
 }

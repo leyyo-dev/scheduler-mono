@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { sqls } from '@leyyo/sql';
-import { PostgresDatabase } from '@leyyo/sql-postgres';
-import { SqliteDatabase } from '@leyyo/sql-sqlite';
+import { SqlPostgres } from '@leyyo/sql-postgres';
+import { SqlSqlite } from '@leyyo/sql-sqlite';
 import { schedulerStoreSuite } from '@leyyo/scheduler/testing';
 import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
 
@@ -13,10 +13,10 @@ afterEach(async () => {
 });
 
 let count = 0;
-const sqlite = async (): Promise<SqliteDatabase> => {
+const sqlite = async (): Promise<SqlSqlite> => {
   count++;
-  const db = SqliteDatabase.create(`scheduler-${String(count)}`)
-    .sql({ file: ':memory:' })
+  const db = SqlSqlite.create(`scheduler-${String(count)}`)
+    .configure({ file: ':memory:' })
     .attach();
   await db.connect();
   return db;
@@ -29,19 +29,20 @@ schedulerStoreSuite(2, async () => {
   return store;
 });
 
-// PostgreSQL runs when POSTGRES_URL is set, in a schema of its own run.
-const postgresUrl = process.env['POSTGRES_URL'];
-if (postgresUrl !== undefined) {
-  const url = new URL(postgresUrl);
+// PostgreSQL runs when SQL_POSTGRES_HOST is set, with the other SQL_POSTGRES_* keys of the
+// driver (dsr.7.1); its tables are dropped before each run.
+const env = process.env;
+const postgresHost = env['SQL_POSTGRES_HOST'];
+if (postgresHost !== undefined) {
   schedulerStoreSuite(3, async () => {
     count++;
-    const db = PostgresDatabase.create(`scheduler-pg-${String(count)}`)
-      .sql({
-        host: url.hostname,
-        port: Number(url.port || 5432),
-        database: url.pathname.slice(1),
-        user: decodeURIComponent(url.username),
-        password: decodeURIComponent(url.password),
+    const db = SqlPostgres.create(`scheduler-pg-${String(count)}`)
+      .configure({
+        host: postgresHost,
+        port: Number(env['SQL_POSTGRES_PORT'] ?? 5432),
+        database: env['SQL_POSTGRES_DATABASE'] ?? 'leyyo_test',
+        user: env['SQL_POSTGRES_USER'] ?? '',
+        password: env['SQL_POSTGRES_PASSWORD'],
       })
       .attach();
     await db.connect();

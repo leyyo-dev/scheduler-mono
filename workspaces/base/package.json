@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler",
-  "version": "4.1.7",
+  "version": "4.1.8",
   "description": "The scheduler base of the Leyyo platform for Node.js: the scheduler area, @Scheduler jobs, the runner, the store and notifier interfaces and the shared provider tests",
   "keywords": [
     "leyyo",
@@ -59,15 +59,15 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^4.1.56",
+    "@leyyo/core": "^4.1.78",
     "vitest": "^5.0.0",
-    "@leyyo/app-infra": "^0.1.7"
+    "@leyyo/app-infra": "^0.1.9"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.56",
-    "@leyyo/app-infra": "^0.1.7",
-    "@leyyo/common-http": "^4.1.63",
-    "@leyyo/server": "^4.1.31"
+    "@leyyo/core": "^4.1.78",
+    "@leyyo/app-infra": "^0.1.9",
+    "@leyyo/common-http": "^4.1.78",
+    "@leyyo/server": "^4.1.33"
   },
   "peerDependenciesMeta": {
     "vitest": {

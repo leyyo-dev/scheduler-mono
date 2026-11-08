@@ -40,8 +40,9 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
 - Test runs are quiet: console output shows only for failing tests.
 - Every timing provider runs the shared suite of `@leyyo/scheduler/testing`. The store tests run
-  on the memory store, and the SQL store on SQLite in memory; PostgreSQL only when `POSTGRES_URL`
-  is set.
+  on the memory store, and the SQL store on SQLite in memory; PostgreSQL only when `SQL_POSTGRES_HOST`
+  is set (with `SQL_POSTGRES_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`; the values of `my-postgres`
+  in the Docker catalog). The broker plug runs on the memory broker of `@leyyo/broker/testing`.
 
 ## Before committing
 

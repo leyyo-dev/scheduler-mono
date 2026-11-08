@@ -1,5 +1,5 @@
 import { DeveloperError } from '@leyyo/core';
-import { SqlDatabase, SqlQueryError, sqls } from '@leyyo/sql';
+import { SqlBase, SqlQueryError, sqls } from '@leyyo/sql';
 import {
   plugs,
   type ClaimOptions,
@@ -123,12 +123,12 @@ const time = (value: unknown): Date | undefined =>
  * `scheduler_controls`. A run's id is its primary key, so of two pods the first insert wins.
  */
 class SqlSchedulerStore implements SchedulerStore {
-  private readonly _ref: PlugRef<SqlDatabase>;
+  private readonly _ref: PlugRef<SqlBase>;
   private readonly _shouldCreateTables: boolean;
-  private _db: SqlDatabase | undefined;
+  private _db: SqlBase | undefined;
   private _dialect: Dialect | undefined;
 
-  constructor(ref: PlugRef<SqlDatabase>, options: SqlSchedulerStoreOptions) {
+  constructor(ref: PlugRef<SqlBase>, options: SqlSchedulerStoreOptions) {
     this._ref = ref;
     this._shouldCreateTables = options.shouldCreateTables ?? false;
   }
@@ -146,7 +146,7 @@ class SqlSchedulerStore implements SchedulerStore {
     const db = plugs.resolve(this._ref, {
       kind: 'SQL connection',
       find: (name) => sqls.find(name),
-      is: (value): value is SqlDatabase => value instanceof SqlDatabase,
+      is: (value): value is SqlBase => value instanceof SqlBase,
     });
     const dialect = DIALECTS[db.tech];
     if (dialect === undefined) {
@@ -299,7 +299,7 @@ class SqlSchedulerStore implements SchedulerStore {
     return affected;
   }
 
-  private _ready(): { readonly db: SqlDatabase; readonly dialect: Dialect } {
+  private _ready(): { readonly db: SqlBase; readonly dialect: Dialect } {
     if (this._db === undefined || this._dialect === undefined) {
       throw new DeveloperError(
         'leyyo.scheduler.sql.not-open',
@@ -382,7 +382,7 @@ class SqlSchedulerStore implements SchedulerStore {
  * `sqlSchedulerStore('billing', { shouldCreateTables: true })`.
  */
 export function sqlSchedulerStore(
-  ref: PlugRef<SqlDatabase>,
+  ref: PlugRef<SqlBase>,
   options: SqlSchedulerStoreOptions = {},
 ): SchedulerStore {
   return new SqlSchedulerStore(ref, options);
