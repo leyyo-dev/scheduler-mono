@@ -1,0 +1,68 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { lifecycle } from '@leyyo/core';
+import { BaseScheduler, Scheduler, scheduler } from '@leyyo/scheduler';
+import { schedulerTesting } from '@leyyo/scheduler/testing';
+import { FakeProvider, FakeTransport, settle } from './fake.ts';
+
+// No `@Scheduler` class at the top of this file: the process only imports the package, like a
+// server that reads `SCHEDULER_COMMAND_CHANNELS` and the command types.
+
+afterEach(async () => {
+  if (lifecycle.state === 'running') {
+    await lifecycle.stop();
+  }
+  lifecycle.$testReset();
+  schedulerTesting.reset();
+  vi.restoreAllMocks();
+});
+
+describe('[10.1] importing the package', () => {
+  it('[10.1.1] without a job and a timing provider the lifecycle starts nothing', async () => {
+    const transport = new FakeTransport();
+    scheduler.hook(transport);
+    const timers = vi.spyOn(globalThis, 'setInterval');
+    await lifecycle.start();
+    await settle();
+    expect(scheduler.isConfigured).toBe(false);
+    expect(scheduler.jobs).toEqual([]);
+    expect(transport.channels, 'no announced event').toEqual([]);
+    expect(transport.handlers.size, 'no command channel consumed').toBe(0);
+    expect(
+      timers.mock.calls.filter(([, ms]) => ms === 10_000),
+      'no heartbeat',
+    ).toEqual([]);
+    await lifecycle.stop();
+    expect(transport.channels, 'no drained event').toEqual([]);
+  });
+
+  it('[10.1.2] with a timing provider and no job the scheduler starts', async () => {
+    const transport = new FakeTransport();
+    scheduler.hook(transport);
+    const fake = FakeProvider.create().attach();
+    await lifecycle.start();
+    await settle();
+    expect(scheduler.isConfigured).toBe(true);
+    expect(fake.isStarted).toBe(true);
+    expect(transport.channels).toEqual(['scheduler.announced']);
+    expect(transport.handlers.size).toBe(11);
+    await lifecycle.stop();
+    expect(transport.channels).toEqual(['scheduler.announced', 'scheduler.drained']);
+  });
+
+  it('[10.1.3] with a job and no timing provider the scheduler starts for manual runs', async () => {
+    // Defined here, last: from now on the registry of this file knows a job.
+    @Scheduler()
+    class ManualScheduler extends BaseScheduler {
+      override run(): Promise<{ ok: boolean }> {
+        return Promise.resolve({ ok: true });
+      }
+    }
+    const transport = new FakeTransport();
+    scheduler.hook(transport);
+    await lifecycle.start();
+    await settle();
+    expect(scheduler.jobs).toEqual(['ManualScheduler']);
+    expect(transport.channels).toEqual(['scheduler.announced']);
+    expect((await schedulerTesting.run(ManualScheduler)).status).toBe('success');
+  });
+});

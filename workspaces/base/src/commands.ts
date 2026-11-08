@@ -1,4 +1,4 @@
-import { asl, logger } from '@leyyo/core';
+import { asl, logger, systemInfo } from '@leyyo/core';
 import {
   InvalidChangeError,
   InvalidTimeError,
@@ -128,8 +128,20 @@ export const SCHEDULER_COMMAND_CHANNELS = {
   startAll: 'scheduler.start-all',
 } as const;
 
+/**
+ * The target of a command from a transport or a broker: every command's data may name the service
+ * that runs it. A scheduler runs a command only when `service` is missing or equals its own service
+ * name (`systemInfo.serviceName`); any other is skipped. A job command names its job by FQN, which
+ * is usually enough; `stop-all`, `start-all` and the run commands (`cancel-run`, `clear-run`) need
+ * the service, or every service that consumes the channel runs them.
+ */
+export interface SchedulerCommandTarget {
+  /** The service that runs the command; every service that consumes the channel when missing. */
+  readonly service?: string;
+}
+
 /** `scheduler.trigger-job`: runs a job once. */
-export interface TriggerJobCommand {
+export interface TriggerJobCommand extends SchedulerCommandTarget {
   readonly job: string;
   readonly payload?: unknown;
   readonly isDryRun?: boolean;
@@ -137,7 +149,7 @@ export interface TriggerJobCommand {
 }
 
 /** `scheduler.pause-job`: pauses a job; `from` and `until` are ISO times. */
-export interface PauseJobCommand {
+export interface PauseJobCommand extends SchedulerCommandTarget {
   readonly job: string;
   readonly reason: string;
   readonly from?: string;
@@ -146,44 +158,44 @@ export interface PauseJobCommand {
 }
 
 /** `scheduler.resume-job`: ends a pause. */
-export interface ResumeJobCommand {
+export interface ResumeJobCommand extends SchedulerCommandTarget {
   readonly job: string;
   readonly by?: string;
 }
 
 /** `scheduler.enable-job` and `scheduler.disable-job`: the remote switch of a job. */
-export interface SwitchJobCommand {
+export interface SwitchJobCommand extends SchedulerCommandTarget {
   readonly job: string;
   readonly reason?: string;
   readonly by?: string;
 }
 
 /** `scheduler.schedule-change`: plans a change of a job for a time. */
-export interface ScheduleChangeCommand {
+export interface ScheduleChangeCommand extends SchedulerCommandTarget {
   readonly job: string;
   readonly change: ScheduledChange;
 }
 
 /** `scheduler.unschedule-change`: removes a timed change. */
-export interface UnscheduleChangeCommand {
+export interface UnscheduleChangeCommand extends SchedulerCommandTarget {
   readonly job: string;
   readonly changeId: string;
 }
 
 /** `scheduler.cancel-run`: aborts a run. */
-export interface CancelRunCommand {
+export interface CancelRunCommand extends SchedulerCommandTarget {
   readonly runId: string;
   readonly reason?: string;
   readonly by?: string;
 }
 
 /** `scheduler.clear-run`: a stuck run becomes `abandoned`. */
-export interface ClearRunCommand {
+export interface ClearRunCommand extends SchedulerCommandTarget {
   readonly runId: string;
 }
 
 /** `scheduler.stop-all` and `scheduler.start-all`. */
-export interface AllJobsCommand {
+export interface AllJobsCommand extends SchedulerCommandTarget {
   readonly reason?: string;
   readonly by?: string;
 }
@@ -333,19 +345,26 @@ export class SchedulerCommandsImpl implements SchedulerCommands {
 
 /**
  * Runs the data of a command channel through `SchedulerCommands`: what a transport consumes and
- * what the broker plug takes. Malformed data is dropped with a warning; a job or a run this process
- * does not have is skipped (commands reach every service).
+ * what the broker plug takes. A command for another service (`service`) is skipped; malformed data
+ * is dropped with a warning; a job or a run this process does not have is skipped (commands without
+ * a service reach every service).
  */
 class SchedulerCommandRouter {
   /**
    * Runs one command; rejects with what the command throws, except `JobNotFoundError`,
-   * `RunNotFoundError` and `RunNotActiveError`.
+   * `RunNotFoundError` and `RunNotActiveError`. A command whose `service` is not this process's
+   * service name is skipped.
    */
   async run(commands: SchedulerCommands, channel: string, data: unknown): Promise<void> {
     const command = (typeof data === 'object' && data !== null ? data : {}) as Record<
       string,
       unknown
     >;
+    const service = command['service'];
+    if (service !== undefined && service !== systemInfo.serviceName) {
+      log.debug('command for another service skipped', { channel });
+      return;
+    }
     try {
       const isRun = await this._dispatch(commands, channel, command);
       if (!isRun) {

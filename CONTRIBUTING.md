@@ -38,7 +38,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   awaited, never built without a hook. Every command, from a transport, the broker plug or the
   HTTP endpoints, goes through `SchedulerCommands` (`scheduler.commands`, `scheduler.runCommand`);
   a new command gets a method there, a channel in `SCHEDULER_COMMAND_CHANNELS`, a case in the
-  router of `commands.ts` and a route in `SchedulerApi`.
+  router of `commands.ts` and a route in `SchedulerApi`; its data type extends
+  `SchedulerCommandTarget` (the optional `service` the router checks before running it).
+- Importing the package starts nothing: `SchedulerHost` joins the lifecycle on import, so it and
+  `scheduler.start()` do nothing while `scheduler.isConfigured` is false (no job, no timing
+  provider). Nothing at module level may open, time or emit.
 - A new field of the run record or of the control goes into the memory store, the SQL store (a
   column, with an entry in `ADDED_COLUMNS` for tables of an earlier version, and the README's DDL)
   and the shared store suite.

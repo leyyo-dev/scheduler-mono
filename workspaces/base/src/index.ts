@@ -11,6 +11,7 @@ export {
   type ScheduleChangeCommand,
   type ScheduledChange,
   type SchedulerCommands,
+  type SchedulerCommandTarget,
   type SwitchJobCommand,
   type TriggerJobCommand,
   type UnscheduleChangeCommand,

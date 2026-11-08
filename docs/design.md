@@ -227,6 +227,14 @@ interface SchedulerProgress {
 
 - `@OnReady`: finds the `@Scheduler` classes, checks them (section 5.2), compiles their `run` once
   (`compileHandler`), gives them to the provider and starts it; runs the `shouldRunOnStart` jobs.
+- A process that imports the package without setting up a scheduler (no `@Scheduler` job and no
+  timing provider; e.g. a server that only reads `SCHEDULER_COMMAND_CHANNELS` and the command
+  types) starts nothing. The host is `@Injectable` with lifecycle hooks, so the lifecycle creates it
+  and runs its `@OnReady` whenever the module is loaded; until 2026-11-08 that opened the memory
+  store, started the heartbeat timer and announced an empty job list. Now `@OnReady` mounts, and
+  when `scheduler.isConfigured` is false (no job, no timing provider) it attaches no metrics and
+  does not start; `scheduler.start()` checks it too, and `drain()` of a scheduler never started,
+  opened or run does nothing. A hook alone does not set a scheduler up.
 - `@OnDrain`: stops new runs, aborts `ctx.signal` of the running ones, waits for them up to
   `shutdownWaitMs` (setup option, 30 000 by default); a run still going is recorded
   `interrupted`. Pods of Kubernetes need a
@@ -407,6 +415,14 @@ Every way in goes through it:
 Both the transport and the broker plug hand the data to `scheduler.runCommand(channel, data)`: a
 command of a job or a run this process does not have (`JobNotFoundError`, `RunNotFoundError`,
 `RunNotActiveError`) is skipped, a malformed one dropped with a warning.
+
+Commands name their target service (2026-11-08): every command type extends
+`SchedulerCommandTarget` with an optional `service`. `runCommand` runs a command only when
+`service` is missing or equals `systemInfo.serviceName`; any other is skipped with a debug log
+(a process without a service name runs only commands without one). A job command's FQN is usually
+enough, but without `service` a `stop-all`, `start-all`, `cancel-run` or `clear-run` is run by
+every service that consumes the channel. The HTTP endpoints take no target: they are the service's
+own.
 
 Without a store, a control holds only in the pod that received it and only until restart; with a
 broker it reaches every pod but is still lost on restart. Durable control needs a store.

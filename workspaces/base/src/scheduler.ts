@@ -357,6 +357,9 @@ export class SchedulerEngine {
       found?.check(job.pattern ?? '', job.timezone);
     }
     this._provider = found;
+    if (!this.isConfigured) {
+      return;
+    }
     log.info('jobs', {
       jobs: [...this._jobs.values()].map((j) => ({
         job: j.id,
@@ -368,10 +371,27 @@ export class SchedulerEngine {
   }
 
   /**
+   * Whether the process has a scheduler to start: a job (`@Scheduler`, mounted) or a timing
+   * provider (attached with its setup). A process that only imports the package (to read
+   * `SCHEDULER_COMMAND_CHANNELS` or the command types) has neither, and `start` starts nothing.
+   */
+  get isConfigured(): boolean {
+    return (
+      this._jobs.size > 0 || (this._provider ?? provider.find(SchedulerProvider)) !== undefined
+    );
+  }
+
+  /**
    * Opens the store and the extensions, starts timing, announces the jobs to the hooks, consumes
-   * the command channels of the transports and runs the start jobs (after `mount`).
+   * the command channels of the transports and runs the start jobs (after `mount`). Without a job
+   * and without a timing provider (`isConfigured`) it starts nothing: no store, no timer, no
+   * heartbeat, no event, no command channel.
    */
   async start(): Promise<void> {
+    if (!this.isConfigured) {
+      log.debug('no jobs and no timing provider; the scheduler starts nothing');
+      return;
+    }
     await this._open();
     this._isStarted = true;
     this._announce();
@@ -416,6 +436,10 @@ export class SchedulerEngine {
    */
   async drain(): Promise<void> {
     this._isDraining = true;
+    if (!this._isStarted && this._opened === undefined && this._active.size === 0) {
+      // Nothing was started (`isConfigured`), opened or run: nothing to stop or to announce.
+      return;
+    }
     this._provider?.stop();
     clearInterval(this._beat);
     const stoppers = this._stoppers.splice(0);

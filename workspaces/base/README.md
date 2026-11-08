@@ -64,7 +64,9 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 | `hook(hookOrTransport, options?)`                      | attaches a hook (below)                                   |
 
 `SchedulerHost` mounts and starts the jobs when the application is ready and drains them at
-shutdown. `@leyyo/scheduler/testing` has `schedulerTesting.run(Job)` and `schedulerSuite`, the tests
+shutdown. A process that imports the package without a job and without a timing provider (only to
+read `SCHEDULER_COMMAND_CHANNELS` or the command types) starts nothing: no store, no timer, no
+heartbeat, no event, no command channel (`scheduler.isConfigured`). `@leyyo/scheduler/testing` has `schedulerTesting.run(Job)` and `schedulerSuite`, the tests
 every timing provider passes. The design is in `docs/design.md` of the monorepo.
 
 ## Hooks
@@ -94,7 +96,11 @@ A transport gets each event on `scheduler.{event}` (`scheduler.control-changed`)
 consumes its command channels (`scheduler.trigger-job`, `scheduler.pause-job`, ...,
 `SCHEDULER_COMMAND_CHANNELS`) from start until the drain, running them through
 `scheduler.commands`. A trigger and a clear are consumed `shared` (one pod of the service runs
-them), every other command `broadcast` (every pod). The contract of hooks and transports is `docs/hooks.md` of
+them), every other command `broadcast` (every pod). Every command's data may name its target
+`service` (`SchedulerCommandTarget`); a scheduler runs it only when `service` is missing or equals
+its own service name, and skips it otherwise. A job command names its job by FQN, which is usually
+enough; `stop-all`, `start-all`, `cancel-run` and `clear-run` need the service, or every service
+that consumes the channel runs them. The contract of hooks and transports is `docs/hooks.md` of
 leyyo/common-mono. `SchedulerNotifier` is a deprecated alias of the hook; the
 `.scheduler({ notifiers })` option is gone.
 

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { systemInfo } from '@leyyo/core';
 import {
   BaseScheduler,
   InvalidChangeError,
@@ -181,6 +182,53 @@ describe('[9.1] commands from a transport', () => {
         'scheduler.unschedule-change',
       ].sort(),
     );
+  });
+
+  it('[9.1.6] a command naming another service is skipped; one naming this service runs', async () => {
+    const service = systemInfo.serviceName;
+    expect(service, 'the tests know their service name').toBeDefined();
+    const transport = new FakeTransport();
+    scheduler.hook(transport);
+    const fake = await start();
+    const ch = SCHEDULER_COMMAND_CHANNELS;
+
+    await transport.deliver(ch.stopAll, { service: 'billing-service', reason: 'not ours' });
+    expect((await scheduler.state(NightlyScheduler)).isStopped).toBe(false);
+    expect(outcome(await tick(fake))).toBe('success:');
+    await transport.deliver(ch.stopAll, { service, reason: 'ours' });
+    expect((await scheduler.state(NightlyScheduler)).isStopped).toBe(true);
+    await transport.deliver(ch.startAll, { service: 'billing-service' });
+    expect((await scheduler.state(NightlyScheduler)).isStopped).toBe(true);
+    await transport.deliver(ch.startAll, { service });
+    expect((await scheduler.state(NightlyScheduler)).isStopped).toBe(false);
+
+    await transport.deliver(ch.pauseJob, {
+      service: 'billing-service',
+      job: 'NightlyScheduler',
+      reason: 'x',
+    });
+    expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(false);
+    await transport.deliver(ch.triggerJob, { service: 'billing-service', job: 'NightlyScheduler' });
+    await settle();
+    expect((await scheduler.history(NightlyScheduler)).items.map((r) => r.trigger)).toEqual([
+      'schedule',
+    ]);
+
+    const { runId } = await scheduler.commands.trigger('WaitingScheduler');
+    await settle();
+    await transport.deliver(ch.cancelRun, { service: 'billing-service', runId });
+    expect((await scheduler.state(WaitingScheduler)).last?.status).toBe('running');
+    await transport.deliver(ch.cancelRun, { service, runId });
+    expect((await scheduler.state(WaitingScheduler)).last?.status).toBe('cancelled');
+  });
+
+  it('[9.1.7] runCommand skips a command for another service, also one without a text service', async () => {
+    await start();
+    await scheduler.runCommand('scheduler.stop-all', { service: 'billing-service' });
+    await scheduler.runCommand('scheduler.stop-all', { service: 42 });
+    expect((await scheduler.state(NightlyScheduler)).isStopped).toBe(false);
+    await scheduler.runCommand('scheduler.stop-all', {});
+    expect((await scheduler.state(NightlyScheduler)).isStopped).toBe(true);
   });
 });
 

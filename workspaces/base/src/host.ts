@@ -9,11 +9,18 @@ import { scheduler } from './scheduler.ts';
  */
 @Injectable()
 export class SchedulerHost {
-  /** Mounts the jobs and starts timing them. */
+  /**
+   * Mounts the jobs and starts timing them. The host joins the lifecycle whenever the package is
+   * imported, so without a job and without a timing provider (`scheduler.isConfigured`) it starts
+   * nothing, not even the metrics.
+   */
   @OnReady()
   async start(): Promise<void> {
-    await this._attachInfra();
     scheduler.mount();
+    if (!scheduler.isConfigured) {
+      return;
+    }
+    await this._attachInfra();
     await scheduler.start();
   }
 

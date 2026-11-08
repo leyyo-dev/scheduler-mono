@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-node-cron",
-  "version": "4.1.12",
+  "version": "4.1.13",
   "description": "The node-cron timing provider of the Leyyo scheduler",
   "keywords": [
     "leyyo",
@@ -58,11 +58,11 @@
     "node-cron": "^4.6.0"
   },
   "peerDependencies": {
-    "@leyyo/core": "^4.1.89",
+    "@leyyo/core": "^4.1.92",
     "@leyyo/scheduler": "^4.1.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.89",
+    "@leyyo/core": "^4.1.92",
     "@leyyo/scheduler": "*"
   }
 }

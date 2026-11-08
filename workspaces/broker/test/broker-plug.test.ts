@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { asl } from '@leyyo/core';
+import { asl, systemInfo } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 import {
@@ -177,6 +177,21 @@ describe('[2.2] the commands', () => {
     await expect(scheduler.start()).rejects.toThrow(
       expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
     );
+  });
+
+  it('[2.2.6] a stop-all naming another service is skipped, one naming this service runs', async () => {
+    const broker = await start();
+    await broker.publish(SCHEDULER_TOPICS.stopAll, {
+      data: { service: 'billing-service', reason: 'not ours' },
+    });
+    await broker.drain();
+    expect((await scheduler.state(ReportScheduler)).isStopped).toBe(false);
+    expect(broker.native.get(`${SCHEDULER_TOPICS.stopAll}.dlq`) ?? []).toEqual([]);
+    await broker.publish(SCHEDULER_TOPICS.stopAll, {
+      data: { service: systemInfo.serviceName, reason: 'ours' },
+    });
+    await broker.drain();
+    expect((await scheduler.state(ReportScheduler)).isStopped).toBe(true);
   });
 });
 
