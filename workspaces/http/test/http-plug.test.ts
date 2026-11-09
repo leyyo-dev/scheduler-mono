@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { provider } from '@leyyo/core';
-import { HttpClient, Remote } from '@leyyo/http';
+import { HttpClient, httpClients, Remote } from '@leyyo/http';
 import { AxiosProvider } from '@leyyo/http-axios';
 import { Controller, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
@@ -92,11 +92,11 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${String(address.port)}`;
 
   // The service's own scheduler reports to the panel (here the same process).
-  const panel = new HttpClient({ baseUrl: `${base}/billing` });
+  new HttpClient({ name: 'panel', baseUrl: `${base}/billing` }).attach();
   FakeTiming.create()
     .scheduler({ extensions: [extension] })
     .attach();
-  scheduler.hook(httpSchedulerNotifier(panel));
+  scheduler.hook(httpSchedulerNotifier('panel'));
   scheduler.mount({ jobs: [InvoiceScheduler, ReportScheduler, WaitingScheduler] });
   await scheduler.start();
 
@@ -113,6 +113,7 @@ afterAll(async () => {
   httpServer.$testReset();
   provider.$testClear('http-server');
   provider.$testClear('http-client');
+  httpClients.$testReset();
 });
 
 describe('[2.1] the endpoints', () => {
@@ -191,8 +192,11 @@ describe('[2.2] the notifier', () => {
     ]);
   });
 
-  it('[2.2.2] an HTTP client is given as itself or a token, never by name', async () => {
-    const notifier = httpSchedulerNotifier('panel');
+  it('[2.2.2] a name is read from httpClients; an unknown one stops the start', async () => {
+    const named = httpSchedulerNotifier('panel');
+    await named.open();
+    expect(named.name).toBe('http:panel');
+    const notifier = httpSchedulerNotifier('nowhere');
     await expect(notifier.open()).rejects.toThrow(
       expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
     );

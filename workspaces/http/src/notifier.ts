@@ -1,5 +1,5 @@
 import { systemInfo } from '@leyyo/core';
-import { HttpClient } from '@leyyo/http';
+import { HttpClient, httpClients } from '@leyyo/http';
 import { plugs, type PlugRef, type RunRecord, type SchedulerHook } from '@leyyo/scheduler';
 
 /** Options of `httpSchedulerNotifier`. */
@@ -22,8 +22,8 @@ export interface HttpSchedulerNotifier extends SchedulerHook {
 
 const httpClientKind = {
   kind: 'HTTP client',
-  // Clients are not pooled by name: give the client itself or a token of it.
-  find: (): undefined => undefined,
+  // The clients the application attached by name (`new HttpClient({ name, baseUrl }).attach()`).
+  find: (name: string): HttpClient | undefined => httpClients.find(name),
   is: (value: unknown): value is HttpClient => value instanceof HttpClient,
 };
 
@@ -68,8 +68,9 @@ class HttpNotifier implements HttpSchedulerNotifier {
 
 /**
  * Sends `{ event, run }` to `POST /scheduler-runs` of a receiver, through an `HttpClient` given
- * as the client or a token of it (`prv.6.3`; clients have no pool of names), as a hook of the
- * scheduler: `scheduler.hook(httpSchedulerNotifier(new HttpClient({ baseUrl: panelUrl })))`. Only
+ * by the name it was attached under (`httpClients` of `@leyyo/http`), as a token of it or as the
+ * client itself (`prv.6.3`), as a hook of the scheduler:
+ * `scheduler.hook(httpSchedulerNotifier('panel'))`. Only
  * the start and the end of runs go; every event goes through the HTTP hook transport of
  * `@leyyo/http` (`/leyyo/hooks/{channel}`).
  */

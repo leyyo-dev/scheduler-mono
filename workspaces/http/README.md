@@ -45,7 +45,8 @@ import { httpSchedulerApi, httpSchedulerNotifier } from '@leyyo/scheduler-http';
 CronerProvider.create()
   .scheduler({ extensions: [httpSchedulerApi()] }) // opens /{service}/leyyo/scheduler/...
   .attach();
-scheduler.hook(httpSchedulerNotifier(new HttpClient({ baseUrl: panelUrl, timeoutMs: 3000 })));
+new HttpClient({ name: 'panel', baseUrl: panelUrl, timeoutMs: 3000 }).attach();
+scheduler.hook(httpSchedulerNotifier('panel'));
 ```
 
 Every endpoint runs through `scheduler.commands` (`SchedulerCommands`), the same path as the
@@ -96,5 +97,6 @@ class RunsController extends SchedulerRunsApi {
 }
 ```
 
-The HTTP client is given as itself or a token; HTTP clients have no pool of names. A failed
+The HTTP client is given by the name it was attached under (`httpClients` of `@leyyo/http`), as a
+token of it or as itself; an unknown name stops the start. A failed
 notification is only logged.

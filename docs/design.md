@@ -380,7 +380,7 @@ application's) gets every event on `scheduler.{event}` in kebab-case (`scheduler
 server keeps a registry of jobs from it, and ignores an older version's.
 
 The plugs of the first phase stay as hooks: `brokerSchedulerNotifier(ref)` publishes
-`scheduler.run-started` and `scheduler.run-finished` keyed by the job, `httpSchedulerNotifier(client)`
+`scheduler.run-started` and `scheduler.run-finished` keyed by the job, `httpSchedulerNotifier(ref)` (a client by name, token or itself)
 posts `{ event, run }` to `POST /scheduler-runs` (`SchedulerRunsApi`). Both send only the start and
 the end; the transports send every event. The `.scheduler({ notifiers })` option is gone;
 `SchedulerNotifier` is a deprecated alias of the hook for one version.
