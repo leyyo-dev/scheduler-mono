@@ -103,6 +103,8 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
           pattern,
           timezone,
           fields: result.errors.map((e) => e.field),
+          hint: 'node-cron reads the pattern of @Scheduler at start; a pattern it cannot parse would never be due. The fields param names the parts it refused.',
+          fix: "Give a cron pattern of 5 or 6 fields: @Scheduler({ pattern: '0 3 * * *' }) runs at 03:00 every day.",
         },
       );
     }

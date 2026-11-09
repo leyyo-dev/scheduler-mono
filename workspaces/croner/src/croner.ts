@@ -75,6 +75,8 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
         $code: 'leyyo.scheduler.invalid-pattern',
         pattern,
         timezone,
+        hint: 'croner reads the pattern of @Scheduler at start; a pattern it cannot parse would never be due.',
+        fix: "Give a cron pattern of 5 or 6 fields: @Scheduler({ pattern: '0 3 * * *' }) runs at 03:00 every day.",
       });
     }
   }

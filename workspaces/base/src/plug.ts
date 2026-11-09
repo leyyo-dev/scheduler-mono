@@ -30,7 +30,12 @@ class PlugResolver {
         throw new DeveloperError(
           'leyyo.scheduler.plug-not-found',
           `No ${spec.kind} is named "${ref}"; attach it before the application starts`,
-          { kind: spec.kind, name: ref },
+          {
+            kind: spec.kind,
+            name: ref,
+            hint: `A name is looked up in the pool of the ${spec.kind}s when the scheduler starts; only a connection created with that name is there.`,
+            fix: `Create the ${spec.kind} with the name "${ref}" before the application starts, or pass the token or the object itself instead of the name.`,
+          },
         );
       }
       return found;
@@ -40,7 +45,12 @@ class PlugResolver {
       throw new DeveloperError(
         'leyyo.scheduler.plug-wrong-kind',
         `The scheduler was given something that is not a ${spec.kind}`,
-        { kind: spec.kind, ...(ref instanceof Token ? { token: ref.toString() } : {}) },
+        {
+          kind: spec.kind,
+          ...(ref instanceof Token ? { token: ref.toString() } : {}),
+          hint: `The scheduler uses this plug as a ${spec.kind}; a token or an object of another class cannot stand in for it.`,
+          fix: `Pass the name of a ${spec.kind}, a DI token that resolves to one, or the ${spec.kind} itself.`,
+        },
       );
     }
     return value;

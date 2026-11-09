@@ -338,7 +338,11 @@ export class SchedulerEngine {
         throw setupError(
           'leyyo.scheduler.duplicate-job',
           `Two jobs are known as ${id}; give one of them an @Fqn`,
-          { job: id },
+          {
+            job: id,
+            hint: 'A job is known by its FQN: runs, pauses and triggers are stored under it, so two job classes cannot share one.',
+            fix: "Give one of the classes its own FQN with @Fqn('<another fqn>') above @Scheduler(...), or rename the class.",
+          },
         );
       }
       if (known === undefined) {
@@ -351,7 +355,11 @@ export class SchedulerEngine {
       throw setupError(
         'leyyo.scheduler.no-provider',
         'There are jobs with a pattern but no timing provider; attach one, e.g. CronerProvider.create().attach()',
-        { jobs: timed.map((j) => j.id) },
+        {
+          jobs: timed.map((j) => j.id),
+          hint: 'The scheduler runs jobs; a timing provider says when a pattern is due. Without one no job with a pattern would ever run.',
+          fix: "import { CronerProvider } from '@leyyo/scheduler-croner';\nCronerProvider.create().attach();\nor NodeCronProvider of @leyyo/scheduler-node-cron; or remove the pattern of jobs that are only triggered.",
+        },
       );
     }
     for (const job of timed) {
@@ -756,6 +764,8 @@ export class SchedulerEngine {
     if (!(cls.prototype instanceof BaseScheduler)) {
       throw setupError('leyyo.scheduler.not-a-job', `@Scheduler ${id} must extend BaseScheduler`, {
         job: id,
+        hint: 'The scheduler runs a job through run(ctx) of BaseScheduler, which sets up its cron context, progress and errors.',
+        fix: `class ${cls.name} extends BaseScheduler { override async run(ctx: SchedulerContext) { ... } }`,
       });
     }
     const [host] = registry.decoratorsOf(cls, { def: schedulerDef });
@@ -768,6 +778,8 @@ export class SchedulerEngine {
         $code: 'leyyo.scheduler.invalid-timezone',
         job: id,
         timezone,
+        hint: 'A pattern is due in its time zone, which must be an IANA name that Intl knows; it comes from the job, else env TZ, else UTC.',
+        fix: "Give an IANA time zone: @Scheduler({ pattern: '0 3 * * *', timezone: 'Europe/Istanbul' }), or fix the TZ variable of the process.",
       });
     }
     const pattern = typeof options.pattern === 'function' ? options.pattern() : options.pattern;
@@ -1263,6 +1275,8 @@ export class SchedulerEngine {
       {
         job: job.id,
         runId,
+        hint: 'A manual run gets a new id, so the store always claims it; this is an internal assertion an application cannot trigger.',
+        fix: 'This is a bug of leyyo; report it with the stack.',
       },
     );
   }

@@ -178,7 +178,12 @@ class SqlSchedulerStore implements SchedulerStore {
       throw new DeveloperError(
         'leyyo.scheduler.sql.unsupported-database',
         `The scheduler's SQL store supports ${Object.keys(DIALECTS).join(', ')}, not ${db.tech}`,
-        { database: db.name, tech: db.tech },
+        {
+          database: db.name,
+          tech: db.tech,
+          hint: `The store writes SQL of its own per database; it has it for ${Object.keys(DIALECTS).join(', ')} only.`,
+          fix: `Plug in a connection of a supported database: sqlSchedulerStore('<name of a ${Object.keys(DIALECTS).join(' or ')} connection>'), or leave the store out to keep runs in memory.`,
+        },
       );
     }
     this._db = db;
@@ -206,7 +211,12 @@ class SqlSchedulerStore implements SchedulerStore {
         throw DeveloperError.from(
           e,
           'The tables of the scheduler are missing or lack columns; create them (README) or set shouldCreateTables',
-          { $code: 'leyyo.scheduler.sql.missing-tables', database: db.name },
+          {
+            $code: 'leyyo.scheduler.sql.missing-tables',
+            database: db.name,
+            hint: 'The store reads and writes scheduler_runs and scheduler_controls with the columns of its README; it does not create them unless asked.',
+            fix: "Create the tables with the SQL of the README of @leyyo/scheduler-sql, or let the store create them: sqlSchedulerStore('billing', { shouldCreateTables: true }).",
+          },
         );
       }
       throw e;
@@ -387,6 +397,10 @@ class SqlSchedulerStore implements SchedulerStore {
       throw new DeveloperError(
         'leyyo.scheduler.sql.not-open',
         'The SQL store is used before the scheduler opened it',
+        {
+          hint: 'The scheduler opens its store at start, before any run; this is an internal assertion an application cannot trigger.',
+          fix: 'This is a bug of leyyo; report it with the stack.',
+        },
       );
     }
     return { db: this._db, dialect: this._dialect };

@@ -96,6 +96,8 @@ export const schedulerDef = builtin('leyyo.scheduler.Scheduler', () =>
           {
             option: 'timeoutMs',
             value: options.timeoutMs,
+            hint: 'timeoutMs is how long a run may take before its signal is aborted, in whole milliseconds.',
+            fix: "Give a positive integer, e.g. @Scheduler({ pattern: '0 3 * * *', timeoutMs: 60_000 }), or leave it out for no timeout.",
           },
         );
       }
@@ -103,6 +105,8 @@ export const schedulerDef = builtin('leyyo.scheduler.Scheduler', () =>
         throw new DeveloperError('leyyo.scheduler.invalid-job', 'onError is stop or continue', {
           option: 'onError',
           value: options.onError,
+          hint: `onError says what a run does after ctx.addError(...): ${ErrorModeItems.join(' or ')}.`,
+          fix: "@Scheduler({ pattern: '0 3 * * *', onError: 'continue' }), or leave it out for the default.",
         });
       }
       if (
@@ -112,6 +116,8 @@ export const schedulerDef = builtin('leyyo.scheduler.Scheduler', () =>
         throw new DeveloperError('leyyo.scheduler.invalid-job', 'misfirePolicy is skip', {
           option: 'misfirePolicy',
           value: options.misfirePolicy,
+          hint: `misfirePolicy says what happens to a time missed while the process was down; the policies supported so far: ${MisfirePolicyItems.join(', ')}.`,
+          fix: "@Scheduler({ pattern: '0 3 * * *', misfirePolicy: 'skip' }), or leave it out.",
         });
       }
     },
@@ -149,7 +155,12 @@ export class BaseScheduler<R extends SchedulerResult = SchedulerResult, P = unde
     throw new DeveloperError(
       'leyyo.scheduler.run-not-written',
       `${this.constructor.name} does not write run(ctx)`,
-      { target: this.constructor.name, job: ctx.job },
+      {
+        target: this.constructor.name,
+        job: ctx.job,
+        hint: "BaseScheduler.run is the job's work; the base has none, so every job overrides it.",
+        fix: `class ${this.constructor.name} extends BaseScheduler {\n  override async run(ctx: SchedulerContext) {\n    return {};\n  }\n}`,
+      },
     );
   }
 }

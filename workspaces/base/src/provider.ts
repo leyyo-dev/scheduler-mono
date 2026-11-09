@@ -73,7 +73,12 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
         throw new DeveloperError(
           'leyyo.scheduler.invalid-options',
           `${option} must be a positive integer`,
-          { option, value: options[option] },
+          {
+            option,
+            value: options[option],
+            hint: `${option} is a count or a time in whole milliseconds; zero, negative and fractional values have no meaning.`,
+            fix: `Give a positive integer: .scheduler({ ${option}: ${option === 'maxConcurrency' ? '4' : '30_000'} }), or leave it out for the default.`,
+          },
         );
       }
     }
