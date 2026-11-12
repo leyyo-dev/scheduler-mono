@@ -24,6 +24,11 @@ class RunIds {
     return this._nameBased(`${job}@start:${version}`);
   }
 
+  /** The id of the run that takes over a run whose pod died: the same on every pod. */
+  takeover(runId: string): string {
+    return this._nameBased(`${runId}@takeover`);
+  }
+
   /** A new id, ordered by time. */
   manual(): string {
     const bytes = randomBytes(16);

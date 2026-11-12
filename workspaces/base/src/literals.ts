@@ -1,4 +1,5 @@
 import { defineLiteral } from '@leyyo/core';
+import { DeliveryItems } from './delivery.ts';
 import { ErrorModeItems } from './error-mode.ts';
 import { JobControlActionItems } from './job-control-action.ts';
 import { MisfirePolicyItems } from './misfire-policy.ts';
@@ -13,5 +14,6 @@ defineLiteral(RunTriggerItems, 'leyyo.scheduler.RunTrigger');
 defineLiteral(SkipReasonItems, 'leyyo.scheduler.SkipReason');
 defineLiteral(ErrorModeItems, 'leyyo.scheduler.ErrorMode');
 defineLiteral(MisfirePolicyItems, 'leyyo.scheduler.MisfirePolicy');
+defineLiteral(DeliveryItems, 'leyyo.scheduler.Delivery');
 defineLiteral(ScheduledActionItems, 'leyyo.scheduler.ScheduledAction');
 defineLiteral(JobControlActionItems, 'leyyo.scheduler.JobControlAction');

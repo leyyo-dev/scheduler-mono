@@ -50,6 +50,28 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 }
 ```
 
+A scheduled run is at most once and every run starts from the beginning. Two options of
+`@Scheduler` change that, each only when the job asks for it (2026-11-13):
+
+- `delivery: 'at-least-once'`: a run whose pod died (no heartbeat for 3 beats) is taken over by
+  another pod; the old record becomes `taken-over`, the new run has the trigger `takeover`. Only
+  for a job that may run twice, and only with a store the pods share (`@leyyo/scheduler-sql`);
+  with the store in memory it is a developer error at start.
+- `canResume: true`: a run gets the previous run of the job that did not finish (`failed`,
+  `timeout`, `interrupted`, `abandoned`, `taken-over`) in `ctx.previous`, with its last progress,
+  and goes on from its `key`, which the job writes itself (`ctx.setProgress({ ..., key })`); a run
+  that never writes a key is logged once. With both, a dead pod's run goes on where it stopped.
+
+```ts
+@Scheduler({ pattern: '0 3 * * *', delivery: 'at-least-once', canResume: true })
+export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
+  override async run(ctx: SchedulerContext): Promise<{ sent: number }> {
+    const after = ctx.previous?.progress?.key; // the last invoice of the run that did not finish
+    ...
+  }
+}
+```
+
 | Member of `scheduler`                                  | What it does                                              |
 | ------------------------------------------------------ | --------------------------------------------------------- |
 | `trigger(Job, { payload, isDryRun, by })`              | runs a job now: `{ runId, finished }`                     |

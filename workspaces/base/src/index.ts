@@ -41,7 +41,14 @@ export type {
 } from './hook.ts';
 export { SchedulerHost } from './host.ts';
 export { JobControlActionItems, type JobControlAction } from './job-control-action.ts';
-export { BaseScheduler, Scheduler, type JobOptions, type SchedulerContext } from './job.ts';
+export { DeliveryItems, type Delivery } from './delivery.ts';
+export {
+  BaseScheduler,
+  Scheduler,
+  type JobOptions,
+  type PreviousRun,
+  type SchedulerContext,
+} from './job.ts';
 export { schedulerMetrics, type MetricFactory, type SchedulerMetrics } from './metrics.ts';
 export { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
 // eslint-disable-next-line @typescript-eslint/no-deprecated -- the alias is kept for one version

@@ -25,6 +25,12 @@ export interface RunPage {
 export interface SchedulerStore {
   /** For logs: `memory`, `sql:billing`. */
   readonly name: string;
+  /**
+   * Whether the pods of the service share it: a run of a dead pod is seen by the others, which
+   * `delivery: 'at-least-once'` needs. `false` for the memory store; a store that leaves it out
+   * is taken as shared.
+   */
+  readonly isShared?: boolean;
   /** Resolves what the store is plugged into and checks it; called once at start. */
   open(): Promise<void>;
   /**
@@ -56,6 +62,7 @@ export interface SchedulerStore {
  */
 class MemorySchedulerStore implements SchedulerStore {
   readonly name = 'memory';
+  readonly isShared = false;
   private readonly _runs = new Map<string, RunRecord>();
   private readonly _controls = new Map<string, JobControl>();
 
@@ -94,8 +101,11 @@ class MemorySchedulerStore implements SchedulerStore {
     job: string,
     page: { readonly limit: number; readonly offset: number },
   ): Promise<RunPage> {
+    // Newest first; of two started in the same millisecond, the one added later (the sort is
+    // stable, so the reversed order of adding decides).
     const all = [...this._runs.values()]
       .filter((r) => r.job === job)
+      .reverse()
       .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
     return Promise.resolve({
       items: all.slice(page.offset, page.offset + page.limit),

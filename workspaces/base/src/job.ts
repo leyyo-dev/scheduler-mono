@@ -6,9 +6,10 @@ import {
   stereotypes,
   type BaseError,
 } from '@leyyo/core';
+import { DeliveryItems, type Delivery } from './delivery.ts';
 import { ErrorModeItems, type ErrorMode } from './error-mode.ts';
 import { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
-import type { SchedulerProgress, SchedulerResult } from './run.ts';
+import type { RunRecord, SchedulerProgress, SchedulerResult } from './run.ts';
 import type { RunTrigger } from './run-trigger.ts';
 
 /** Options of `@Scheduler`: the job's declaration in code; nothing remote changes them. */
@@ -34,9 +35,24 @@ export interface JobOptions {
   readonly misfirePolicy?: MisfirePolicy;
   /** The job honours `ctx.isDryRun`; a dry run of a job without it is refused. */
   readonly canDryRun?: boolean;
+  /**
+   * `at-least-once`: a run whose pod died (its heartbeat stopped for 3 beats) is taken over by
+   * another pod. Only for a job that may run twice, and only with a shared store; `at-most-once`
+   * by default (the user, 2026-11-13).
+   */
+  readonly delivery?: Delivery;
+  /**
+   * A run gets the previous run of the job that did not finish in `ctx.previous`, with its last
+   * progress, and may go on from its `key`; `false` by default: every run starts from the
+   * beginning (the user, 2026-11-13).
+   */
+  readonly canResume?: boolean;
   /** For people only (logs, reports); nothing depends on it. */
   readonly description?: string;
 }
+
+/** The previous run of a job that did not finish, as `ctx.previous` gives it (`canResume`). */
+export type PreviousRun = Pick<RunRecord, 'runId' | 'status' | 'startedAt' | 'progress'>;
 
 /** What a job's `run` gets. */
 export interface SchedulerContext<P = undefined> {
@@ -55,6 +71,12 @@ export interface SchedulerContext<P = undefined> {
   readonly signal: AbortSignal;
   /** The errors added so far. */
   readonly errors: readonly BaseError[];
+  /**
+   * With `canResume` only: the previous run of the job that did not finish (`failed`, `timeout`,
+   * `interrupted`, `abandoned`, `taken-over`), with its last progress; the job goes on from its
+   * `key` as it decides. `undefined` when the newest run finished, or without `canResume`.
+   */
+  readonly previous: PreviousRun | undefined;
   /** Where the run is; cheap enough to call on every step. */
   setProgress(progress: SchedulerProgress): void;
   /**
@@ -108,6 +130,18 @@ export const schedulerDef = builtin('leyyo.scheduler.Scheduler', () =>
           hint: `onError says what a run does after ctx.addError(...): ${ErrorModeItems.join(' or ')}.`,
           fix: "@Scheduler({ pattern: '0 3 * * *', onError: 'continue' }), or leave it out for the default.",
         });
+      }
+      if (options?.delivery !== undefined && !DeliveryItems.includes(options.delivery)) {
+        throw new DeveloperError(
+          'leyyo.scheduler.invalid-job',
+          'delivery is at-most-once or at-least-once',
+          {
+            option: 'delivery',
+            value: options.delivery,
+            hint: `delivery says what happens to a run whose pod died: ${DeliveryItems.join(' or ')}.`,
+            fix: "@Scheduler({ pattern: '0 3 * * *', delivery: 'at-least-once' }) for an idempotent job, or leave it out.",
+          },
+        );
       }
       if (
         options?.misfirePolicy !== undefined &&

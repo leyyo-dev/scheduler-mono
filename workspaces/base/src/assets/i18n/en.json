@@ -8,12 +8,14 @@
     "skipped": "Skipped",
     "interrupted": "Interrupted",
     "abandoned": "Abandoned",
-    "cancelled": "Cancelled"
+    "cancelled": "Cancelled",
+    "taken-over": "Taken over"
   },
   "leyyo.scheduler.RunTrigger": {
     "schedule": "Schedule",
     "start": "Application start",
-    "manual": "Manual"
+    "manual": "Manual",
+    "takeover": "Takeover"
   },
   "leyyo.scheduler.SkipReason": {
     "overlap": "The previous run was still going",
@@ -54,5 +56,9 @@
     "RunCancelledError": "Run {{runId}} of {{job}} was cancelled",
     "InvalidTimeError": "{{field}} is not an ISO 8601 time: {{value}}",
     "InvalidChangeError": "The timed change has an invalid {{field}}: {{value}}"
+  },
+  "leyyo.scheduler.Delivery": {
+    "at-most-once": "At most once",
+    "at-least-once": "At least once"
   }
 }

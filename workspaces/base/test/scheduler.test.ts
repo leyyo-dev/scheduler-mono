@@ -388,3 +388,134 @@ describe('[1.6] checks at start', () => {
     }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-job' }));
   });
 });
+
+const seen: { trigger: string; previous: unknown }[] = [];
+
+@Scheduler({ pattern: '0 4 * * *', delivery: 'at-least-once', canResume: true })
+class TakeoverScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
+    seen.push({ trigger: ctx.trigger, previous: ctx.previous });
+    ctx.setProgress({ current: 1, key: 'INV-6' });
+    return Promise.resolve({ ok: true });
+  }
+}
+
+@Scheduler({ pattern: '0 5 * * *' })
+class OnceScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
+    seen.push({ trigger: ctx.trigger, previous: ctx.previous });
+    return Promise.resolve({ ok: true });
+  }
+}
+
+let shouldFail = false;
+
+@Scheduler({ canResume: true })
+class ResumeScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
+    seen.push({ trigger: ctx.trigger, previous: ctx.previous });
+    ctx.setProgress({ current: 2, key: 'INV-2' });
+    return shouldFail
+      ? Promise.reject(new BadRequestError('Broken'))
+      : Promise.resolve({ ok: true });
+  }
+}
+
+/** A store in memory the tests take as shared by the pods. */
+const sharedStore = (): SchedulerStore => {
+  const memory = memorySchedulerStore();
+  return {
+    name: 'shared-memory',
+    isShared: true,
+    open: () => memory.open(),
+    claim: (r, o) => memory.claim(r, o),
+    update: (r) => memory.update(r),
+    findRun: (id) => memory.findRun(id),
+    listRuns: (job, page) => memory.listRuns(job, page),
+    findControl: (job) => memory.findControl(job),
+    setControl: (job, control) => memory.setControl(job, control),
+    purge: (before) => memory.purge(before),
+  };
+};
+
+/** A run of a pod that died long ago. */
+const deadRun = (job: string, runId: string): RunRecord => ({
+  job,
+  runId,
+  trigger: 'schedule',
+  scheduledAt: new Date('2026-11-01T04:00:00Z'),
+  startedAt: new Date('2026-11-01T04:00:00Z'),
+  heartbeatAt: new Date('2026-11-01T04:00:05Z'),
+  pod: 'gone',
+  status: 'running',
+  progress: { current: 5, key: 'INV-5' },
+  errorCount: 0,
+  correlationId: runId,
+  isDryRun: false,
+  timezone: 'UTC',
+});
+
+describe('[1.7] at least once and resuming', () => {
+  afterEach(() => {
+    seen.length = 0;
+    shouldFail = false;
+  });
+
+  it('[1.7.1] at least once needs a store the pods share', async () => {
+    FakeProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [TakeoverScheduler] });
+    await expect(scheduler.start()).rejects.toMatchObject({
+      code: 'leyyo.scheduler.at-least-once-without-store',
+    });
+  });
+
+  it('[1.7.2] a run of a dead pod is taken over and goes on from its progress', async () => {
+    const store = sharedStore();
+    await store.update(deadRun('TakeoverScheduler', 'dead-1'));
+    FakeProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [TakeoverScheduler] });
+    await scheduler.start();
+    await settle(150);
+    expect((await store.findRun('dead-1'))?.status).toBe('taken-over');
+    const { items } = await scheduler.history(TakeoverScheduler);
+    const takeover = items.filter((r) => r.trigger === 'takeover');
+    // One takeover, however many beats saw the dead run.
+    expect(takeover.map((r) => r.status)).toEqual(['success']);
+    expect(seen).toEqual([
+      {
+        trigger: 'takeover',
+        previous: {
+          runId: 'dead-1',
+          status: 'taken-over',
+          startedAt: new Date('2026-11-01T04:00:00Z'),
+          progress: { current: 5, key: 'INV-5' },
+        },
+      },
+    ]);
+  });
+
+  it('[1.7.3] at most once (the default) leaves a dead run stuck and gives no previous run', async () => {
+    const store = sharedStore();
+    await store.update(deadRun('OnceScheduler', 'dead-2'));
+    FakeProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [OnceScheduler] });
+    await scheduler.start();
+    await settle(150);
+    expect((await store.findRun('dead-2'))?.status).toBe('running');
+    await scheduler.trigger(OnceScheduler).finished;
+    expect(seen).toEqual([{ trigger: 'manual', previous: undefined }]);
+  });
+
+  it('[1.7.4] canResume gives the previous run that did not finish; after a finished one, none', async () => {
+    shouldFail = true;
+    expect((await scheduler.trigger(ResumeScheduler).finished).status).toBe('failed');
+    shouldFail = false;
+    await scheduler.trigger(ResumeScheduler).finished;
+    await scheduler.trigger(ResumeScheduler).finished;
+    expect(seen.map((s) => s.previous)).toEqual([
+      undefined,
+      expect.objectContaining({ status: 'failed', progress: { current: 2, key: 'INV-2' } }),
+      undefined,
+    ]);
+  });
+});

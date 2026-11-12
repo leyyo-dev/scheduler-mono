@@ -148,6 +148,8 @@ const time = (value: unknown): Date | undefined =>
  * `scheduler_controls`. A run's id is its primary key, so of two pods the first insert wins.
  */
 class SqlSchedulerStore implements SchedulerStore {
+  /** The pods of the service share the database: a dead pod's run is seen by the others. */
+  readonly isShared = true;
   private readonly _ref: PlugRef<SqlBase>;
   private readonly _shouldCreateTables: boolean;
   private _db: SqlBase | undefined;

@@ -33,7 +33,13 @@ import {
   RunTimeoutError,
 } from './errors.ts';
 import { cronCall } from './cron-call.ctx.ts';
-import { BaseScheduler, schedulerDef, type JobOptions, type SchedulerContext } from './job.ts';
+import {
+  BaseScheduler,
+  schedulerDef,
+  type JobOptions,
+  type PreviousRun,
+  type SchedulerContext,
+} from './job.ts';
 import type { SchedulerExtension } from './extension.ts';
 import type { JobDeclaration, SchedulerHook, SchedulerHookOptions } from './hook.ts';
 import type { JobControlAction } from './job-control-action.ts';
@@ -65,6 +71,21 @@ export interface TriggerOptions {
   /** Who triggered it; kept as the run's `triggeredBy`. */
   readonly by?: string;
 }
+
+/** What a run is started with inside the engine: a trigger's options, and the run it takes over. */
+interface RunOptions extends TriggerOptions {
+  /** The run of a dead pod this run takes over (`delivery: 'at-least-once'`). */
+  readonly takeover?: RunRecord;
+}
+
+/** The statuses of a run that did not finish its work; `canResume` goes on from them. */
+const UNFINISHED: ReadonlySet<RunStatus> = new Set([
+  'failed',
+  'timeout',
+  'interrupted',
+  'abandoned',
+  'taken-over',
+]);
 
 /** A manual run that started: its id at once, its record when it ends. */
 export interface TriggeredRun {
@@ -196,9 +217,15 @@ class RunContext implements SchedulerContext<unknown> {
   readonly errors: BaseError[] = [];
   readonly refs: (string | undefined)[] = [];
   progress: SchedulerProgress | undefined;
+  readonly previous: PreviousRun | undefined;
   private readonly _onError: 'stop' | 'continue';
 
-  constructor(record: RunRecord, signal: AbortSignal, onError: 'stop' | 'continue') {
+  constructor(
+    record: RunRecord,
+    signal: AbortSignal,
+    onError: 'stop' | 'continue',
+    previous: PreviousRun | undefined,
+  ) {
     this.job = record.job;
     this.runId = record.runId;
     this.trigger = record.trigger;
@@ -208,6 +235,7 @@ class RunContext implements SchedulerContext<unknown> {
     this.isDryRun = record.isDryRun;
     this.signal = signal;
     this._onError = onError;
+    this.previous = previous;
   }
 
   setProgress(progress: SchedulerProgress): void {
@@ -285,6 +313,10 @@ export class SchedulerEngine {
   private _provider: SchedulerProvider | undefined;
   private _isDraining = false;
   private _lastPurgeAt = 0;
+  /** The runs of dead pods being taken over now, so a beat does not take one twice. */
+  private readonly _takingOver = new Set<string>();
+  /** The jobs already warned of a resumable run without a `key`. */
+  private readonly _warnedNoKey = new Set<string>();
 
   /**
    * Attaches a hook (leyyo/common-mono's `docs/hooks.md`): a `SchedulerHook`, or a transport whose
@@ -402,9 +434,11 @@ export class SchedulerEngine {
       return;
     }
     await this._open();
+    this._checkDelivery();
     this._isStarted = true;
     this._announce();
     this._beat = setInterval(() => {
+      void this._takeOver();
       this._emit('beat', () => ({
         service: systemInfo.serviceName ?? '',
         pod: systemInfo.hostname,
@@ -990,7 +1024,7 @@ export class SchedulerEngine {
     trigger: RunTrigger,
     scheduledAt: Date,
     runId: string,
-    options: TriggerOptions = {},
+    options: RunOptions = {},
   ): Promise<RunRecord | undefined> {
     if (this._isDraining) {
       return undefined;
@@ -1063,8 +1097,141 @@ export class SchedulerEngine {
       this._finished(skipped);
       return skipped;
     }
+    const takeover = options.takeover;
+    if (takeover !== undefined) {
+      // This pod won the takeover (the claim of its id is atomic): the dead run ends here.
+      const takenOver: RunRecord = {
+        ...takeover,
+        status: 'taken-over',
+        finishedAt: startedAt,
+        durationMs: startedAt.getTime() - takeover.startedAt.getTime(),
+      };
+      await this._write(takenOver);
+      this._finished(takenOver);
+      log.warn('run of a dead pod taken over', {
+        job: job.id,
+        runId,
+        takenOver: takeover.runId,
+        pod: takeover.pod,
+      });
+    }
+    const previous =
+      job.options.canResume === true
+        ? takeover !== undefined
+          ? this._previousOf({ ...takeover, status: 'taken-over' })
+          : await this._findPrevious(job.id, runId)
+        : undefined;
     this._emit('started', () => base);
-    return this._execute(job, base);
+    return this._execute(job, base, previous);
+  }
+
+  /** The previous run as `ctx.previous` gives it. */
+  private _previousOf(record: RunRecord): PreviousRun {
+    return {
+      runId: record.runId,
+      status: record.status,
+      startedAt: record.startedAt,
+      ...(record.progress === undefined ? {} : { progress: record.progress }),
+    };
+  }
+
+  /**
+   * The newest earlier run of the job that ran (neither skipped nor running), when it did not
+   * finish its work (`UNFINISHED`); `undefined` when it finished or there is none. A store that
+   * cannot be read gives `undefined`: the run starts from the beginning.
+   */
+  private async _findPrevious(job: string, runId: string): Promise<PreviousRun | undefined> {
+    const store = this._getSettings().store;
+    try {
+      for (let offset = 0; offset < 150; offset += 50) {
+        const page = await store.listRuns(job, { limit: 50, offset });
+        for (const record of page.items) {
+          if (
+            record.runId === runId ||
+            record.status === 'skipped' ||
+            record.status === 'running'
+          ) {
+            continue;
+          }
+          return UNFINISHED.has(record.status) ? this._previousOf(record) : undefined;
+        }
+        if (page.items.length < 50) {
+          return undefined;
+        }
+      }
+    } catch (e) {
+      log.warn('the previous run could not be read; the run starts from the beginning', e, {
+        job,
+        runId,
+      });
+    }
+    return undefined;
+  }
+
+  /**
+   * A job with `delivery: 'at-least-once'` needs a store the pods share: a dead pod's run is seen
+   * only there.
+   * @throws {DeveloperError} `leyyo.scheduler.at-least-once-without-store`.
+   */
+  private _checkDelivery(): void {
+    const store = this._getSettings().store;
+    const jobs = [...this._jobs.values()].filter((j) => j.options.delivery === 'at-least-once');
+    if (jobs.length > 0 && store.isShared === false) {
+      throw setupError(
+        'leyyo.scheduler.at-least-once-without-store',
+        `${jobs.map((j) => j.id).join(', ')} ${jobs.length === 1 ? 'is' : 'are'} at least once, and the store is not shared`,
+        {
+          jobs: jobs.map((j) => j.id),
+          store: store.name,
+          hint: 'A run whose pod died is taken over by another pod, which sees it only in a store the pods share; the store in memory dies with its pod.',
+          fix: 'Plug in a shared store (SqlSchedulerStore of @leyyo/scheduler-sql) in the setup of the scheduler, or leave delivery out for at most once.',
+        },
+      );
+    }
+  }
+
+  /**
+   * Takes over the runs of dead pods, on every beat: for each job with `delivery:
+   * 'at-least-once'`, a `running` record whose heartbeat is older than 3 beats and that is not a
+   * run of this process is claimed under a takeover id (the same on every pod, so one wins) and
+   * run again.
+   */
+  private async _takeOver(): Promise<void> {
+    if (this._isDraining) {
+      return;
+    }
+    const store = this._getSettings().store;
+    const staleBefore = this._staleBefore();
+    const mine = new Set([...this._active].map((r) => r.record.runId));
+    for (const job of this._jobs.values()) {
+      if (job.options.delivery !== 'at-least-once' || !job.isEnabled) {
+        continue;
+      }
+      let runs: readonly RunRecord[];
+      try {
+        runs = (await store.listRuns(job.id, { limit: 20, offset: 0 })).items;
+      } catch (e) {
+        log.warn('dead runs could not be looked for', e, { job: job.id });
+        continue;
+      }
+      for (const old of runs) {
+        const isDead =
+          old.status === 'running' &&
+          (old.heartbeatAt ?? old.startedAt) < staleBefore &&
+          !mine.has(old.runId) &&
+          !this._takingOver.has(old.runId);
+        if (!isDead) {
+          continue;
+        }
+        this._takingOver.add(old.runId);
+        void this._run(job, 'takeover', old.scheduledAt, runIds.takeover(old.runId), {
+          takeover: old,
+          ...(old.payload === undefined ? {} : { payload: old.payload }),
+        }).finally(() => {
+          this._takingOver.delete(old.runId);
+        });
+      }
+    }
   }
 
   private _storeDown(base: RunRecord, e: unknown): Promise<RunRecord> {
@@ -1074,10 +1241,10 @@ export class SchedulerEngine {
     return Promise.resolve(skipped);
   }
 
-  private _execute(job: MountedJob, base: RunRecord): Promise<RunRecord> {
+  private _execute(job: MountedJob, base: RunRecord, previous?: PreviousRun): Promise<RunRecord> {
     const settings = this._getSettings();
     const controller = new AbortController();
-    const ctx = new RunContext(base, controller.signal, job.options.onError ?? 'stop');
+    const ctx = new RunContext(base, controller.signal, job.options.onError ?? 'stop', previous);
     let resolveDone: (record: RunRecord) => void = () => undefined;
     const run: ActiveRun = {
       record: base,
@@ -1208,6 +1375,7 @@ export class SchedulerEngine {
       ...(progress === undefined ? {} : { progress }),
     };
     await this._write(run.record);
+    this._warnNoKey(run.record, ctx);
     const errorNames = [
       ...(ctx?.errors ?? []),
       ...(endingError === undefined ? [] : [endingError]),
@@ -1223,6 +1391,28 @@ export class SchedulerEngine {
     });
     this._finished(run.record);
     await this._purge();
+  }
+
+  /**
+   * A job with `canResume` whose run ended without a `key` in its progress has nowhere to go on
+   * from: logged once per job.
+   */
+  private _warnNoKey(record: RunRecord, ctx: RunContext | undefined): void {
+    const job = this._jobs.get(record.job);
+    if (
+      job?.options.canResume !== true ||
+      ctx === undefined ||
+      ctx.progress?.key !== undefined ||
+      this._warnedNoKey.has(record.job)
+    ) {
+      return;
+    }
+    this._warnedNoKey.add(record.job);
+    log.warn('a resumable job wrote no key; its next run has nowhere to go on from', {
+      job: record.job,
+      runId: record.runId,
+      fix: "ctx.setProgress({ current, total, key: 'the item being worked on' })",
+    });
   }
 
   private async _write(record: RunRecord): Promise<void> {
