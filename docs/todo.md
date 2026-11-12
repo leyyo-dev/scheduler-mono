@@ -4,9 +4,10 @@ Postponed on 2026-11-06 while designing (see `design.md`).
 
 ## Phase 2
 
-- [1][mid] **Resuming** (decided 2026-11-06; a heavy topic): a run gets the last progress of the
-  previous, unfinished run (`ctx.previous?.progress.key`) and may go on from there. Until then a
-  job starts from the beginning and finds its own place (e.g. "the invoices not sent yet").
+- [1][mid] **Resuming**: build `canResume` of `@Scheduler` as decided on 2026-11-13 (design
+  4.4.1): opt-in per job; a run gets the previous unfinished run in `ctx.previous` with its last
+  progress, the `key` written by the job; a run with `canResume` that never wrote a `key` is
+  logged once.
 
 ## Phase 3
 
@@ -23,8 +24,11 @@ Postponed on 2026-11-06 while designing (see `design.md`).
   2026-11-08 the hook's `progressed` event goes out on the heartbeat tick when the progress
   changed, so a server that takes the hook events has it. Later `@leyyo/scheduler-ws` (once the
   `ws` area of leyyo exists) or an SSE endpoint in `@leyyo/scheduler-http`.
-- [6][mid] **At least once**: a run whose pod died is taken over by another pod (heartbeat and an
-  expiring claim); today it is "at most once" and the run can only be cleared to `abandoned`.
+- [6][mid] **At least once**: build `delivery: 'at-least-once'` of `@Scheduler` as decided on
+  2026-11-13 (design 6.1.2): opt-in per job, for idempotent jobs; a `running` record whose
+  heartbeat stopped for a few beats is taken over by another pod (expiring claim, status
+  `taken-over`, trigger `takeover`); a developer error without a store; with `canResume` the new
+  run goes on from the dead run's progress.
 - [7][low] **Document store**: the store on leyyo/document-mono (Couchbase `insert` fails on an
   existing key).
 - [8][low] **Kubernetes CronJob provider** (the third provider, decided 2026-11-06):

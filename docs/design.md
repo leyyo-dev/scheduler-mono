@@ -153,18 +153,20 @@ export class InvoiceScheduler extends BaseScheduler<InvoiceRunInfo, InvoicePaylo
 
 ### 4.1 Options of `@Scheduler`
 
-| Option             | Type                         | Default              | Meaning                                                                                                                      |
-| ------------------ | ---------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `pattern`          | `string \| (() => string)`   | none                 | the cron pattern; a function is read at start, after the config is loaded. Without one the job runs only on start or by hand |
-| `timezone`         | `string`                     | env `TZ`, else `UTC` | the time zone of the pattern; `TZ` is read once at start                                                                     |
-| `shouldRunOnStart` | `boolean`                    | `false`              | runs once when the application is ready: once per deploy with a store (section 6.1), once per process without                |
-| `isEnabled`        | `boolean \| (() => boolean)` | `true`               | the code's switch; a function allows a switch per environment                                                                |
-| `canOverlap`       | `boolean`                    | `false`              | a run due while the previous one is still going, on any pod when a store is plugged in, is skipped (`overlap`) and logged    |
-| `timeoutMs`        | `number`                     | none                 | `ctx.signal` is aborted when it passes; the run ends `timeout` (section 5.3)                                                 |
-| `onError`          | `'stop' \| 'continue'`       | `'stop'`             | what `ctx.addError` does: end the run `failed`, or collect and go on (`partial`)                                             |
-| `misfirePolicy`    | `'skip'`                     | `'skip'`             | a time missed while every pod was down is skipped; `'run-once'` (run it once at start, needs a store) comes in phase 3       |
-| `canDryRun`        | `boolean`                    | `false`              | the job honours `ctx.isDryRun`; a dry-run trigger of a job without it is refused                                             |
-| `description`      | `string`                     | none                 | for people only (logs, reports, the panel); nothing depends on it                                                            |
+| Option             | Type                                | Default              | Meaning                                                                                                                                                |
+| ------------------ | ----------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pattern`          | `string \| (() => string)`          | none                 | the cron pattern; a function is read at start, after the config is loaded. Without one the job runs only on start or by hand                           |
+| `timezone`         | `string`                            | env `TZ`, else `UTC` | the time zone of the pattern; `TZ` is read once at start                                                                                               |
+| `shouldRunOnStart` | `boolean`                           | `false`              | runs once when the application is ready: once per deploy with a store (section 6.1), once per process without                                          |
+| `isEnabled`        | `boolean \| (() => boolean)`        | `true`               | the code's switch; a function allows a switch per environment                                                                                          |
+| `canOverlap`       | `boolean`                           | `false`              | a run due while the previous one is still going, on any pod when a store is plugged in, is skipped (`overlap`) and logged                              |
+| `timeoutMs`        | `number`                            | none                 | `ctx.signal` is aborted when it passes; the run ends `timeout` (section 5.3)                                                                           |
+| `onError`          | `'stop' \| 'continue'`              | `'stop'`             | what `ctx.addError` does: end the run `failed`, or collect and go on (`partial`)                                                                       |
+| `misfirePolicy`    | `'skip'`                            | `'skip'`             | a time missed while every pod was down is skipped; `'run-once'` (run it once at start, needs a store) comes in phase 3                                 |
+| `delivery`         | `'at-most-once' \| 'at-least-once'` | `'at-most-once'`     | `'at-least-once'`: a run whose pod died is taken over by another pod (section 6.1.2, phase 3); only for an idempotent job, needs a store               |
+| `canResume`        | `boolean`                           | `false`              | a run gets the last progress of the previous unfinished run in `ctx.previous` (section 4.4.1, phase 3); without it every run starts from the beginning |
+| `canDryRun`        | `boolean`                           | `false`              | the job honours `ctx.isDryRun`; a dry-run trigger of a job without it is refused                                                                       |
+| `description`      | `string`                            | none                 | for people only (logs, reports, the panel); nothing depends on it                                                                                      |
 
 Values given in code are the job's declaration; nothing remote changes them (section 8). A value
 that differs per environment comes from config through a function.
@@ -177,13 +179,14 @@ that differs per environment comes from config through a function.
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `job`                 | the job's identity (FQN)                                                                                                                                                                                                                                  |
 | `runId`               | the run's id (section 6.1)                                                                                                                                                                                                                                |
-| `trigger`             | `schedule`, `start`, `manual` (`misfire` with `'run-once'`, phase 3)                                                                                                                                                                                      |
+| `trigger`             | `schedule`, `start`, `manual` (`misfire` with `'run-once'`, `takeover` with `delivery: 'at-least-once'`, phase 3)                                                                                                                                         |
 | `scheduledAt`         | the time of the pattern (UTC), without delay; `startedAt` is when it really started                                                                                                                                                                       |
 | `payload`, `isDryRun` | given by a manual trigger; the payload is passed as it is (⚠ validation needs a DTO class on `@Scheduler`, not built yet). The scheduler only passes `isDryRun` on: the job itself writes nothing when it is set, and only a job with `canDryRun` gets it |
 | `signal`              | aborted at `timeoutMs`, at shutdown and by a cancel                                                                                                                                                                                                       |
 | `setProgress(p)`      | section 4.4                                                                                                                                                                                                                                               |
 | `addError(e, extra?)` | section 4.3                                                                                                                                                                                                                                               |
 | `errors`              | the errors added so far                                                                                                                                                                                                                                   |
+| `previous`            | with `canResume` only: the previous unfinished run of the job (`runId`, `status`, `progress`), section 4.4.1; `undefined` otherwise                                                                                                                       |
 
 ### 4.3 Errors
 
@@ -218,6 +221,23 @@ interface SchedulerProgress {
   events carry it too.
 - The last progress stays in the history: a failed run shows where it stopped.
 - The percentage is never stored; whoever shows it computes it.
+
+### 4.4.1 Resuming (decided 2026-11-13, phase 3)
+
+- Opt-in per job (the user, 2026-11-13): `@Scheduler({ canResume: true })`. By default a run
+  starts from the beginning and finds its own place ("the invoices not sent yet"), as today.
+- The key is the job's, never the scheduler's: the job writes where it is with
+  `ctx.setProgress({ current, total, key })`, `key` an id, a date or a file name in its own sense.
+  The scheduler keeps it with the heartbeat (section 4.4) and never reads its meaning.
+- With `canResume`, a run gets `ctx.previous`: the last run of the job that did not finish
+  (`failed`, `timeout`, `interrupted`, `abandoned`, `taken-over`), with its last progress, and
+  goes on from its `key` as it decides. A finished run (`success`, `partial`) or none gives
+  `undefined`. It needs a store; without one, only the previous run of the same process is known.
+- A job with `canResume` whose run ends without ever writing a `key` is logged once (a warning:
+  there is nowhere to go on from); nothing fails.
+- With `delivery: 'at-least-once'` (section 6.1.2), the run that takes over a dead pod's run gets
+  that run in `ctx.previous` and goes on from its last progress: a dead pod's work continues where
+  it stopped only when both are given.
 
 ## 5. Running
 
@@ -314,6 +334,20 @@ Checked on 2026-11-06: the claim needs nothing new from `@leyyo/sql`.
   (reason `store-down`) and the error logged, so "once" is never broken (like `cas.1.6`; user's
   decision, 2026-11-06).
 
+### 6.1.2 At least once (decided 2026-11-13, phase 3)
+
+- Opt-in per job (the user, 2026-11-13): `@Scheduler({ delivery: 'at-least-once' })`. The
+  default stays `'at-most-once'` (section 6.1): a dead pod's run stays `running` until it is
+  cleared to `abandoned` by hand.
+- Only for a job that may run twice (idempotent): the dead pod may have done part of the work, and
+  the run that takes it over does it again (invoices sent twice), unless it resumes (section
+  4.4.1).
+- How: a `running` record whose heartbeat has not been written for a few beats (3 by default) is
+  claimed by another pod with an expiring claim, in one write (the first pod wins); the old record
+  becomes `taken-over` and the new run starts with the trigger `takeover`.
+- It needs a store: without one a dead pod cannot be seen, so the option on a job without a store
+  is a developer error at start.
+
 ### 6.2 The run record
 
 `job`, `runId`, `trigger`, `scheduledAt`, `startedAt`, `finishedAt`, `durationMs`, `pod`
@@ -323,7 +357,8 @@ section 4.3), `heartbeatAt`, `correlationId` (to find the run's log lines), `isD
 
 Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with its reason:
 `overlap`, `paused`, `disabled`, `store-down`, `stopped`), `interrupted` (shutdown), `abandoned`
-(cleared by hand), `cancelled` (section 8).
+(cleared by hand), `cancelled` (section 8), `taken-over` (its pod died and another took it over,
+`delivery: 'at-least-once'`, phase 3).
 
 - The running pod writes `heartbeatAt` (and the progress) every few seconds. A `running` record
   whose heartbeat stopped is stuck; it can be cleared by hand to `abandoned` (the "reset" of the
