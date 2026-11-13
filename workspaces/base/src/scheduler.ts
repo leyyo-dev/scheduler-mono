@@ -331,11 +331,7 @@ export class SchedulerEngine {
    */
   hook(value: SchedulerHook | HookTransport, options: SchedulerHookOptions = {}): void {
     this._hooks.add(value, options.digestKey === undefined ? {} : { digestKey: options.digestKey });
-    // A notifier of the first phase says it itself (`brokerSchedulerNotifier(ref, { keepsHistory })`).
-    if (
-      options.keepsHistory === true ||
-      (value as { readonly keepsHistory?: unknown }).keepsHistory === true
-    ) {
+    if (options.keepsHistory === true) {
       this._keepsHistory = true;
     }
     if (this._isStarted && isHookTransport(value)) {

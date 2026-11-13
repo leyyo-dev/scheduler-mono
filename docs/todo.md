@@ -15,7 +15,3 @@ Postponed on 2026-11-06 while designing (see `design.md`).
 - [10][low] **Hooks: `request` of a transport** (2026-11-08, `design.md` sections 7 and 8): the
   commands come only through `consume`; `request` is not used (no command needs an answer back
   yet).
-- [12][low] **Hooks: deprecate the notifiers** (2026-11-08): `brokerSchedulerNotifier` and
-  `httpSchedulerNotifier` send only the start and the end of runs, on their own topics and route;
-  once the transports of `@leyyo/broker` and `@leyyo/http` are published, decide whether to
-  deprecate them in favour of `scheduler.hook(transport)`.

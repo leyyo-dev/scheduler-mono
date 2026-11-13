@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { provider } from '@leyyo/core';
-import { HttpClient, httpClients, Remote } from '@leyyo/http';
+import { httpClients, Remote } from '@leyyo/http';
 import { AxiosProvider } from '@leyyo/http-axios';
-import { Controller, httpServer } from '@leyyo/server';
+import { httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import { BaseScheduler, Scheduler, scheduler, type SchedulerContext } from '@leyyo/scheduler';
 
@@ -26,11 +26,8 @@ class WaitingScheduler extends BaseScheduler {
 import { schedulerTesting } from '@leyyo/scheduler/testing';
 import {
   httpSchedulerApi,
-  httpSchedulerNotifier,
   SchedulerApi,
-  SchedulerRunsApi,
   TriggerJobInput,
-  type RunEventInput,
   type SchedulerRunEvent,
 } from '@leyyo/scheduler-http';
 import { FakeTiming } from './fake.ts';
@@ -51,18 +48,6 @@ class InvoiceScheduler extends BaseScheduler<
 class ReportScheduler extends BaseScheduler {
   override run(): Promise<{ ok: boolean }> {
     return Promise.resolve({ ok: true });
-  }
-}
-
-/** A service of its own that receives the runs of others: it serves `SchedulerRunsApi`. */
-const received: { event: string; job: string; status: string }[] = [];
-
-@Controller()
-class PanelController extends SchedulerRunsApi {
-  override receive(input: RunEventInput): Promise<void> {
-    const run = input.run as { job: string; status: string };
-    received.push({ event: input.event, job: run.job, status: run.status });
-    return Promise.resolve();
   }
 }
 
@@ -88,16 +73,13 @@ beforeAll(async () => {
     .http({ port: 0, host: '127.0.0.1', contextPath: 'billing' })
     .attach();
   const extension = httpSchedulerApi({ eventPollMs: 20 });
-  httpServer.mount({ controllers: [extension.controller, PanelController] });
+  httpServer.mount({ controllers: [extension.controller] });
   const address = await server.listen();
   base = `http://127.0.0.1:${String(address.port)}`;
 
-  // The service's own scheduler reports to the panel (here the same process).
-  new HttpClient({ name: 'panel', baseUrl: `${base}/billing` }).attach();
   FakeTiming.create()
     .scheduler({ extensions: [extension] })
     .attach();
-  scheduler.hook(httpSchedulerNotifier('panel'));
   scheduler.mount({ jobs: [InvoiceScheduler, ReportScheduler, WaitingScheduler] });
   await scheduler.start();
 
@@ -179,28 +161,6 @@ describe('[2.1] the endpoints', () => {
     const page = await scheduler.history(InvoiceScheduler, { limit: 1 });
     expect(page.items[0]?.runId).toBe(runId);
     expect(page.items[0]?.result).toEqual({ sent: 1, isDryRun: true });
-  });
-});
-
-describe('[2.2] the notifier', () => {
-  it('[2.2.1] a service of its own that serves SchedulerRunsApi gets the start and the end', async () => {
-    received.length = 0;
-    await schedulerTesting.run(ReportScheduler);
-    await settle();
-    expect(received).toEqual([
-      { event: 'started', job: 'ReportScheduler', status: 'running' },
-      { event: 'finished', job: 'ReportScheduler', status: 'success' },
-    ]);
-  });
-
-  it('[2.2.2] a name is read from httpClients; an unknown one stops the start', async () => {
-    const named = httpSchedulerNotifier('panel');
-    await named.open();
-    expect(named.name).toBe('http:panel');
-    const notifier = httpSchedulerNotifier('nowhere');
-    await expect(notifier.open()).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
-    );
   });
 });
 

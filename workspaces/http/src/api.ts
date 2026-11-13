@@ -236,29 +236,3 @@ export class SchedulerApi {
     return contract(input);
   }
 }
-
-/** What the HTTP notifier sends: the event and the run. */
-export class RunEventInput {
-  /** `started` or `finished`. */
-  @Body() @Field('text') event!: string;
-  /** The run record with the service that ran it (dates as ISO strings). */
-  @Body() @Field('unknown') run!: unknown;
-}
-
-/**
- * What a service that receives the runs of other services serves (a panel, a central manager):
- * it extends this contract with a `@Controller`, and `httpSchedulerNotifier` of each service
- * sends to it: `POST /{receiver}/scheduler-runs`. A receiver of every hook event serves the routes
- * of the HTTP hook transport instead (`/leyyo/hooks/{channel}`, leyyo/common-mono's
- * `docs/hooks.md`).
- */
-@HttpApi('/scheduler-runs')
-export class SchedulerRunsApi {
-  /** Takes the start or the end of a run. */
-  @Post()
-  @Input(RunEventInput)
-  @Status(204)
-  receive(input: RunEventInput): Promise<void> {
-    return contract(input);
-  }
-}

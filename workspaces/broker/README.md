@@ -40,18 +40,15 @@ command channels of a hook transport and the HTTP endpoints.
 ```ts
 import { scheduler } from '@leyyo/scheduler';
 import { CronerProvider } from '@leyyo/scheduler-croner';
-import { brokerSchedulerCommands, brokerSchedulerNotifier } from '@leyyo/scheduler-broker';
+import { brokerSchedulerCommands } from '@leyyo/scheduler-broker';
 
 CronerProvider.create()
   .scheduler({ extensions: [brokerSchedulerCommands('events')] }) // a name, a token or the broker
   .attach();
-scheduler.hook(brokerSchedulerNotifier('events'));
 ```
 
 | Topic                         | Data                                                | Who takes it            |
 | ----------------------------- | --------------------------------------------------- | ----------------------- |
-| `scheduler.run-started`       | the run record and the service                      | your consumers          |
-| `scheduler.run-finished`      | the run record and the service                      | your consumers          |
 | `scheduler.trigger-job`       | `{ job, payload?, isDryRun?, by? }`                 | one pod of each service |
 | `scheduler.clear-run`         | `{ runId }`                                         | one pod of each service |
 | `scheduler.pause-job`         | `{ job, reason, from?, until?, by? }` (ISO times)   | every pod (a broadcast) |
@@ -69,15 +66,14 @@ when `service` is missing or equals its own name (`systemInfo.serviceName`), and
 Name it for `scheduler.stop-all`, `scheduler.start-all`, `scheduler.cancel-run` and
 `scheduler.clear-run`, or every service on the topic runs them.
 
-Events are keyed by the job, so the events of a job keep their order. A command names a job by
-its FQN; a service that does not have the job (or a pod the run), skips it, and a malformed
-command is dropped with a warning, never retried. A failed notification is only logged. With
-`brokerSchedulerNotifier(ref, { keepsHistory: true })` (or `scheduler.hook(h, { keepsHistory: true
-})`) the consumers keep the history and the store no longer removes runs older than 30 days.
+A command names a job by its FQN; a service that does not have the job (or a pod the run), skips
+it, and a malformed command is dropped with a warning, never retried.
 
 ## Hooks
 
-`brokerSchedulerNotifier` is a `SchedulerHook` (attach it with `scheduler.hook(...)`) and sends only the start and the end of runs, on the
-topics above. The broker hook transport of `@leyyo/broker` sends every event of the scheduler on
+The events of the scheduler (the start and the end of runs, progress, controls, ...) go through
+the broker hook transport of `@leyyo/broker` sends every event of the scheduler on
 `leyyo.scheduler.{event}` and takes its commands on `leyyo.scheduler.{command}`:
-`scheduler.hook(transport)` (`docs/hooks.md` of leyyo/common-mono).
+`scheduler.hook(transport)` (`docs/hooks.md` of leyyo/common-mono). With
+`scheduler.hook(transport, { keepsHistory: true })` the consumers keep the history and the store no
+longer removes runs older than 30 days.

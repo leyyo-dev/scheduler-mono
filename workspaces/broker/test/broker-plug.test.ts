@@ -13,12 +13,7 @@ import {
   type SchedulerSetupOptions,
 } from '@leyyo/scheduler';
 import { schedulerTesting } from '@leyyo/scheduler/testing';
-import {
-  brokerSchedulerCommands,
-  brokerSchedulerNotifier,
-  SCHEDULER_TOPICS,
-  type RunEvent,
-} from '@leyyo/scheduler-broker';
+import { brokerSchedulerCommands, SCHEDULER_TOPICS } from '@leyyo/scheduler-broker';
 
 /** A timing provider that times nothing: the tests only need its options. */
 class IdleProvider extends SchedulerProvider<undefined> {
@@ -73,9 +68,6 @@ const memory = async (): Promise<BrokerMemory> => {
   return broker;
 };
 
-const messagesOf = (broker: BrokerMemory, topic: string): unknown[] =>
-  (broker.native.get(topic) ?? []).map((m) => JSON.parse(m.value) as unknown);
-
 afterEach(async () => {
   await scheduler.drain();
   schedulerTesting.reset();
@@ -83,28 +75,6 @@ afterEach(async () => {
     await broker.close();
   }
   brokers.$testReset();
-});
-
-describe('[2.1] the notifier', () => {
-  it('[2.1.1] publishes the start and the end of a run, keyed by the job', async () => {
-    const broker = await memory();
-    IdleProvider.create().scheduler({}).attach();
-    scheduler.hook(brokerSchedulerNotifier('events'));
-    const record = await schedulerTesting.run(ReportScheduler);
-    await settle();
-    const started = broker.native.get(SCHEDULER_TOPICS.runStarted) ?? [];
-    const finished = messagesOf(broker, SCHEDULER_TOPICS.runFinished) as RunEvent[];
-    expect(started).toHaveLength(1);
-    expect(started[0]?.key).toBe('ReportScheduler');
-    expect(finished).toHaveLength(1);
-    expect(finished[0]?.runId).toBe(record.runId);
-    expect(finished[0]?.status).toBe('success');
-  });
-
-  it('[2.1.2] says whether its consumers keep the history', () => {
-    expect(brokerSchedulerNotifier('events', { keepsHistory: true }).keepsHistory).toBe(true);
-    expect(brokerSchedulerNotifier('events').keepsHistory).toBe(false);
-  });
 });
 
 describe('[2.2] the commands', () => {
@@ -196,16 +166,6 @@ describe('[2.2] the commands', () => {
 });
 
 describe('[2.3] hooks and the new commands', () => {
-  it('[2.3.1] the notifier is a hook of the scheduler', async () => {
-    const broker = await memory();
-    IdleProvider.create().scheduler({}).attach();
-    scheduler.hook(brokerSchedulerNotifier('events'));
-    const record = await schedulerTesting.run(ReportScheduler);
-    await settle();
-    const finished = messagesOf(broker, SCHEDULER_TOPICS.runFinished) as RunEvent[];
-    expect(finished.map((r) => r.runId)).toEqual([record.runId]);
-  });
-
   it('[2.3.2] disable, stop-all and cancel go through the scheduler commands', async () => {
     const broker = await memory();
     IdleProvider.create()
@@ -224,19 +184,5 @@ describe('[2.3] hooks and the new commands', () => {
     expect(state.disabled?.by).toBe('ops');
     expect(state.isStopped).toBe(true);
     expect(broker.native.get(`${SCHEDULER_TOPICS.cancelRun}.dlq`) ?? []).toEqual([]);
-  });
-});
-
-describe('[2.4] a function in place of the broker', () => {
-  it('[2.4.1] the notifier resolves it at every event, so a broker attached later is used', async () => {
-    IdleProvider.create().scheduler({}).attach();
-    const notifier = brokerSchedulerNotifier(() => 'events');
-    scheduler.hook(notifier);
-    // Nothing is resolved before an event: the broker does not exist yet.
-    await notifier.open();
-    const broker = await memory();
-    await schedulerTesting.run(ReportScheduler);
-    await settle();
-    expect(messagesOf(broker, SCHEDULER_TOPICS.runFinished)).toHaveLength(1);
   });
 });

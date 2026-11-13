@@ -37,16 +37,12 @@ The HTTP plug of `@leyyo/scheduler`: the endpoints of the remote control (`Sched
 only when the setup asks for them, and a hook that sends every run to a service of your own.
 
 ```ts
-import { HttpClient } from '@leyyo/http';
-import { scheduler } from '@leyyo/scheduler';
 import { CronerProvider } from '@leyyo/scheduler-croner';
-import { httpSchedulerApi, httpSchedulerNotifier } from '@leyyo/scheduler-http';
+import { httpSchedulerApi } from '@leyyo/scheduler-http';
 
 CronerProvider.create()
   .scheduler({ extensions: [httpSchedulerApi()] }) // opens /{service}/leyyo/scheduler/...
   .attach();
-new HttpClient({ name: 'panel', baseUrl: panelUrl, timeoutMs: 3000 }).attach();
-scheduler.hook(httpSchedulerNotifier('panel'));
 ```
 
 Every endpoint runs through `scheduler.commands` (`SchedulerCommands`), the same path as the
@@ -81,31 +77,11 @@ remote of `@leyyo/http` does that on its own (`for await (const e of api.events(
 
 **Changed on 2026-11-08:** the endpoints moved from `/scheduler/...` to `/leyyo/scheduler/...`
 (every endpoint Leyyo defines is under `/leyyo/`); a caller with `@Remote` gets the new paths by
-updating the package. `resume` takes `ResumeJobInput` (with `by`). `httpSchedulerNotifier` is a
-hook now: attach it with `scheduler.hook(...)`, the `.scheduler({ notifiers })` option is gone.
+updating the package. `resume` takes `ResumeJobInput` (with `by`).
 
 ## Hooks
 
-`httpSchedulerNotifier(client)` is a `SchedulerHook` that sends only the start and the end of each
-run. To send every event of the scheduler (and take its commands), attach the HTTP hook transport
-of `@leyyo/http` instead: `scheduler.hook(transport)`; its receiver serves `/leyyo/hooks/{channel}`
-(`docs/hooks.md` of leyyo/common-mono).
-
-## A service of your own
-
-A panel or a central manager that receives the runs of other services serves `SchedulerRunsApi`
-(`POST /scheduler-runs`, body `{ event: 'started' | 'finished', run }`), and points each service's
-`httpSchedulerNotifier` at itself:
-
-```ts
-@Controller()
-class RunsController extends SchedulerRunsApi {
-  override async receive(input: RunEventInput): Promise<void> {
-    // store input.run, alert on input.run.status === 'failed', ...
-  }
-}
-```
-
-The HTTP client is given by the name it was attached under (`httpClients` of `@leyyo/http`), as a
-token of it or as itself; an unknown name stops the start. A failed
-notification is only logged.
+To send the events of the scheduler (the start and the end of runs, progress, controls, ...) to
+another service, and take its commands, attach the HTTP hook transport of `@leyyo/http`:
+`scheduler.hook(transport)`; its receiver serves `/leyyo/hooks/{channel}` (`docs/hooks.md` of
+leyyo/common-mono). A panel or a central manager is such a receiver.

@@ -8,12 +8,10 @@ export {
   JobRunsQuery,
   PauseJobInput,
   ResumeJobInput,
-  RunEventInput,
   RunPath,
   ScheduleChangeInput,
   SchedulerApi,
   SchedulerEventsQuery,
-  SchedulerRunsApi,
   SwitchJobInput,
   TriggerJobInput,
   type TriggeredJob,
@@ -24,8 +22,3 @@ export {
   SchedulerRunEventTypeItems,
   type SchedulerRunEventType,
 } from './scheduler-run-event-type.ts';
-export {
-  httpSchedulerNotifier,
-  type HttpNotifierOptions,
-  type HttpSchedulerNotifier,
-} from './notifier.ts';

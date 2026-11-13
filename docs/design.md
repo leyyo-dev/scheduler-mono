@@ -508,11 +508,9 @@ application's) gets every event on `scheduler.{event}` in kebab-case (`scheduler
 `announced` replaces "declarations to a central service", which section 13 left out before: a
 server keeps a registry of jobs from it, and ignores an older version's.
 
-The plugs of the first phase stay as hooks: `brokerSchedulerNotifier(ref)` publishes
-`scheduler.run-started` and `scheduler.run-finished` keyed by the job, `httpSchedulerNotifier(ref)` (a client by name, token or itself)
-posts `{ event, run }` to `POST /scheduler-runs` (`SchedulerRunsApi`). Both send only the start and
-the end; the transports send every event. The `.scheduler({ notifiers })` option is gone, and the
-deprecated alias `SchedulerNotifier` was removed on 2026-11-13.
+The notifiers of the first phase (`brokerSchedulerNotifier`, `httpSchedulerNotifier` and the
+receiver contract `SchedulerRunsApi`) were removed on 2026-11-13 (the user's decision): they sent
+only the start and the end of runs, and a transport sends every event.
 
 ## 8. Remote control
 
@@ -589,7 +587,7 @@ own fits in without changing this repository:
 | a store (another database)         | `SchedulerStore` (`claimChange`, `lastScheduled` optional)            | `schedulerStoreSuite` |
 | where the events go                | `SchedulerHook`, or a `HookTransport`                                 | —                     |
 | control from outside               | `SchedulerExtension` (calls `scheduler.commands`)                     | —                     |
-| a panel or manager receiving runs  | a `@Controller` extending `SchedulerRunsApi`                          | —                     |
+| a panel or manager receiving runs  | the receiver of a hook transport (`/leyyo/hooks/{channel}`)           | —                     |
 | a client of a service's control    | a `@Remote` extending `SchedulerApi`                                  | —                     |
 | commands from another broker topic | publish `TriggerJobCommand`, ... on `SCHEDULER_TOPICS`                | —                     |
 
