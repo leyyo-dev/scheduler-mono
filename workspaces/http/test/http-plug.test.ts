@@ -31,6 +31,7 @@ import {
   SchedulerRunsApi,
   TriggerJobInput,
   type RunEventInput,
+  type SchedulerRunEvent,
 } from '@leyyo/scheduler-http';
 import { FakeTiming } from './fake.ts';
 
@@ -86,7 +87,7 @@ beforeAll(async () => {
   const server = NodeHttpProvider.create()
     .http({ port: 0, host: '127.0.0.1', contextPath: 'billing' })
     .attach();
-  const extension = httpSchedulerApi();
+  const extension = httpSchedulerApi({ eventPollMs: 20 });
   httpServer.mount({ controllers: [extension.controller, PanelController] });
   const address = await server.listen();
   base = `http://127.0.0.1:${String(address.port)}`;
@@ -257,5 +258,59 @@ describe('[2.3] the remote control under /leyyo/scheduler', () => {
 
   it('[2.3.5] the old path without /leyyo is gone', async () => {
     expect((await fetch(`${base}/billing/scheduler/jobs`)).status).toBe(404);
+  });
+});
+
+describe('[2.4] the event stream', () => {
+  /** The events of the stream until `isEnough` says so; the loop is broken off then. */
+  const until = async (
+    events: AsyncIterable<SchedulerRunEvent>,
+    isEnough: (got: readonly SchedulerRunEvent[]) => boolean,
+  ): Promise<SchedulerRunEvent[]> => {
+    const got: SchedulerRunEvent[] = [];
+    for await (const event of events) {
+      got.push(event);
+      if (isEnough(got)) {
+        break;
+      }
+    }
+    return got;
+  };
+
+  it('[2.4.1] gives the state of every job, then the runs as they start and finish', async () => {
+    const events = api.events({ job: 'WaitingScheduler' });
+    const reading = until(events, (got) =>
+      got.some((e) => e.type === 'finished' && e.run.status === 'cancelled'),
+    );
+    await wait(60);
+    const { runId } = await api.trigger(
+      Object.assign(new TriggerJobInput(), { job: 'WaitingScheduler' }),
+    );
+    await wait(80);
+    await api.cancel({ runId });
+    const got = await reading;
+    expect(got.every((e) => e.run.job === 'WaitingScheduler')).toBe(true);
+    const ofRun = got.filter((e) => e.run.runId === runId);
+    expect(ofRun.map((e) => [e.type, e.run.status])).toEqual([
+      ['started', 'running'],
+      ['finished', 'cancelled'],
+    ]);
+    expect(got[0]?.type).toBe('state');
+  });
+
+  it('[2.4.2] a client that connects again gets what it missed; ids of another pod get the state', async () => {
+    const first = await until(api.events({}), (got) => got.length > 0);
+    const last = first.at(-1)?.id ?? '';
+    await api.trigger(Object.assign(new TriggerJobInput(), { job: 'ReportScheduler' }));
+    await wait(100);
+    const missed = await until(api.events({ lastEventId: last }), (got) =>
+      got.some((e) => e.type === 'finished' && e.run.job === 'ReportScheduler'),
+    );
+    expect(missed.every((e) => e.type !== 'state')).toBe(true);
+    const other = await until(
+      api.events({ lastEventId: 'another-pod:3' }),
+      (got) => got.length > 0,
+    );
+    expect(other[0]?.type).toBe('state');
   });
 });

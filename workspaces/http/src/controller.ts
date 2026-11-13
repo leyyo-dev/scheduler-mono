@@ -19,10 +19,16 @@ import {
   type ResumeJobInput,
   type RunPath,
   type ScheduleChangeInput,
+  type SchedulerEventsQuery,
   type SwitchJobInput,
   type TriggeredJob,
   type TriggerJobInput,
 } from './api.ts';
+import {
+  schedulerRunFeed,
+  type SchedulerRunEvent,
+  type SchedulerRunFeedOptions,
+} from './run-feed.ts';
 
 /** `{ key: value }` when the value is given, else nothing: for the optional fields of a command. */
 const given = <K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> =>
@@ -40,6 +46,10 @@ const makeController = (): AnyClass => {
   class SchedulerController extends SchedulerApi {
     override async jobs(): Promise<HttpList<JobState>> {
       return HttpList.of([...(await scheduler.commands.jobs())]);
+    }
+
+    override events(input: SchedulerEventsQuery): AsyncIterable<SchedulerRunEvent> {
+      return schedulerRunFeed.events(input.lastEventId, input.job);
     }
 
     override job(input: JobPath): Promise<JobState> {
@@ -135,9 +145,10 @@ class HttpSchedulerApi implements SchedulerExtension {
   /** The controller class, for `httpServer.mount({ controllers })` in tests. */
   readonly controller: AnyClass;
 
-  constructor() {
+  constructor(options: SchedulerRunFeedOptions) {
     controller ??= makeController();
     this.controller = controller;
+    schedulerRunFeed.configure(options);
   }
 
   open(): Promise<void> {
@@ -148,9 +159,11 @@ class HttpSchedulerApi implements SchedulerExtension {
 /**
  * The endpoints of the remote control (`SchedulerApi`), opened only when the setup asks for them:
  * `.scheduler({ extensions: [httpSchedulerApi()] })`. The HTTP server of `@leyyo/server` serves
- * them under the service's context path, at `/leyyo/scheduler/...`. Calling it more than once
- * gives the same controller.
+ * them under the service's context path, at `/leyyo/scheduler/...`, with the event stream of the
+ * runs at `/leyyo/scheduler/events`. Calling it more than once gives the same controller.
  */
-export function httpSchedulerApi(): SchedulerExtension & { readonly controller: AnyClass } {
-  return new HttpSchedulerApi();
+export function httpSchedulerApi(
+  options: SchedulerRunFeedOptions = {},
+): SchedulerExtension & { readonly controller: AnyClass } {
+  return new HttpSchedulerApi(options);
 }

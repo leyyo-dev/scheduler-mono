@@ -66,9 +66,18 @@ command channels of a transport and the broker plug.
 | `POST /leyyo/scheduler/runs/:runId/cancel`              | 204; 409 when it is not running on this pod  |
 | `POST /leyyo/scheduler/runs/:runId/clear`               | the run, now `abandoned`                     |
 | `POST /leyyo/scheduler/stop-all`, `.../start-all`       | 204; `reason?`, `by?`                        |
+| `GET /leyyo/scheduler/events?job`                       | the runs live, as server-sent events         |
 
 `:job` is the job's identity, its class's FQN. Another service calls these endpoints with
 `@Remote`, extending `SchedulerApi`.
+
+`/events` is the live view of a panel (`@EventStream` of `@leyyo/common-http`): first the newest
+run of every job (`state`), then each change of the newest runs (`started`, `progressed`,
+`finished`), `SchedulerRunEvent { id, type, run }`. The changes are read from the store every
+`eventPollMs` while a client listens (`httpSchedulerApi({ eventPollMs: 2000 })`), so the runs of
+every pod come, with the progress of their last heartbeat. A client that connects again gets what
+it missed when it lands on the same pod (the last 200 events), the state again otherwise; the
+remote of `@leyyo/http` does that on its own (`for await (const e of api.events({ job }))`).
 
 **Changed on 2026-11-08:** the endpoints moved from `/scheduler/...` to `/leyyo/scheduler/...`
 (every endpoint Leyyo defines is under `/leyyo/`); a caller with `@Remote` gets the new paths by

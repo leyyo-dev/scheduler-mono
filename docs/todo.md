@@ -13,10 +13,6 @@ Postponed on 2026-11-06 while designing (see `design.md`).
   connection attached later (one per tenant, made on demand) cannot be given by name. Open: a
   factory or a callback in place of the reference
   (`store: (job) => sqlSchedulerStore(sqls.get(...))`), or a lookup at each use.
-- [5][low] **Live progress**: no WebSocket or SSE yet; the panel polls the status endpoint. Since
-  2026-11-08 the hook's `progressed` event goes out on the heartbeat tick when the progress
-  changed, so a server that takes the hook events has it. Later `@leyyo/scheduler-ws` (once the
-  `ws` area of leyyo exists) or an SSE endpoint in `@leyyo/scheduler-http`.
 - [7][low] **Document store**: the store on leyyo/document-mono (Couchbase `insert` fails on an
   existing key).
 - [8][low] **Kubernetes CronJob provider** (the third provider, decided 2026-11-06):

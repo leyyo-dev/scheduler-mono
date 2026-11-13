@@ -4,14 +4,18 @@ import {
   Body,
   contract,
   Delete,
+  EventStream,
   Get,
+  Header,
   HttpApi,
   PageQuery,
   Path,
   Post,
+  Query,
   Status,
 } from '@leyyo/common-http';
 import type { JobState, RunRecord } from '@leyyo/scheduler';
+import type { SchedulerRunEvent } from './run-feed.ts';
 
 /** A job named in the path by its identity (its class's FQN). */
 export class JobPath {
@@ -91,6 +95,13 @@ export class AllJobsInput {
   @Body() @Field('text | undefined') by?: string;
 }
 
+/** The events of the runs, of every job or of one. */
+export class SchedulerEventsQuery {
+  @Query() @Field('text | undefined') job?: string;
+  /** The id of the last event the client got, when it connects again. */
+  @Header('Last-Event-ID') @Field('text | undefined') lastEventId?: string;
+}
+
 /** The answer to a trigger: the id of the run that started. */
 export interface TriggeredJob {
   readonly runId: string;
@@ -108,6 +119,19 @@ export class SchedulerApi {
   @Get('/jobs')
   jobs(): Promise<HttpList<JobState>> {
     return contract(undefined);
+  }
+
+  /**
+   * The runs as they start, report progress and finish, as server-sent events (a live panel):
+   * first the newest run of every job (`state`), or what the client missed when it connects
+   * again on the same pod; then the changes of the newest runs, read from the store (every pod's)
+   * every `eventPollMs`.
+   */
+  @Get('/events')
+  @EventStream({ id: 'id' })
+  @Input(SchedulerEventsQuery)
+  events(input: SchedulerEventsQuery): AsyncIterable<SchedulerRunEvent> {
+    return contract(input);
   }
 
   /** A job's declaration, pause and newest run. */
