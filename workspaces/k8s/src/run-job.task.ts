@@ -1,0 +1,91 @@
+import { DeveloperError, logger, tasks } from '@leyyo/core';
+import { scheduler, type RunRecord, type RunStatus } from '@leyyo/scheduler';
+import { RunFailedError } from './run-failed.error.ts';
+
+const TASK = 'scheduler.run-job';
+
+/** The statuses of a run that did not finish its work: the task fails. */
+const FAILED: ReadonlySet<RunStatus> = new Set(['failed', 'timeout', 'interrupted', 'cancelled']);
+
+const log = logger.named('leyyo.scheduler.RunJobTask');
+
+/**
+ * The task of the one job mode, `scheduler.run-job <job FQN> [<scheduled time>]`: what a
+ * Kubernetes CronJob starts the service's image with (`LEYYO_TASK=scheduler.run-job`,
+ * `LEYYO_TASK_ARGS='["billing.InvoiceScheduler"]'`). The application starts without serving (the
+ * bootstrap stage of a task), the task runs the job as the run of its pattern at that time
+ * (`scheduler.runDue`: claimed, so a time Kubernetes starts twice runs once, and recorded in the
+ * store), then the application stops and the process exits.
+ */
+export interface RunJobTask {
+  /**
+   * Runs the job named by the first argument, at the time of the second (ISO 8601), or at the
+   * minute the pod started without one.
+   * @returns Its record; `undefined` when another pod has the time.
+   * @throws {DeveloperError} `leyyo.scheduler.k8s.invalid-argument`.
+   * @throws {JobNotFoundError} for a name that is no job.
+   * @throws {RunFailedError} for a run that did not finish its work.
+   */
+  run(args: readonly string[]): Promise<RunRecord | undefined>;
+}
+
+class RunJobTaskImpl implements RunJobTask {
+  async run(args: readonly string[]): Promise<RunRecord | undefined> {
+    const [job = '', at, ...rest] = args;
+    if (job === '' || job.startsWith('--') || rest.length > 0) {
+      throw this._invalid(args.join(' '));
+    }
+    const scheduledAt = at === undefined ? this._minuteOf(new Date()) : this._timeOf(at);
+    scheduler.mount();
+    const record = await scheduler.runDue(job, scheduledAt);
+    if (record === undefined) {
+      log.info('the time is run by another pod', { job, scheduledAt: scheduledAt.toISOString() });
+      return undefined;
+    }
+    if (FAILED.has(record.status)) {
+      throw new RunFailedError({ job, runId: record.runId, status: record.status });
+    }
+    return record;
+  }
+
+  /** The start of the minute: Kubernetes schedules have no seconds. */
+  private _minuteOf(date: Date): Date {
+    return new Date(Math.floor(date.getTime() / 60_000) * 60_000);
+  }
+
+  private _timeOf(value: string): Date {
+    const date = new Date(value);
+    if (!/^\d{4}-\d{2}-\d{2}T/.test(value) || Number.isNaN(date.getTime())) {
+      throw this._invalid(value);
+    }
+    return date;
+  }
+
+  private _invalid(arg: string): DeveloperError {
+    return new DeveloperError(
+      'leyyo.scheduler.k8s.invalid-argument',
+      arg === ''
+        ? 'scheduler.run-job needs the FQN of the job to run'
+        : `scheduler.run-job does not take ${arg}`,
+      {
+        argument: arg,
+        hint: 'scheduler.run-job takes the FQN of a job and, optionally, its scheduled time in ISO 8601; without a time the run is the one of the minute the pod started.',
+        fix: 'Start the pod with LEYYO_TASK=scheduler.run-job and LEYYO_TASK_ARGS=\'["billing.InvoiceScheduler"]\', or run leyyo run scheduler.run-job billing.InvoiceScheduler 2026-11-13T03:00:00Z.',
+      },
+    );
+  }
+}
+
+/** The task `scheduler.run-job` of the one job mode. */
+export const runJobTask: RunJobTask = new RunJobTaskImpl();
+
+// Defined once, when the package loads.
+if (tasks.find(TASK) === undefined) {
+  tasks.define({
+    name: TASK,
+    description: 'Runs one scheduled job as the run of its time, records it and exits',
+    run: async (args) => {
+      await runJobTask.run(args);
+    },
+  });
+}

@@ -2,6 +2,7 @@ import { DeveloperError } from '@leyyo/core';
 import { SqlBase, SqlQueryError, sqls } from '@leyyo/sql';
 import {
   plugs,
+  type ChangeClaim,
   type ClaimOptions,
   type ClaimOutcome,
   type JobChange,
@@ -144,6 +145,18 @@ const time = (value: unknown): Date | undefined =>
   value === null || value === undefined ? undefined : new Date(value as string | Date);
 
 /**
+ * The prefix of the rows of `scheduler_controls` that claim a timed change (`claimChange`):
+ * `change:<claim id>`. A job's FQN never has a colon, so they never meet a job's row.
+ */
+const CLAIM_PREFIX = 'change:';
+
+const sqlKind = {
+  kind: 'SQL connection',
+  find: (name: string) => sqls.find(name),
+  is: (value: unknown): value is SqlBase => value instanceof SqlBase,
+};
+
+/**
  * The store on a SQL connection of `@leyyo/sql` (PostgreSQL, SQLite): `scheduler_runs` and
  * `scheduler_controls`. A run's id is its primary key, so of two pods the first insert wins.
  */
@@ -154,6 +167,8 @@ class SqlSchedulerStore implements SchedulerStore {
   private readonly _shouldCreateTables: boolean;
   private _db: SqlBase | undefined;
   private _dialect: Dialect | undefined;
+  /** The connections checked so far, with their dialect: once each, also those a function gives. */
+  private readonly _prepared = new WeakMap<SqlBase, Promise<Dialect>>();
 
   constructor(ref: PlugRef<SqlBase>, options: SqlSchedulerStoreOptions) {
     this._ref = ref;
@@ -161,20 +176,42 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   get name(): string {
+    if (plugs.isFactory(this._ref, sqlKind)) {
+      return 'sql:(function)';
+    }
     return `sql:${this._db?.name ?? (typeof this._ref === 'string' ? this._ref : '?')}`;
   }
 
   /**
-   * Resolves the connection, checks its database and the tables.
+   * Resolves the connection, checks its database and the tables. A function in place of the
+   * connection is resolved at every use instead, and each connection it gives is checked the
+   * first time.
    * @throws {DeveloperError} `leyyo.scheduler.plug-not-found`, `leyyo.scheduler.plug-wrong-kind`,
    * `leyyo.scheduler.sql.unsupported-database`, `leyyo.scheduler.sql.missing-tables`.
    */
   async open(): Promise<void> {
-    const db = plugs.resolve(this._ref, {
-      kind: 'SQL connection',
-      find: (name) => sqls.find(name),
-      is: (value): value is SqlBase => value instanceof SqlBase,
-    });
+    if (plugs.isFactory(this._ref, sqlKind)) {
+      return;
+    }
+    const db = plugs.resolve(this._ref, sqlKind);
+    this._dialect = await this._prepare(db);
+    this._db = db;
+  }
+
+  /** The dialect of a connection, after its tables are checked (or created), once per connection. */
+  private _prepare(db: SqlBase): Promise<Dialect> {
+    let prepared = this._prepared.get(db);
+    if (prepared === undefined) {
+      prepared = this._check(db);
+      this._prepared.set(db, prepared);
+      prepared.catch(() => {
+        this._prepared.delete(db);
+      });
+    }
+    return prepared;
+  }
+
+  private async _check(db: SqlBase): Promise<Dialect> {
     const dialect = DIALECTS[db.tech];
     if (dialect === undefined) {
       throw new DeveloperError(
@@ -188,8 +225,6 @@ class SqlSchedulerStore implements SchedulerStore {
         },
       );
     }
-    this._db = db;
-    this._dialect = dialect;
     if (this._shouldCreateTables) {
       for (const statement of this._ddl(dialect)) {
         await db.execute(statement);
@@ -201,7 +236,7 @@ class SqlSchedulerStore implements SchedulerStore {
           );
         }
       }
-      return;
+      return dialect;
     }
     try {
       await db.execute(`SELECT ${COLUMNS.join(', ')} FROM scheduler_runs WHERE 1 = 0`);
@@ -223,10 +258,11 @@ class SqlSchedulerStore implements SchedulerStore {
       }
       throw e;
     }
+    return dialect;
   }
 
   async claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome> {
-    const { db, dialect } = this._ready();
+    const { db, dialect } = await this._ready();
     const values = this._values(record, dialect);
     const n = values.length;
     // One statement: the record is `running`, or `skipped` (overlap) when another run of the job
@@ -264,7 +300,7 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   async update(record: RunRecord): Promise<void> {
-    const { db, dialect } = this._ready();
+    const { db, dialect } = await this._ready();
     const updates = COLUMNS.filter((c) => c !== 'run_id').map((c) => `${c} = excluded.${c}`);
     const sql =
       `INSERT INTO scheduler_runs (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
@@ -273,7 +309,7 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   async findRun(runId: string): Promise<RunRecord | undefined> {
-    const { db, dialect } = this._ready();
+    const { db, dialect } = await this._ready();
     const { rows } = await db.execute<Row>(
       `SELECT ${COLUMNS.join(', ')} FROM scheduler_runs WHERE run_id = ${dialect.param(1)}`,
       [runId],
@@ -286,7 +322,7 @@ class SqlSchedulerStore implements SchedulerStore {
     job: string,
     page: { readonly limit: number; readonly offset: number },
   ): Promise<RunPage> {
-    const { db, dialect } = this._ready();
+    const { db, dialect } = await this._ready();
     const { rows } = await db.execute<Row>(
       `SELECT ${COLUMNS.join(', ')} FROM scheduler_runs WHERE job = ${dialect.param(1)} ` +
         `ORDER BY started_at DESC LIMIT ${dialect.param(2)} OFFSET ${dialect.param(3)}`,
@@ -303,7 +339,7 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   async findControl(job: string): Promise<JobControl | undefined> {
-    const { db, dialect } = this._ready();
+    const { db, dialect } = await this._ready();
     const { rows } = await db.execute<ControlRow>(
       `SELECT ${CONTROL_COLUMNS.join(', ')} FROM scheduler_controls WHERE job = ${dialect.param(1)}`,
       [job],
@@ -345,7 +381,7 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   async setControl(job: string, control: JobControl): Promise<void> {
-    const { db, dialect } = this._ready();
+    const { db, dialect } = await this._ready();
     const columns = ['job', ...CONTROL_COLUMNS, 'updated_at'];
     const updates = columns.filter((c) => c !== 'job').map((c) => `${c} = excluded.${c}`);
     await db.execute(
@@ -364,10 +400,35 @@ class SqlSchedulerStore implements SchedulerStore {
     );
   }
 
+  async claimChange(claim: ChangeClaim): Promise<boolean> {
+    const { db, dialect } = await this._ready();
+    // A row of its own in scheduler_controls: the first insert of the claim's id wins.
+    const { affected } = await db.execute(
+      `INSERT INTO scheduler_controls (job, updated_at) VALUES (${dialect.param(1)}, ${dialect.param(2)}) ` +
+        'ON CONFLICT (job) DO NOTHING',
+      [`${CLAIM_PREFIX}${claim.claimId}`, dialect.toTime(claim.at)],
+    );
+    return affected === 1;
+  }
+
+  async lastScheduled(job: string): Promise<Date | undefined> {
+    const { db, dialect } = await this._ready();
+    const { rows } = await db.execute<{ last: unknown }>(
+      `SELECT MAX(scheduled_at) AS last FROM scheduler_runs WHERE job = ${dialect.param(1)} ` +
+        "AND trigger_kind IN ('schedule', 'misfire')",
+      [job],
+    );
+    return time(rows[0]?.last);
+  }
+
   async purge(before: Date): Promise<number> {
-    const { db, dialect } = this._ready();
+    const { db, dialect } = await this._ready();
     const { affected } = await db.execute(
       `DELETE FROM scheduler_runs WHERE started_at < ${dialect.param(1)}`,
+      [dialect.toTime(before)],
+    );
+    await db.execute(
+      `DELETE FROM scheduler_controls WHERE job LIKE '${CLAIM_PREFIX}%' AND updated_at < ${dialect.param(1)}`,
       [dialect.toTime(before)],
     );
     return affected;
@@ -394,7 +455,11 @@ class SqlSchedulerStore implements SchedulerStore {
     }
   }
 
-  private _ready(): { readonly db: SqlBase; readonly dialect: Dialect } {
+  private async _ready(): Promise<{ readonly db: SqlBase; readonly dialect: Dialect }> {
+    if (plugs.isFactory(this._ref, sqlKind)) {
+      const db = plugs.resolve(this._ref, sqlKind);
+      return { db, dialect: await this._prepare(db) };
+    }
     if (this._db === undefined || this._dialect === undefined) {
       throw new DeveloperError(
         'leyyo.scheduler.sql.not-open',

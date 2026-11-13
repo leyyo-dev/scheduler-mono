@@ -29,7 +29,7 @@
 
 Scheduled jobs of the Leyyo platform for Node.js. A job is a class with `@Scheduler`; a timing
 provider says when it is due. On its own the scheduler runs the jobs in the process; a plugged-in
-store adds one run per scheduled time across pods and a shared history, a broker adds events and
+store (SQL or document) adds one run per scheduled time across pods and a shared history, a broker adds events and
 commands, HTTP adds a run hook and the endpoints of the remote control. A hook
 (`scheduler.hook(...)`) tells a server of your own what the jobs do and takes its commands back
 (`docs/hooks.md` of leyyo/common-mono). All workspaces share one version. The design is in
@@ -43,6 +43,8 @@ commands, HTTP adds a run hook and the endpoints of the remote control. A hook
 | sql       | `workspaces/sql`       | `@leyyo/scheduler-sql`       | the store on a connection of `@leyyo/sql`          |
 | broker    | `workspaces/broker`    | `@leyyo/scheduler-broker`    | run events and commands on a broker                |
 | http      | `workspaces/http`      | `@leyyo/scheduler-http`      | the HTTP run hook and the remote control endpoints |
+| document  | `workspaces/document`  | `@leyyo/scheduler-document`  | the store on a store of `@leyyo/document`          |
+| k8s       | `workspaces/k8s`       | `@leyyo/scheduler-k8s`       | the Kubernetes CronJob provider, the one job mode  |
 
 ## Commands
 

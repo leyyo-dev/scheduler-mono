@@ -18,6 +18,10 @@ const OWNED: readonly (keyof TaskOptions)[] = [
   'logger',
 ];
 
+const MINUTE_MS = 60_000;
+/** How far back `lastDue` looks: node-cron has no previous times, so they are walked minute by minute. */
+const LOOK_BACK_MS = 31 * 24 * 60 * MINUTE_MS;
+
 /** Options a node-cron setup collects. */
 export interface NodeCronSetupOptions extends SchedulerSetupOptions {
   readonly nodeCron?: TaskOptions;
@@ -37,7 +41,7 @@ export class NodeCronSetup extends SchedulerSetup<NodeCronProvider, NodeCronSetu
 
 /**
  * Times the jobs of `@leyyo/scheduler` in the process with node-cron:
- * `NodeCronProvider.create().nodeCron({ ... }).scheduler({ store, notifiers }).attach()`. Patterns
+ * `NodeCronProvider.create().nodeCron({ ... }).scheduler({ store }).attach()`. Patterns
  * may have seconds (6 fields). `native` is node-cron itself; `tasks` holds the task of each job.
  */
 export class NodeCronProvider extends SchedulerProvider<NodeCron> {
@@ -107,6 +111,37 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
           fix: "Give a cron pattern of 5 or 6 fields: @Scheduler({ pattern: '0 3 * * *' }) runs at 03:00 every day.",
         },
       );
+    }
+  }
+
+  /**
+   * The latest time of the pattern after `after` and at or before `before`; for
+   * `misfirePolicy: 'run-once'`. node-cron gives no previous times, so the minutes are walked back
+   * from `before`, at most 31 days: an older missed time is not found.
+   */
+  override lastDue(pattern: string, timezone: string, after: Date, before: Date): Date | undefined {
+    const seconds = [...nodeCron.parse(pattern).second].sort((a, b) => b - a);
+    const task = nodeCron.createTask(pattern, () => undefined, { timezone });
+    try {
+      const end = before.getTime();
+      const start = Math.max(after.getTime(), end - LOOK_BACK_MS);
+      for (
+        let minute = Math.floor(end / MINUTE_MS) * MINUTE_MS;
+        minute > start - MINUTE_MS;
+        minute -= MINUTE_MS
+      ) {
+        // Within a minute whose other fields match, every second of the pattern matches.
+        const candidates = seconds
+          .map((second) => minute + second * 1000)
+          .filter((at) => at <= end && at > after.getTime());
+        const first = candidates[0];
+        if (first !== undefined && task.match(new Date(first))) {
+          return new Date(first);
+        }
+      }
+      return undefined;
+    } finally {
+      void task.destroy();
     }
   }
 

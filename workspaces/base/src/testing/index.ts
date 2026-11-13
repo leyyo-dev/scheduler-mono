@@ -93,6 +93,32 @@ export function schedulerSuite(
       expect(timing.shutdownWaitMs).toBe(5_000);
       expect(timing.heartbeatMs).toBe(1_000);
     });
+
+    it(`[${String(file)}.1.5] the latest time of a pattern in a span, for missed times`, () => {
+      const timing = create({});
+      if (timing.lastDue === undefined) {
+        return;
+      }
+      const at = (iso: string): Date => new Date(iso);
+      // 03:00 in Istanbul is 00:00 UTC; `before` counts, `after` does not.
+      const nightly = (after: string, before: string): Date | undefined =>
+        timing.lastDue?.('0 3 * * *', 'Europe/Istanbul', at(after), at(before));
+      expect(nightly('2026-11-10T00:00:00Z', '2026-11-13T00:00:00Z')).toEqual(
+        at('2026-11-13T00:00:00Z'),
+      );
+      expect(nightly('2026-11-10T00:00:00Z', '2026-11-12T23:59:59Z')).toEqual(
+        at('2026-11-12T00:00:00Z'),
+      );
+      expect(nightly('2026-11-12T00:00:00Z', '2026-11-12T23:00:00Z')).toBeUndefined();
+      expect(
+        timing.lastDue(
+          '*/10 * * * * *',
+          'UTC',
+          at('2026-11-13T00:00:00Z'),
+          at('2026-11-13T00:00:25.500Z'),
+        ),
+      ).toEqual(at('2026-11-13T00:00:20Z'));
+    });
   });
 }
 
@@ -265,6 +291,45 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       const stopped = record({ runId: 'r-2', status: 'skipped', skipReason: 'stopped' });
       await store.update(stopped);
       expect(await store.findRun('r-2')).toEqual(stopped);
+    });
+
+    it(`${id(1, 10)} the last planned time is the newest scheduled or missed run`, async () => {
+      const store = await create();
+      if (store.lastScheduled === undefined) {
+        return;
+      }
+      expect(await store.lastScheduled('suite.StoreJob')).toBeUndefined();
+      const at = (hour: number): Date => new Date(`2026-11-07T0${String(hour)}:00:00.000Z`);
+      await store.update(record({ runId: 'r-1', scheduledAt: at(3), status: 'success' }));
+      await store.update(
+        record({ runId: 'r-2', scheduledAt: at(4), status: 'skipped', skipReason: 'paused' }),
+      );
+      await store.update(record({ runId: 'r-3', trigger: 'manual', scheduledAt: at(7) }));
+      await store.update(record({ runId: 'r-4', trigger: 'start', scheduledAt: at(8) }));
+      await store.update(record({ runId: 'r-5', job: 'suite.OtherJob', scheduledAt: at(9) }));
+      expect(await store.lastScheduled('suite.StoreJob')).toEqual(at(4));
+      await store.update(record({ runId: 'r-6', trigger: 'misfire', scheduledAt: at(5) }));
+      expect(await store.lastScheduled('suite.StoreJob')).toEqual(at(5));
+    });
+
+    it(`${id(1, 11)} a timed change is claimed once; purge forgets old claims`, async () => {
+      const store = await create();
+      if (store.claimChange === undefined) {
+        return;
+      }
+      const claim = {
+        claimId: 'c-claim-1',
+        job: 'suite.StoreJob',
+        changeId: 'night',
+        at: new Date('2026-11-07T01:00:00.000Z'),
+      };
+      expect(await store.claimChange(claim)).toBe(true);
+      expect(await store.claimChange(claim)).toBe(false);
+      expect(await store.claimChange({ ...claim, claimId: 'c-claim-2' })).toBe(true);
+      // A claim is no control: the job's control is not touched.
+      expect(await store.findControl('suite.StoreJob')).toBeUndefined();
+      await store.purge(new Date('2026-11-08T00:00:00.000Z'));
+      expect(await store.claimChange(claim)).toBe(true);
     });
   });
 }

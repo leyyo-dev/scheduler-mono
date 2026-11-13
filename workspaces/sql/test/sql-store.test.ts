@@ -124,3 +124,29 @@ describe('[2.3] tables of an earlier version', () => {
     );
   });
 });
+
+describe('[2.4] a function in place of the connection', () => {
+  it('[2.4.1] is resolved at every use, so a connection attached after the start serves', async () => {
+    let tenant = 'tenant-a';
+    const store = sqlSchedulerStore(() => tenant, { shouldCreateTables: true });
+    // Nothing is resolved at start: the connections do not exist yet.
+    await store.open();
+    expect(store.name).toBe('sql:(function)');
+    for (const name of ['tenant-a', 'tenant-b']) {
+      await SqlSqlite.create(name).configure({ file: ':memory:' }).attach().connect();
+    }
+    await store.setControl('Job', { disabled: { at: new Date('2026-11-13T00:00:00.000Z') } });
+    expect(await store.findControl('Job')).toBeDefined();
+    tenant = 'tenant-b';
+    // Each connection is checked (here: its tables made) the first time it is given.
+    expect(await store.findControl('Job')).toBeUndefined();
+  });
+
+  it('[2.4.2] a name it gives that is not attached fails at that use', async () => {
+    const store = sqlSchedulerStore(() => 'nope');
+    await store.open();
+    await expect(store.findRun('x')).rejects.toThrow(
+      expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
+    );
+  });
+});

@@ -17,6 +17,8 @@ export class FakeProvider extends SchedulerProvider<undefined> {
   readonly native = undefined;
   readonly jobs = new Map<string, SchedulerProviderJob>();
   isStarted = false;
+  /** The time `lastDue` finds, when it lies in the span asked for. */
+  missed: Date | undefined;
 
   static create(name?: string): SchedulerSetup<FakeProvider> {
     const factory: ProviderFactory<FakeProvider, SchedulerSetupOptions> = (o, n) =>
@@ -32,6 +34,17 @@ export class FakeProvider extends SchedulerProvider<undefined> {
     if (pattern === 'bad') {
       throw new DeveloperError('leyyo.scheduler.invalid-pattern', { pattern });
     }
+  }
+
+  override lastDue(
+    _pattern: string,
+    _timezone: string,
+    after: Date,
+    before: Date,
+  ): Date | undefined {
+    return this.missed !== undefined && this.missed > after && this.missed <= before
+      ? this.missed
+      : undefined;
   }
 
   addJob(job: SchedulerProviderJob): void {

@@ -11,6 +11,17 @@ export interface ClaimOptions {
 /** What a claim found: the run is this pod's, another pod's, or skipped for an overlap. */
 export type ClaimOutcome = 'claimed' | 'taken' | 'overlap';
 
+/** A due timed change of a job, claimed by the pod that applies it. */
+export interface ChangeClaim {
+  /** The id of the claim: the same on every pod (a UUID v5 of the job, the change and its time). */
+  readonly claimId: string;
+  readonly job: string;
+  /** The `id` of the `JobChange`. */
+  readonly changeId: string;
+  /** The time of the change; `purge` removes claims older than its time. */
+  readonly at: Date;
+}
+
 /** A page of runs, newest first. */
 export interface RunPage {
   readonly items: readonly RunRecord[];
@@ -52,7 +63,23 @@ export interface SchedulerStore {
   findControl(job: string): Promise<JobControl | undefined>;
   /** Replaces the control of a job. */
   setControl(job: string, control: JobControl): Promise<void>;
-  /** Removes the runs that started before the time; gives how many. */
+  /**
+   * Claims a due timed change (`JobChange`) for this pod: `true` for the first claim of its id,
+   * `false` when another pod has it. Atomic like `claim`: of the pods that read the change, one
+   * applies it and the hooks hear `applied` once. A store without it lets every pod that reads a
+   * due change apply it (the same result).
+   */
+  claimChange?(claim: ChangeClaim): Promise<boolean>;
+  /**
+   * The latest `scheduledAt` of the runs of a job its pattern started (trigger `schedule` or
+   * `misfire`), skipped ones too, or `undefined`: where `misfirePolicy: 'run-once'` looks for a
+   * missed time. A store without it cannot serve such a job.
+   */
+  lastScheduled?(job: string): Promise<Date | undefined>;
+  /**
+   * Removes the runs that started before the time, and the claims of changes planned before it;
+   * gives how many runs.
+   */
   purge(before: Date): Promise<number>;
 }
 
@@ -65,6 +92,7 @@ class MemorySchedulerStore implements SchedulerStore {
   readonly isShared = false;
   private readonly _runs = new Map<string, RunRecord>();
   private readonly _controls = new Map<string, JobControl>();
+  private readonly _claims = new Map<string, Date>();
 
   open(): Promise<void> {
     return Promise.resolve();
@@ -122,7 +150,34 @@ class MemorySchedulerStore implements SchedulerStore {
     return Promise.resolve();
   }
 
+  claimChange(claim: ChangeClaim): Promise<boolean> {
+    if (this._claims.has(claim.claimId)) {
+      return Promise.resolve(false);
+    }
+    this._claims.set(claim.claimId, claim.at);
+    return Promise.resolve(true);
+  }
+
+  lastScheduled(job: string): Promise<Date | undefined> {
+    let last: Date | undefined;
+    for (const r of this._runs.values()) {
+      if (
+        r.job === job &&
+        (r.trigger === 'schedule' || r.trigger === 'misfire') &&
+        (last === undefined || r.scheduledAt > last)
+      ) {
+        last = r.scheduledAt;
+      }
+    }
+    return Promise.resolve(last);
+  }
+
   purge(before: Date): Promise<number> {
+    for (const [claimId, at] of this._claims) {
+      if (at < before) {
+        this._claims.delete(claimId);
+      }
+    }
     let count = 0;
     for (const [runId, record] of this._runs) {
       if (record.startedAt < before) {

@@ -27,7 +27,9 @@
     "workspaces/node-cron",
     "workspaces/sql",
     "workspaces/broker",
-    "workspaces/http"
+    "workspaces/http",
+    "workspaces/document",
+    "workspaces/k8s"
   ],
   "engines": {
     "node": ">=26"

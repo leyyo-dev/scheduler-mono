@@ -28,7 +28,7 @@ export class CronerSetup extends SchedulerSetup<CronerProvider, CronerSetupOptio
 
 /**
  * Times the jobs of `@leyyo/scheduler` in the process with croner:
- * `CronerProvider.create().croner({ ... }).scheduler({ store, notifiers }).attach()`. Patterns
+ * `CronerProvider.create().croner({ ... }).scheduler({ store }).attach()`. Patterns
  * may have seconds (6 fields). `native` holds the croner job of each job, by the job's identity.
  */
 export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>> {
@@ -78,6 +78,22 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
         hint: 'croner reads the pattern of @Scheduler at start; a pattern it cannot parse would never be due.',
         fix: "Give a cron pattern of 5 or 6 fields: @Scheduler({ pattern: '0 3 * * *' }) runs at 03:00 every day.",
       });
+    }
+  }
+
+  /**
+   * The latest time of the pattern after `after` and at or before `before`, with croner's
+   * `previousRuns`; for `misfirePolicy: 'run-once'`.
+   */
+  override lastDue(pattern: string, timezone: string, after: Date, before: Date): Date | undefined {
+    const cron = new Cron(pattern, { ...this._options, timezone, paused: true });
+    try {
+      // croner looks before a time cut to the second, without it: a second later takes it in.
+      const reference = new Date(Math.floor(before.getTime() / 1000) * 1000 + 1000);
+      const [last] = cron.previousRuns(1, reference);
+      return last !== undefined && last > after ? last : undefined;
+    } finally {
+      cron.stop();
     }
   }
 

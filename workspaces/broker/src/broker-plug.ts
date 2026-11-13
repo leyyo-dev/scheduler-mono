@@ -56,7 +56,10 @@ export interface BrokerSchedulerNotifier extends SchedulerHook {
   /** For logs: `broker:events`. */
   readonly name: string;
   readonly keepsHistory: boolean;
-  /** Resolves the broker; called at start when given in `.scheduler({ notifiers })`. */
+  /**
+   * Resolves the broker before the first event and checks it; the first event resolves it
+   * otherwise. Nothing calls it on its own.
+   */
   open(): Promise<void>;
 }
 
@@ -75,7 +78,9 @@ class BrokerNotifier implements BrokerSchedulerNotifier {
 
   open(): Promise<void> {
     return Promise.resolve().then(() => {
-      this._broker = plugs.resolve(this._ref, brokerKind);
+      if (!plugs.isFactory(this._ref, brokerKind)) {
+        this._broker = plugs.resolve(this._ref, brokerKind);
+      }
     });
   }
 
@@ -90,8 +95,16 @@ class BrokerNotifier implements BrokerSchedulerNotifier {
   private async _publish(topic: string, record: RunRecord): Promise<void> {
     const service = systemInfo.serviceName;
     const data: RunEvent = service === undefined ? record : { ...record, service };
+    await this._get().publish(topic, { key: record.job, data });
+  }
+
+  /** The broker: resolved once, or at every event when a function stands for it. */
+  private _get(): BrokerBase {
+    if (plugs.isFactory(this._ref, brokerKind)) {
+      return plugs.resolve(this._ref, brokerKind);
+    }
     this._broker ??= plugs.resolve(this._ref, brokerKind);
-    await this._broker.publish(topic, { key: record.job, data });
+    return this._broker;
   }
 }
 
@@ -154,9 +167,9 @@ class BrokerCommands implements SchedulerExtension {
 
 /**
  * Publishes `scheduler.run-started` and `scheduler.run-finished` on a broker, given by name, token
- * or object (`prv.6.3`), as a hook of the scheduler:
- * `scheduler.hook(brokerSchedulerNotifier('events'), { keepsHistory })`. Given in the deprecated
- * `.scheduler({ notifiers })`, its own `keepsHistory` counts.
+ * or object (`prv.6.3`), or by a function called at every event, as a hook of the scheduler:
+ * `scheduler.hook(brokerSchedulerNotifier('events', { keepsHistory: true }))`; `keepsHistory` of
+ * the hook's options counts too.
  */
 export function brokerSchedulerNotifier(
   ref: PlugRef<BrokerBase>,
@@ -168,6 +181,8 @@ export function brokerSchedulerNotifier(
 /**
  * Takes the command topics of the scheduler (`SCHEDULER_COMMAND_CHANNELS`: `scheduler.trigger-job`,
  * `pause-job`, `cancel-run`, ...) from a broker: `extensions: [brokerSchedulerCommands('events')]`.
+ * It subscribes when the scheduler opens, so a function in place of the broker is called then,
+ * once.
  */
 export function brokerSchedulerCommands(ref: PlugRef<BrokerBase>): SchedulerExtension {
   return new BrokerCommands(ref);

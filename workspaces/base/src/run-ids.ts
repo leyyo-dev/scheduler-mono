@@ -29,6 +29,14 @@ class RunIds {
     return this._nameBased(`${runId}@takeover`);
   }
 
+  /**
+   * The id of the claim of a timed change of a job (`JobChange`): the same on every pod, so one
+   * pod applies it. A change planned again for another time gets another id.
+   */
+  change(job: string, changeId: string, at: Date): string {
+    return this._nameBased(`${job}@change:${changeId}@${at.toISOString()}`);
+  }
+
   /** A new id, ordered by time. */
   manual(): string {
     const bytes = randomBytes(16);

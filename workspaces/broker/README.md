@@ -77,8 +77,7 @@ command is dropped with a warning, never retried. A failed notification is only 
 
 ## Hooks
 
-`brokerSchedulerNotifier` is a `SchedulerHook` (attach it with `scheduler.hook(...)`; the
-`.scheduler({ notifiers })` option is gone) and sends only the start and the end of runs, on the
+`brokerSchedulerNotifier` is a `SchedulerHook` (attach it with `scheduler.hook(...)`) and sends only the start and the end of runs, on the
 topics above. The broker hook transport of `@leyyo/broker` sends every event of the scheduler on
 `leyyo.scheduler.{event}` and takes its commands on `leyyo.scheduler.{command}`:
 `scheduler.hook(transport)` (`docs/hooks.md` of leyyo/common-mono).

@@ -76,6 +76,8 @@ export interface TriggerOptions {
 interface RunOptions extends TriggerOptions {
   /** The run of a dead pod this run takes over (`delivery: 'at-least-once'`). */
   readonly takeover?: RunRecord;
+  /** Opens the store only, not the extensions (`runDue`). */
+  readonly isStoreOnly?: boolean;
 }
 
 /** The statuses of a run that did not finish its work; `canResume` goes on from them. */
@@ -310,6 +312,7 @@ export class SchedulerEngine {
   private _settings: Settings | undefined;
   private _slots: Slots | undefined;
   private _opened: Promise<void> | undefined;
+  private _storeOpened: Promise<void> | undefined;
   private _provider: SchedulerProvider | undefined;
   private _isDraining = false;
   private _lastPurgeAt = 0;
@@ -435,6 +438,7 @@ export class SchedulerEngine {
     }
     await this._open();
     this._checkDelivery();
+    this._checkMisfire();
     this._isStarted = true;
     this._announce();
     this._beat = setInterval(() => {
@@ -470,7 +474,26 @@ export class SchedulerEngine {
       if (job.isEnabled && job.options.shouldRunOnStart === true) {
         void this._run(job, 'start', toSecond(new Date()), this._startId(job));
       }
+      if (job.isEnabled && job.options.misfirePolicy === 'run-once') {
+        void this._runMissed(job);
+      }
     }
+  }
+
+  /**
+   * Runs a job as the run of its pattern at a time and waits for it to end: for a trigger from
+   * outside the process, which times nothing itself (a Kubernetes CronJob,
+   * `@leyyo/scheduler-k8s`). It is claimed like every scheduled run, so a time sent twice runs
+   * once; the control is read first (paused, disabled, stopped skip it), and a job the code
+   * disables is skipped (`disabled`). It opens the store, not the extensions: a process started
+   * for one job takes no commands.
+   * @returns Its record; `undefined` when another process has the time.
+   * @throws {JobNotFoundError} for a class or an id that is no job.
+   */
+  async runDue(target: AnyClass | string, scheduledAt: Date): Promise<RunRecord | undefined> {
+    const job = this._find(target);
+    const at = toSecond(scheduledAt);
+    return this._run(job, 'schedule', at, runIds.scheduled(job.id, at), { isStoreOnly: true });
   }
 
   /**
@@ -782,6 +805,7 @@ export class SchedulerEngine {
     this._settings = undefined;
     this._slots = undefined;
     this._opened = undefined;
+    this._storeOpened = undefined;
     this._provider = undefined;
     this._isDraining = false;
     this._lastPurgeAt = 0;
@@ -855,7 +879,7 @@ export class SchedulerEngine {
   private _open(): Promise<void> {
     this._opened ??= (async () => {
       const settings = this._getSettings();
-      await settings.store.open();
+      await this._openStore();
       for (const extension of settings.extensions) {
         await extension.open();
       }
@@ -865,6 +889,12 @@ export class SchedulerEngine {
       });
     })();
     return this._opened;
+  }
+
+  /** Opens the store only: a run of `runDue` opens no extension. */
+  private _openStore(): Promise<void> {
+    this._storeOpened ??= this._getSettings().store.open();
+    return this._storeOpened;
   }
 
   /** The id of a start run: one per version with a shared store, one per process without a version. */
@@ -900,9 +930,10 @@ export class SchedulerEngine {
   }
 
   /**
-   * The control of a job, with its timed changes whose time has come done first: written back to
-   * the store and sent to the hooks (`applied`). Pods that share the store may both do a change;
-   * the result is the same.
+   * The control of a job, with its timed changes whose time has come done first. Each due change
+   * is claimed in the store (`claimChange`): the pod that claims one writes the control back and
+   * tells the hooks (`applied`), once; a pod that claims none takes the same result without
+   * writing it.
    */
   private async _controlOf(job: string): Promise<JobControl> {
     const store = this._getSettings().store;
@@ -928,12 +959,40 @@ export class SchedulerEngine {
           : { ...next, pause: undefined };
     }
     const done = tidy(next);
+    const mine = await this._claimChanges(job, due);
+    if (mine.length === 0) {
+      return done;
+    }
     await store.setControl(job, done);
-    for (const change of due) {
+    for (const change of mine) {
       log.info('job change done', { job, ...change });
       this._controlChanged(job, 'applied', done, { changeId: change.id, ...byOf(change.by) });
     }
     return done;
+  }
+
+  /**
+   * The due changes this pod claims: all of them with a store without `claimChange`, else those
+   * whose claim it won.
+   */
+  private async _claimChanges(job: string, due: readonly JobChange[]): Promise<JobChange[]> {
+    const store = this._getSettings().store;
+    if (store.claimChange === undefined) {
+      return [...due];
+    }
+    const mine: JobChange[] = [];
+    for (const change of due) {
+      const isMine = await store.claimChange({
+        claimId: runIds.change(job, change.id, change.at),
+        job,
+        changeId: change.id,
+        at: change.at,
+      });
+      if (isMine) {
+        mine.push(change);
+      }
+    }
+    return mine;
   }
 
   /** Changes the control of a job in the store and tells the hooks. */
@@ -1029,7 +1088,7 @@ export class SchedulerEngine {
     if (this._isDraining) {
       return undefined;
     }
-    await this._open();
+    await (options.isStoreOnly === true ? this._openStore() : this._open());
     const settings = this._getSettings();
     const startedAt = new Date();
     const base: RunRecord = {
@@ -1056,8 +1115,9 @@ export class SchedulerEngine {
       } catch (e) {
         return this._storeDown(base, e);
       }
+      // A job the code disables is not timed; only a trigger from outside (`runDue`) gets here.
       const reason: SkipReason | undefined =
-        control.disabled !== undefined
+        !job.isEnabled || control.disabled !== undefined
           ? 'disabled'
           : control.stopped !== undefined
             ? 'stopped'
@@ -1188,6 +1248,90 @@ export class SchedulerEngine {
         },
       );
     }
+  }
+
+  /**
+   * A job with `misfirePolicy: 'run-once'` needs a shared store that knows the last planned time
+   * (`lastScheduled`) and a timing provider that can tell the times of a pattern (`lastDue`).
+   * @throws {DeveloperError} `leyyo.scheduler.run-once-without-store`,
+   * `leyyo.scheduler.run-once-not-supported`.
+   */
+  private _checkMisfire(): void {
+    const jobs = [...this._jobs.values()].filter(
+      (j) => j.isEnabled && j.pattern !== undefined && j.options.misfirePolicy === 'run-once',
+    );
+    if (jobs.length === 0) {
+      return;
+    }
+    const ids = jobs.map((j) => j.id);
+    const store = this._getSettings().store;
+    if (store.isShared === false || store.lastScheduled === undefined) {
+      throw setupError(
+        'leyyo.scheduler.run-once-without-store',
+        `${ids.join(', ')} ${ids.length === 1 ? 'runs' : 'run'} a missed time once, and the store does not keep the last planned time`,
+        {
+          jobs: ids,
+          store: store.name,
+          hint: 'A missed time is one of the pattern after the newest planned run of the job; only a store the pods share, and that keeps it (lastScheduled), knows it after a restart.',
+          fix: 'Plug in a shared store (sqlSchedulerStore of @leyyo/scheduler-sql, documentSchedulerStore of @leyyo/scheduler-document) in the setup of the scheduler, or leave misfirePolicy out to skip missed times.',
+        },
+      );
+    }
+    const timing = this._provider;
+    if (timing !== undefined && timing.lastDue === undefined) {
+      throw setupError(
+        'leyyo.scheduler.run-once-not-supported',
+        `${ids.join(', ')} ${ids.length === 1 ? 'runs' : 'run'} a missed time once, and the timing provider ${timing.tech} cannot tell the times of a pattern`,
+        {
+          jobs: ids,
+          provider: timing.tech,
+          hint: 'The missed time is found from the pattern (lastDue of the provider); a provider that does no timing, such as a Kubernetes CronJob, leaves missed times to its platform (startingDeadlineSeconds).',
+          fix: 'Leave misfirePolicy out for such a provider, or time the jobs with CronerProvider of @leyyo/scheduler-croner or NodeCronProvider of @leyyo/scheduler-node-cron.',
+        },
+      );
+    }
+  }
+
+  /**
+   * Runs once the latest time of the pattern missed while no pod ran the job
+   * (`misfirePolicy: 'run-once'`): a time after the newest planned run in the store. Its id is the
+   * id of a scheduled run of that time, so of the pods that start, one runs it, and a time that
+   * did run is not run again. A job without planned runs (new, or its history removed) has missed
+   * nothing.
+   */
+  private async _runMissed(job: MountedJob): Promise<void> {
+    const store = this._getSettings().store;
+    const timing = this._provider;
+    if (
+      job.pattern === undefined ||
+      timing?.lastDue === undefined ||
+      store.lastScheduled === undefined
+    ) {
+      return;
+    }
+    let last: Date | undefined;
+    try {
+      last = await store.lastScheduled(job.id);
+    } catch (e) {
+      log.warn('the last planned run could not be read; a missed time does not run', e, {
+        job: job.id,
+      });
+      return;
+    }
+    if (last === undefined) {
+      return;
+    }
+    const missed = timing.lastDue(job.pattern, job.timezone, last, new Date());
+    if (missed === undefined) {
+      return;
+    }
+    const at = toSecond(missed);
+    log.info('a missed time runs once', {
+      job: job.id,
+      scheduledAt: at.toISOString(),
+      lastScheduledAt: last.toISOString(),
+    });
+    await this._run(job, 'misfire', at, runIds.scheduled(job.id, at));
   }
 
   /**

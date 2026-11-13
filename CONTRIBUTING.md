@@ -2,8 +2,8 @@
 
 Leyyo monorepo of scheduled jobs (the leyyo `mon` rules). The base package `@leyyo/scheduler`
 lives in `workspaces/base`; every other package is `@leyyo/scheduler-{role}` in
-`workspaces/{role}`: the timing providers (`croner`, `node-cron`) and the plugs (`sql`, `broker`,
-`http`). The root `workspaces` field lists them in build order. The design and its decisions are
+`workspaces/{role}`: the timing providers (`croner`, `node-cron`, `k8s`) and the plugs (`sql`,
+`document`, `broker`, `http`). The root `workspaces` field lists them in build order. The design and its decisions are
 in `docs/design.md`, the later phases in `docs/todo.md`; `workspaces.md` lists the packages
 planned. The developer tools (version, commit, publish, banner) come from the global leyyo CLI
 (`npm i -g @leyyo/cli-runner`); nothing a CI runs needs it.
@@ -17,10 +17,14 @@ planned. The developer tools (version, commit, publish, banner) come from the gl
 - The timing is the `scheduler` area of providers (`prv`); the library of a provider is installed
   by that provider only and re-exported from it (croner from `@leyyo/scheduler-croner`).
 - A plug builds on the base package of its kind, never on a driver: `@leyyo/sql`,
-  `@leyyo/broker`, `@leyyo/http` and `@leyyo/server` come from the registry and are peer
-  dependencies of their plug.
-- A plugged instance is taken by name, token or object (`prv.6.3`).
-- No package reads environment variables, except the time zone (`TZ`) read once at start.
+  `@leyyo/document`, `@leyyo/broker`, `@leyyo/http` and `@leyyo/server` come from the registry and
+  are peer dependencies of their plug.
+- A plugged instance is taken by name, token or object (`prv.6.3`), resolved at start, or by a
+  function (`PlugFactory`) resolved at every use; a plug checks `plugs.isFactory(ref, kind)` and
+  prepares each object a function gives the first time (tables, collections).
+- No package reads environment variables, except the time zone (`TZ`) read once at start. The one
+  job mode of `@leyyo/scheduler-k8s` takes its job from the task arguments of `@leyyo/core`
+  (`LEYYO_TASK_ARGS`), which the core reads.
 - There is no `scheduler-contracts` and no `scheduler-types`.
 - Inside this repository packages resolve to their source through the `@leyyo/scheduler-mono`
   condition (tsconfig `customConditions`, Vitest `resolve.conditions`), in builds to `dist/`.
@@ -44,8 +48,9 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `scheduler.start()` do nothing while `scheduler.isConfigured` is false (no job, no timing
   provider). Nothing at module level may open, time or emit.
 - A new field of the run record or of the control goes into the memory store, the SQL store (a
-  column, with an entry in `ADDED_COLUMNS` for tables of an earlier version, and the README's DDL)
-  and the shared store suite.
+  column, with an entry in `ADDED_COLUMNS` for tables of an earlier version, and the README's DDL),
+  the document store and the shared store suite. A new method of `SchedulerStore` the same; an
+  optional one (`claimChange`, `lastScheduled`) keeps stores written outside Leyyo working.
 - Error texts live in `src/assets/i18n/en.json` (the leyyo `txt` rule); a test checks them.
 
 ## Tests
@@ -55,7 +60,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - Every timing provider runs the shared suite of `@leyyo/scheduler/testing`. The store tests run
   on the memory store, and the SQL store on SQLite in memory; PostgreSQL only when `SQL_POSTGRES_HOST`
   is set (with `SQL_POSTGRES_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`; the values of `my-postgres`
-  in the Docker catalog). The broker plug runs on the memory broker of `@leyyo/broker/testing`.
+  in the Docker catalog). The document store runs on the memory store of `@leyyo/document/testing`,
+  and on Couchbase only when `DOCUMENT_COUCHBASE_URL` is set (with `DOCUMENT_COUCHBASE_USERNAME`,
+  `_PASSWORD`, `_BUCKET`; `my-couchbase`). The broker plug runs on the memory broker of
+  `@leyyo/broker/testing`.
 
 ## Before committing
 

@@ -4,6 +4,7 @@ import {
   BaseScheduler,
   InvalidChangeError,
   InvalidTimeError,
+  memorySchedulerStore,
   RunCancelledError,
   RunNotActiveError,
   RunNotFoundError,
@@ -13,6 +14,7 @@ import {
   type JobControlChanged,
   type RunRecord,
   type SchedulerContext,
+  type SchedulerStore,
 } from '@leyyo/scheduler';
 import { schedulerTesting } from '@leyyo/scheduler/testing';
 import { FakeProvider, FakeTransport, settle } from './fake.ts';
@@ -299,6 +301,40 @@ describe('[9.2] timed changes', () => {
         at: new Date().toISOString(),
       }),
     ).rejects.toThrow(InvalidChangeError);
+  });
+
+  it('[9.2.4] a due change another pod claimed takes effect here without being written or announced', async () => {
+    const memory = memorySchedulerStore();
+    // Every claim of a change is lost, as when another pod claimed it first.
+    const store: SchedulerStore = {
+      name: 'lost-claims',
+      open: () => memory.open(),
+      claim: (r, o) => memory.claim(r, o),
+      update: (r) => memory.update(r),
+      findRun: (id) => memory.findRun(id),
+      listRuns: (job, page) => memory.listRuns(job, page),
+      findControl: (job) => memory.findControl(job),
+      setControl: (job, control) => memory.setControl(job, control),
+      claimChange: () => Promise.resolve(false),
+      purge: (before) => memory.purge(before),
+    };
+    const changed: JobControlChanged[] = [];
+    scheduler.hook({ controlChanged: (e) => void changed.push(e) });
+    FakeProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    await scheduler.start();
+    await scheduler.commands.schedule('NightlyScheduler', {
+      id: 'off',
+      action: 'deactivate',
+      at: new Date(Date.now() + 30).toISOString(),
+    });
+    await wait(50);
+    expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(true);
+    await settle();
+    expect(changed.map((e) => e.action)).toEqual(['scheduled']);
+    const kept = await memory.findControl('NightlyScheduler');
+    expect(kept?.pause).toBeUndefined();
+    expect(kept?.changes?.map((c) => c.id)).toEqual(['off']);
   });
 });
 

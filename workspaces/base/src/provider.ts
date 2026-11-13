@@ -95,6 +95,14 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
    */
   abstract check(pattern: string, timezone: string): void;
 
+  /**
+   * The latest time of the pattern after `after` and at or before `before`, in the time zone, or
+   * `undefined` when there is none: what `misfirePolicy: 'run-once'` runs at start. A provider
+   * that cannot tell the times of a pattern (one that does no timing) leaves it out, and a job
+   * with `'run-once'` then stops the start.
+   */
+  lastDue?(pattern: string, timezone: string, after: Date, before: Date): Date | undefined;
+
   /** Adds a job; called for every job with a pattern before `start`. */
   abstract addJob(job: SchedulerProviderJob): void;
 

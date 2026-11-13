@@ -15,7 +15,8 @@
     "schedule": "Schedule",
     "start": "Application start",
     "manual": "Manual",
-    "takeover": "Takeover"
+    "takeover": "Takeover",
+    "misfire": "Missed time"
   },
   "leyyo.scheduler.SkipReason": {
     "overlap": "The previous run was still going",
@@ -29,7 +30,8 @@
     "continue": "Collect errors and go on"
   },
   "leyyo.scheduler.MisfirePolicy": {
-    "skip": "Skip"
+    "skip": "Skip",
+    "run-once": "Run once at start"
   },
   "leyyo.scheduler.ScheduledAction": {
     "activate": "Activate",

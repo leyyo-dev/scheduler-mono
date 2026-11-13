@@ -16,7 +16,10 @@ export interface HttpSchedulerNotifier extends SchedulerHook {
   /** For logs: `http:client`. */
   readonly name: string;
   readonly keepsHistory: boolean;
-  /** Resolves the client; called at start when given in `.scheduler({ notifiers })`. */
+  /**
+   * Resolves the client before the first event and checks it; the first event resolves it
+   * otherwise. Nothing calls it on its own.
+   */
   open(): Promise<void>;
 }
 
@@ -46,7 +49,9 @@ class HttpNotifier implements HttpSchedulerNotifier {
 
   open(): Promise<void> {
     return Promise.resolve().then(() => {
-      this._client = plugs.resolve(this._ref, httpClientKind);
+      if (!plugs.isFactory(this._ref, httpClientKind)) {
+        this._client = plugs.resolve(this._ref, httpClientKind);
+      }
     });
   }
 
@@ -61,15 +66,23 @@ class HttpNotifier implements HttpSchedulerNotifier {
   private async _send(event: 'started' | 'finished', record: RunRecord): Promise<void> {
     const service = systemInfo.serviceName;
     const run = service === undefined ? record : { ...record, service };
+    await this._get().post('/scheduler-runs', { event, run });
+  }
+
+  /** The client: resolved once, or at every event when a function stands for it. */
+  private _get(): HttpClient {
+    if (plugs.isFactory(this._ref, httpClientKind)) {
+      return plugs.resolve(this._ref, httpClientKind);
+    }
     this._client ??= plugs.resolve(this._ref, httpClientKind);
-    await this._client.post('/scheduler-runs', { event, run });
+    return this._client;
   }
 }
 
 /**
  * Sends `{ event, run }` to `POST /scheduler-runs` of a receiver, through an `HttpClient` given
- * by the name it was attached under (`httpClients` of `@leyyo/http`), as a token of it or as the
- * client itself (`prv.6.3`), as a hook of the scheduler:
+ * by the name it was attached under (`httpClients` of `@leyyo/http`), as a token of it, as the
+ * client itself (`prv.6.3`) or as a function called at every event, as a hook of the scheduler:
  * `scheduler.hook(httpSchedulerNotifier('panel'))`. Only
  * the start and the end of runs go; every event goes through the HTTP hook transport of
  * `@leyyo/http` (`/leyyo/hooks/{channel}`).

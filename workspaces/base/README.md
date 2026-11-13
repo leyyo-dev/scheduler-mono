@@ -50,8 +50,9 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 }
 ```
 
-A scheduled run is at most once and every run starts from the beginning. Two options of
-`@Scheduler` change that, each only when the job asks for it (2026-11-13):
+A scheduled run is at most once, every run starts from the beginning and a time missed while no
+pod ran is skipped. Three options of `@Scheduler` change that, each only when the job asks for it
+(2026-11-13):
 
 - `delivery: 'at-least-once'`: a run whose pod died (no heartbeat for 3 beats) is taken over by
   another pod; the old record becomes `taken-over`, the new run has the trigger `takeover`. Only
@@ -61,6 +62,13 @@ A scheduled run is at most once and every run starts from the beginning. Two opt
   `timeout`, `interrupted`, `abandoned`, `taken-over`) in `ctx.previous`, with its last progress,
   and goes on from its `key`, which the job writes itself (`ctx.setProgress({ ..., key })`); a run
   that never writes a key is logged once. With both, a dead pod's run goes on where it stopped.
+- `misfirePolicy: 'run-once'`: at start, the latest time of the pattern after the newest planned
+  run in the store (a missed time) runs once, with the trigger `misfire` and the id of that time's
+  scheduled run, so one pod runs it and a time that did run is not run again. A job without
+  planned runs (new, or its history removed) has missed nothing. It needs a shared store that
+  keeps the last planned time (`lastScheduled` of `SchedulerStore`) and a timing provider that can
+  tell the times of a pattern (`lastDue`: croner, node-cron within 31 days); otherwise the start
+  fails (`leyyo.scheduler.run-once-without-store`, `leyyo.scheduler.run-once-not-supported`).
 
 ```ts
 @Scheduler({ pattern: '0 3 * * *', delivery: 'at-least-once', canResume: true })
@@ -72,18 +80,27 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 }
 ```
 
-| Member of `scheduler`                                  | What it does                                              |
-| ------------------------------------------------------ | --------------------------------------------------------- |
-| `trigger(Job, { payload, isDryRun, by })`              | runs a job now: `{ runId, finished }`                     |
-| `pause(Job, { reason, from?, until? })`, `resume(Job)` | skips its scheduled and start runs, or ends the pause     |
-| `disable(Job)`, `enable(Job)`                          | the remote switch over the code's `isEnabled` (code wins) |
-| `schedule(Job, change)`, `unschedule(Job, id)`         | a pause or its end at a time, kept in the store           |
-| `stopAll()`, `startAll()`                              | skips the runs of every job (`stopped`), or ends it       |
-| `cancel(runId)`                                        | aborts the run's `ctx.signal`; it ends `cancelled`        |
-| `state(Job)`, `history(Job, { limit, offset })`        | its declaration, control and newest run; its runs         |
-| `clear(runId)`                                         | a stuck run (no heartbeat) becomes `abandoned`            |
-| `commands`                                             | the same as `SchedulerCommands`: jobs by id, ISO times    |
-| `hook(hookOrTransport, options?)`                      | attaches a hook (below)                                   |
+| Member of `scheduler`                                  | What it does                                                                                          |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `trigger(Job, { payload, isDryRun, by })`              | runs a job now: `{ runId, finished }`                                                                 |
+| `pause(Job, { reason, from?, until? })`, `resume(Job)` | skips its scheduled and start runs, or ends the pause                                                 |
+| `disable(Job)`, `enable(Job)`                          | the remote switch over the code's `isEnabled` (code wins)                                             |
+| `schedule(Job, change)`, `unschedule(Job, id)`         | a pause or its end at a time, kept in the store                                                       |
+| `stopAll()`, `startAll()`                              | skips the runs of every job (`stopped`), or ends it                                                   |
+| `cancel(runId)`                                        | aborts the run's `ctx.signal`; it ends `cancelled`                                                    |
+| `state(Job)`, `history(Job, { limit, offset })`        | its declaration, control and newest run; its runs                                                     |
+| `clear(runId)`                                         | a stuck run (no heartbeat) becomes `abandoned`                                                        |
+| `runDue(Job, scheduledAt)`                             | runs a job as its scheduled run of a time, and waits (a trigger from outside, `@leyyo/scheduler-k8s`) |
+| `commands`                                             | the same as `SchedulerCommands`: jobs by id, ISO times                                                |
+| `hook(hookOrTransport, options?)`                      | attaches a hook (below)                                                                               |
+
+A due timed change (`schedule(...)`) is claimed in the store (`claimChange`), so of the pods that
+read it one writes it back and the hooks hear `applied` once; the others take the same result.
+
+A plug (a SQL connection, a document store, a broker, an HTTP client) is given by name, token or
+object, resolved at start, or by a function (`PlugFactory`), called at every use: for a connection
+attached while the application runs (one per tenant, made on demand). `plugs.resolve(ref, kind)`
+and `plugs.isFactory(ref, kind)` serve the plug packages.
 
 `SchedulerHost` mounts and starts the jobs when the application is ready and drains them at
 shutdown. A process that imports the package without a job and without a timing provider (only to
@@ -123,8 +140,7 @@ them), every other command `broadcast` (every pod). Every command's data may nam
 its own service name, and skips it otherwise. A job command names its job by FQN, which is usually
 enough; `stop-all`, `start-all`, `cancel-run` and `clear-run` need the service, or every service
 that consumes the channel runs them. The contract of hooks and transports is `docs/hooks.md` of
-leyyo/common-mono. `SchedulerNotifier` is a deprecated alias of the hook; the
-`.scheduler({ notifiers })` option is gone.
+leyyo/common-mono.
 
 ## Metrics
 

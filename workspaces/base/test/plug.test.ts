@@ -38,3 +38,30 @@ describe('[3.1] plug references', () => {
     );
   });
 });
+
+describe('[3.2] functions in place of a reference', () => {
+  it('[3.2.1] a function is called at every use and may give a name, a token or an object', () => {
+    let calls = 0;
+    const later = new Connection('later');
+    const factory = (): string | Connection => {
+      calls++;
+      return calls === 1 ? 'billing' : later;
+    };
+    expect(plugs.isFactory(factory, kind)).toBe(true);
+    expect(plugs.isFactory('billing', kind)).toBe(false);
+    expect(plugs.resolve(factory, kind).name).toBe('billing');
+    expect(plugs.resolve(factory, kind)).toBe(later);
+    const key = token<Connection>('test.scheduler.LaterConnection');
+    container.provide(key, { useValue: new Connection('later-token') });
+    expect(plugs.resolve(() => key, kind).name).toBe('later-token');
+  });
+
+  it('[3.2.2] a function that gives another kind or another function is a developer error', () => {
+    expect(() => plugs.resolve(() => ({ name: 'fake' }), kind)).toThrow(
+      expect.objectContaining({ code: 'leyyo.scheduler.plug-wrong-kind' }),
+    );
+    expect(() => plugs.resolve(() => () => 'billing', kind)).toThrow(
+      expect.objectContaining({ code: 'leyyo.scheduler.plug-wrong-kind' }),
+    );
+  });
+});

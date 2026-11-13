@@ -434,6 +434,8 @@ const sharedStore = (): SchedulerStore => {
     listRuns: (job, page) => memory.listRuns(job, page),
     findControl: (job) => memory.findControl(job),
     setControl: (job, control) => memory.setControl(job, control),
+    claimChange: (claim) => memory.claimChange?.(claim) ?? Promise.resolve(true),
+    lastScheduled: (job) => memory.lastScheduled?.(job) ?? Promise.resolve(undefined),
     purge: (before) => memory.purge(before),
   };
 };
@@ -517,5 +519,97 @@ describe('[1.7] at least once and resuming', () => {
       expect.objectContaining({ status: 'failed', progress: { current: 2, key: 'INV-2' } }),
       undefined,
     ]);
+  });
+});
+
+const ran: string[] = [];
+
+@Scheduler({ pattern: '0 6 * * *', misfirePolicy: 'run-once' })
+class MissedScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
+    ran.push(`${ctx.trigger}@${ctx.scheduledAt.toISOString()}`);
+    return Promise.resolve({ ok: true });
+  }
+}
+
+@Scheduler({ pattern: '0 7 * * *', isEnabled: false })
+class SwitchedOffScheduler extends BaseScheduler {
+  override run(): Promise<{ ok: boolean }> {
+    return Promise.resolve({ ok: true });
+  }
+}
+
+/** A run of the nightly job planned at a time. */
+const plannedRun = (runId: string, at: string): RunRecord => ({
+  ...deadRun('MissedScheduler', runId),
+  scheduledAt: new Date(at),
+  startedAt: new Date(at),
+  status: 'success',
+});
+
+describe('[1.8] missed times and outside triggers', () => {
+  afterEach(() => {
+    ran.length = 0;
+  });
+
+  it('[1.8.1] run-once needs a shared store and a provider that knows the times', async () => {
+    FakeProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [MissedScheduler] });
+    await expect(scheduler.start()).rejects.toMatchObject({
+      code: 'leyyo.scheduler.run-once-without-store',
+    });
+    schedulerTesting.reset();
+    const fake = FakeProvider.create().scheduler({ store: sharedStore() }).attach();
+    (fake as { lastDue?: unknown }).lastDue = undefined;
+    scheduler.mount({ jobs: [MissedScheduler] });
+    await expect(scheduler.start()).rejects.toMatchObject({
+      code: 'leyyo.scheduler.run-once-not-supported',
+    });
+  });
+
+  it('[1.8.2] the latest missed time runs once at start, as that time', async () => {
+    const store = sharedStore();
+    await store.update(plannedRun('planned-1', '2026-11-10T06:00:00Z'));
+    const fake = FakeProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    fake.missed = new Date('2026-11-12T06:00:00Z');
+    scheduler.mount({ jobs: [MissedScheduler] });
+    await scheduler.start();
+    await settle(50);
+    expect(ran).toEqual(['misfire@2026-11-12T06:00:00.000Z']);
+    // The time sent again by the pattern is the same run: claimed already.
+    fake.tick('MissedScheduler', new Date('2026-11-12T06:00:00Z'));
+    await settle(50);
+    expect(ran).toHaveLength(1);
+    const { items } = await scheduler.history(MissedScheduler);
+    expect(items.map((r) => `${r.trigger}:${r.status}`)).toEqual([
+      'misfire:success',
+      'schedule:success',
+    ]);
+  });
+
+  it('[1.8.3] a job without planned runs has missed nothing', async () => {
+    const fake = FakeProvider.create()
+      .scheduler({ store: sharedStore(), heartbeatMs: 1_000 })
+      .attach();
+    fake.missed = new Date('2026-11-12T06:00:00Z');
+    scheduler.mount({ jobs: [MissedScheduler] });
+    await scheduler.start();
+    await settle(50);
+    expect(ran).toEqual([]);
+  });
+
+  it('[1.8.4] runDue runs a job as its scheduled run once and gives its record', async () => {
+    FakeProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [MissedScheduler, SwitchedOffScheduler] });
+    const at = new Date('2026-11-13T06:00:00.400Z');
+    const record = await scheduler.runDue('MissedScheduler', at);
+    expect(record).toMatchObject({ status: 'success', trigger: 'schedule' });
+    expect(record?.scheduledAt).toEqual(new Date('2026-11-13T06:00:00Z'));
+    expect(await scheduler.runDue(MissedScheduler, at)).toBeUndefined();
+    expect(ran).toEqual(['schedule@2026-11-13T06:00:00.000Z']);
+    expect(await scheduler.runDue(SwitchedOffScheduler, at)).toMatchObject({
+      status: 'skipped',
+      skipReason: 'disabled',
+    });
   });
 });

@@ -31,7 +31,11 @@ export interface JobOptions {
   readonly timeoutMs?: number;
   /** What `ctx.addError` does; `stop` by default. */
   readonly onError?: ErrorMode;
-  /** What happens to a time missed while every pod was down; `skip`. */
+  /**
+   * What happens to a time of the pattern missed while no pod ran the job: `skip` (the default),
+   * or `run-once`: the latest missed time runs once at start (trigger `misfire`); needs a shared
+   * store and a timing provider that can tell the times of a pattern.
+   */
   readonly misfirePolicy?: MisfirePolicy;
   /** The job honours `ctx.isDryRun`; a dry run of a job without it is refused. */
   readonly canDryRun?: boolean;
@@ -147,12 +151,16 @@ export const schedulerDef = builtin('leyyo.scheduler.Scheduler', () =>
         options?.misfirePolicy !== undefined &&
         !MisfirePolicyItems.includes(options.misfirePolicy)
       ) {
-        throw new DeveloperError('leyyo.scheduler.invalid-job', 'misfirePolicy is skip', {
-          option: 'misfirePolicy',
-          value: options.misfirePolicy,
-          hint: `misfirePolicy says what happens to a time missed while the process was down; the policies supported so far: ${MisfirePolicyItems.join(', ')}.`,
-          fix: "@Scheduler({ pattern: '0 3 * * *', misfirePolicy: 'skip' }), or leave it out.",
-        });
+        throw new DeveloperError(
+          'leyyo.scheduler.invalid-job',
+          'misfirePolicy is skip or run-once',
+          {
+            option: 'misfirePolicy',
+            value: options.misfirePolicy,
+            hint: `misfirePolicy says what happens to a time missed while the process was down; the policies: ${MisfirePolicyItems.join(', ')}.`,
+            fix: "@Scheduler({ pattern: '0 3 * * *', misfirePolicy: 'run-once' }), or leave it out to skip.",
+          },
+        );
       }
     },
   }),

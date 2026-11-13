@@ -226,3 +226,17 @@ describe('[2.3] hooks and the new commands', () => {
     expect(broker.native.get(`${SCHEDULER_TOPICS.cancelRun}.dlq`) ?? []).toEqual([]);
   });
 });
+
+describe('[2.4] a function in place of the broker', () => {
+  it('[2.4.1] the notifier resolves it at every event, so a broker attached later is used', async () => {
+    IdleProvider.create().scheduler({}).attach();
+    const notifier = brokerSchedulerNotifier(() => 'events');
+    scheduler.hook(notifier);
+    // Nothing is resolved before an event: the broker does not exist yet.
+    await notifier.open();
+    const broker = await memory();
+    await schedulerTesting.run(ReportScheduler);
+    await settle();
+    expect(messagesOf(broker, SCHEDULER_TOPICS.runFinished)).toHaveLength(1);
+  });
+});

@@ -51,9 +51,7 @@ export {
 } from './job.ts';
 export { schedulerMetrics, type MetricFactory, type SchedulerMetrics } from './metrics.ts';
 export { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
-// eslint-disable-next-line @typescript-eslint/no-deprecated -- the alias is kept for one version
-export type { SchedulerNotifier } from './notifier.ts';
-export { plugs, type PlugKind, type PlugRef } from './plug.ts';
+export { plugs, type PlugFactory, type PlugKind, type PlugRef } from './plug.ts';
 export {
   SchedulerProvider,
   SchedulerSetup,
@@ -86,6 +84,7 @@ export {
 export { SkipReasonItems, type SkipReason } from './skip-reason.ts';
 export {
   memorySchedulerStore,
+  type ChangeClaim,
   type ClaimOptions,
   type ClaimOutcome,
   type RunPage,

@@ -1,0 +1,5 @@
+{
+  "leyyo.scheduler.k8s.error": {
+    "RunFailedError": "Run {{runId}} of {{job}} ended {{status}}"
+  }
+}

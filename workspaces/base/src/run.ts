@@ -26,7 +26,7 @@ export interface RunError {
   readonly ref?: string;
 }
 
-/** One run of a job, as the store keeps it and the notifiers send it. */
+/** One run of a job, as the store keeps it and the hooks get it. */
 export interface RunRecord {
   /** The job's identity: its class's FQN. */
   readonly job: string;
