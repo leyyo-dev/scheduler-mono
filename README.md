@@ -32,7 +32,7 @@ provider says when it is due. On its own the scheduler runs the jobs in the proc
 store (SQL or document) adds one run per scheduled time across pods and a shared history, a broker adds events and
 commands, HTTP adds a run hook and the endpoints of the remote control. A hook
 (`scheduler.hook(...)`) tells a server of your own what the jobs do and takes its commands back
-(`docs/hooks.md` of leyyo/common-mono). All workspaces share one version. The design is in
+(`docs/hooks.md` of leyyo/common-mono). Each workspace versions on its own. The design is in
 `docs/design.md`.
 
 | Workspace | Folder                 | Package                      | What it is                                         |
