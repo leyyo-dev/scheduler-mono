@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { lifecycle } from '@leyyo/core';
 import { BaseScheduler, Scheduler, scheduler } from '@leyyo/scheduler';
-import { schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeProvider, FakeTransport, settle } from './fake.ts';
+import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
+import { FakeTransport, settle } from './fake.ts';
 
 // No `@Scheduler` class at the top of this file: the process only imports the package, like a
 // server that reads `SCHEDULER_COMMAND_CHANNELS` and the command types.
@@ -38,7 +38,7 @@ describe('[10.1] importing the package', () => {
   it('[10.1.2] with a timing provider and no job the scheduler starts', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
-    const fake = FakeProvider.create().attach();
+    const fake = ManualSchedulerProvider.create().attach();
     await lifecycle.start();
     await settle();
     expect(scheduler.isConfigured).toBe(true);

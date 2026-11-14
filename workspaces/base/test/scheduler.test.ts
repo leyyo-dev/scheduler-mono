@@ -13,8 +13,8 @@ import {
   type SchedulerHook,
   type SchedulerStore,
 } from '@leyyo/scheduler';
-import { schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeProvider, settle } from './fake.ts';
+import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
+import { settle } from './fake.ts';
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -214,8 +214,10 @@ describe('[1.3] dry runs and time limits', () => {
 });
 
 describe('[1.4] scheduled runs', () => {
-  const start = async (options: { store?: SchedulerStore } = {}): Promise<FakeProvider> => {
-    const fake = FakeProvider.create()
+  const start = async (
+    options: { store?: SchedulerStore } = {},
+  ): Promise<ManualSchedulerProvider> => {
+    const fake = ManualSchedulerProvider.create()
       .scheduler({ ...options, heartbeatMs: 1_000 })
       .attach();
     scheduler.mount({ jobs: [LongScheduler, NightlyScheduler] });
@@ -283,11 +285,11 @@ describe('[1.4] scheduled runs', () => {
     const store = memorySchedulerStore();
     store.claim = () => Promise.reject(new BadRequestError('down'));
     const notifier = recording();
-    FakeProvider.create().scheduler({ store }).attach();
+    ManualSchedulerProvider.create().scheduler({ store }).attach();
     scheduler.hook(notifier);
     scheduler.mount({ jobs: [NightlyScheduler] });
     await scheduler.start();
-    const fake = (await import('@leyyo/core')).provider.get(FakeProvider);
+    const fake = (await import('@leyyo/core')).provider.get(ManualSchedulerProvider);
     fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
     await settle();
     expect(notifier.events).toEqual(['finished:skipped']);
@@ -315,7 +317,7 @@ describe('[1.5] notifiers and clearing', () => {
     const broken: SchedulerHook = {
       finished: () => Promise.reject(new BadRequestError('down')),
     };
-    FakeProvider.create().scheduler({}).attach();
+    ManualSchedulerProvider.create().scheduler({}).attach();
     scheduler.hook(notifier);
     scheduler.hook(broken);
     const record = await schedulerTesting.run(CountScheduler);
@@ -325,7 +327,7 @@ describe('[1.5] notifiers and clearing', () => {
 
   it('[1.5.2] a stuck run is cleared to abandoned; a finished one is not', async () => {
     const store = memorySchedulerStore();
-    FakeProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
     const stuck: RunRecord = {
       job: 'CountScheduler',
       runId: 'stuck-1',
@@ -354,7 +356,7 @@ describe('[1.6] checks at start', () => {
   });
 
   it('[1.6.2] the provider checks the patterns', () => {
-    FakeProvider.create().attach();
+    ManualSchedulerProvider.create().attach();
     expect(() => {
       scheduler.mount({ jobs: [BadPatternScheduler] });
     }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-pattern' }));
@@ -464,7 +466,7 @@ describe('[1.7] at least once and resuming', () => {
   });
 
   it('[1.7.1] at least once needs a store the pods share', async () => {
-    FakeProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [TakeoverScheduler] });
     await expect(scheduler.start()).rejects.toMatchObject({
       code: 'leyyo.scheduler.at-least-once-without-store',
@@ -474,7 +476,7 @@ describe('[1.7] at least once and resuming', () => {
   it('[1.7.2] a run of a dead pod is taken over and goes on from its progress', async () => {
     const store = sharedStore();
     await store.update(deadRun('TakeoverScheduler', 'dead-1'));
-    FakeProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [TakeoverScheduler] });
     await scheduler.start();
     await settle(150);
@@ -499,7 +501,7 @@ describe('[1.7] at least once and resuming', () => {
   it('[1.7.3] at most once (the default) leaves a dead run stuck and gives no previous run', async () => {
     const store = sharedStore();
     await store.update(deadRun('OnceScheduler', 'dead-2'));
-    FakeProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [OnceScheduler] });
     await scheduler.start();
     await settle(150);
@@ -553,13 +555,13 @@ describe('[1.8] missed times and outside triggers', () => {
   });
 
   it('[1.8.1] run-once needs a shared store and a provider that knows the times', async () => {
-    FakeProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [MissedScheduler] });
     await expect(scheduler.start()).rejects.toMatchObject({
       code: 'leyyo.scheduler.run-once-without-store',
     });
     schedulerTesting.reset();
-    const fake = FakeProvider.create().scheduler({ store: sharedStore() }).attach();
+    const fake = ManualSchedulerProvider.create().scheduler({ store: sharedStore() }).attach();
     (fake as { lastDue?: unknown }).lastDue = undefined;
     scheduler.mount({ jobs: [MissedScheduler] });
     await expect(scheduler.start()).rejects.toMatchObject({
@@ -570,7 +572,7 @@ describe('[1.8] missed times and outside triggers', () => {
   it('[1.8.2] the latest missed time runs once at start, as that time', async () => {
     const store = sharedStore();
     await store.update(plannedRun('planned-1', '2026-11-10T06:00:00Z'));
-    const fake = FakeProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    const fake = ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
     fake.missed = new Date('2026-11-12T06:00:00Z');
     scheduler.mount({ jobs: [MissedScheduler] });
     await scheduler.start();
@@ -588,7 +590,7 @@ describe('[1.8] missed times and outside triggers', () => {
   });
 
   it('[1.8.3] a job without planned runs has missed nothing', async () => {
-    const fake = FakeProvider.create()
+    const fake = ManualSchedulerProvider.create()
       .scheduler({ store: sharedStore(), heartbeatMs: 1_000 })
       .attach();
     fake.missed = new Date('2026-11-12T06:00:00Z');
@@ -599,7 +601,7 @@ describe('[1.8] missed times and outside triggers', () => {
   });
 
   it('[1.8.4] runDue runs a job as its scheduled run once and gives its record', async () => {
-    FakeProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [MissedScheduler, SwitchedOffScheduler] });
     const at = new Date('2026-11-13T06:00:00.400Z');
     const record = await scheduler.runDue('MissedScheduler', at);

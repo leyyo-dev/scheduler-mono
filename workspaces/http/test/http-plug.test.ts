@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { provider } from '@leyyo/core';
+import { asl, AUTH_CLAIMS, provider } from '@leyyo/core';
 import { httpClients, Remote } from '@leyyo/http';
 import { AxiosProvider } from '@leyyo/http-axios';
 import { httpServer } from '@leyyo/server';
@@ -23,14 +23,15 @@ class WaitingScheduler extends BaseScheduler {
     return { aborted: ctx.signal.aborted };
   }
 }
-import { schedulerTesting } from '@leyyo/scheduler/testing';
+import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
 import {
   httpSchedulerApi,
+  PauseJobInput,
   SchedulerApi,
   TriggerJobInput,
   type SchedulerRunEvent,
 } from '@leyyo/scheduler-http';
-import { FakeTiming } from './fake.ts';
+import { schedulerRunFeed } from '../src/run-feed.ts';
 
 @Scheduler({ canDryRun: true, description: 'Sends the invoices' })
 class InvoiceScheduler extends BaseScheduler<
@@ -77,7 +78,7 @@ beforeAll(async () => {
   const address = await server.listen();
   base = `http://127.0.0.1:${String(address.port)}`;
 
-  FakeTiming.create()
+  ManualSchedulerProvider.create()
     .scheduler({ extensions: [extension] })
     .attach();
   scheduler.mount({ jobs: [InvoiceScheduler, ReportScheduler, WaitingScheduler] });
@@ -137,10 +138,10 @@ describe('[2.1] the endpoints', () => {
     const paused = await post('/jobs/ReportScheduler/pause', {
       reason: 'maintenance',
       until: '2099-01-01T00:00:00Z',
-      by: 'ops',
     });
     expect(paused.status).toBe(204);
-    expect((await scheduler.state(ReportScheduler)).pause?.by).toBe('ops');
+    // No security layer: no caller, so no `by`.
+    expect((await scheduler.state(ReportScheduler)).pause?.by).toBeUndefined();
     expect((await post('/jobs/ReportScheduler/resume')).status).toBe(204);
     expect((await scheduler.state(ReportScheduler)).isPaused).toBe(false);
   });
@@ -192,20 +193,14 @@ describe('[2.3] the remote control under /leyyo/scheduler', () => {
   });
 
   it('[2.3.3] a cancel ends the run cancelled; a finished run is 409', async () => {
-    const { runId } = (await (
-      await post('/jobs/WaitingScheduler/trigger', { by: 'alice' })
-    ).json()) as {
+    const { runId } = (await (await post('/jobs/WaitingScheduler/trigger', {})).json()) as {
       runId: string;
     };
     await wait(30);
-    expect((await post(`/runs/${runId}/cancel`, { by: 'ops' })).status).toBe(204);
+    expect((await post(`/runs/${runId}/cancel`, {})).status).toBe(204);
+    await wait(30);
     const last = (await scheduler.state(WaitingScheduler)).last;
-    expect(last).toMatchObject({
-      runId,
-      status: 'cancelled',
-      triggeredBy: 'alice',
-      cancelledBy: 'ops',
-    });
+    expect(last).toMatchObject({ runId, status: 'cancelled' });
     expect((await post(`/runs/${runId}/cancel`, {})).status).toBe(409);
   });
 
@@ -272,5 +267,71 @@ describe('[2.4] the event stream', () => {
       (got) => got.length > 0,
     );
     expect(other[0]?.type).toBe('state');
+  });
+});
+
+describe('[2.5] callers and streams', () => {
+  const pending = (ms: number): Promise<'pending'> =>
+    new Promise((resolve) => {
+      setTimeout(() => {
+        resolve('pending');
+      }, ms);
+    });
+
+  it('[2.5.1] who did a command is the authenticated caller, never a field of the body', async () => {
+    const extension = httpSchedulerApi();
+    const controller = new (extension.controller as new () => SchedulerApi)();
+    await asl.$test({}, async () => {
+      asl.set(AUTH_CLAIMS, { sub: 'ops' });
+      await controller.pause(
+        Object.assign(new PauseJobInput(), {
+          job: 'ReportScheduler',
+          reason: 'maintenance',
+          by: 'mallory',
+        }),
+      );
+    });
+    expect((await scheduler.state(ReportScheduler)).pause?.by).toBe('ops');
+    expect(
+      (await post('/jobs/ReportScheduler/pause', { reason: 'again', by: 'mallory' })).status,
+    ).toBe(204);
+    expect((await scheduler.state(ReportScheduler)).pause?.by).toBeUndefined();
+    await post('/jobs/ReportScheduler/resume');
+  });
+
+  it('[2.5.2] a stream broken off while it waits for an event ends at once', async () => {
+    const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
+    const next = events.next();
+    expect(await Promise.race([next, pending(30)])).toBe('pending');
+    const ended = await Promise.race([events.return?.(undefined), pending(200)]);
+    expect(ended).toEqual({ done: true, value: undefined });
+    expect(await next).toEqual({ done: true, value: undefined });
+  });
+
+  it('[2.5.3] a client that falls too far behind is ended', async () => {
+    schedulerRunFeed.configure({ eventPollMs: 5, maxQueuedEvents: 1 });
+    try {
+      const events = schedulerRunFeed.events(undefined, 'ReportScheduler');
+      // The first read gives the state; nothing is read after it.
+      await events.next();
+      for (let index = 0; index < 3; index++) {
+        await api.trigger(Object.assign(new TriggerJobInput(), { job: 'ReportScheduler' }));
+        await wait(30);
+      }
+      expect(await Promise.race([events.next(), pending(200)])).toEqual({
+        done: true,
+        value: undefined,
+      });
+    } finally {
+      schedulerRunFeed.configure({ eventPollMs: 20 });
+    }
+  });
+
+  it('[2.5.4] closing the feed (the drain) ends every stream', async () => {
+    const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
+    const next = events.next();
+    await wait(10);
+    schedulerRunFeed.close();
+    expect(await Promise.race([next, pending(200)])).toEqual({ done: true, value: undefined });
   });
 });

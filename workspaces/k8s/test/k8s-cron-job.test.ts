@@ -3,6 +3,7 @@ import { BadRequestError, tasks } from '@leyyo/core';
 import {
   BaseScheduler,
   JobNotFoundError,
+  memorySchedulerStore,
   Scheduler,
   scheduler,
   type SchedulerContext,
@@ -24,7 +25,20 @@ class InvoiceScheduler extends BaseScheduler {
   }
 }
 
+let release: () => void = () => undefined;
+
+@Scheduler({ pattern: '0 3 * * *', timeoutMs: 20 })
+class DeafScheduler extends BaseScheduler {
+  override async run(): Promise<{ ok: boolean }> {
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { ok: true };
+  }
+}
+
 afterEach(() => {
+  release();
   seen.length = 0;
   shouldFail = false;
   schedulerTesting.reset();
@@ -120,6 +134,28 @@ describe('[2.3] the one job mode', () => {
       expect.objectContaining({ code: 'leyyo.scheduler.k8s.invalid-argument' }),
     );
     await expect(runJobTask.run(['billing.NoSuchJob'])).rejects.toThrow(JobNotFoundError);
+  });
+
+  it('[2.3.6] a store that cannot be reached fails the task, so the time is not lost silently', async () => {
+    const store = memorySchedulerStore();
+    store.claim = () => Promise.reject(new BadRequestError('down'));
+    K8sCronJobProvider.create().scheduler({ store }).attach();
+    await expect(runJobTask.run(['InvoiceScheduler', '2026-11-13T00:00:00Z'])).rejects.toThrow(
+      RunFailedError,
+    );
+    expect(seen).toEqual([]);
+  });
+
+  it('[2.3.7] a job that ignores its signal fails the task at its timeout, without waiting for it', async () => {
+    K8sCronJobProvider.create().attach();
+    scheduler.mount({ jobs: [DeafScheduler] });
+    const started = Date.now();
+    const failed: unknown = await runJobTask
+      .run(['DeafScheduler', '2026-11-13T00:00:00Z'])
+      .catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(RunFailedError);
+    expect((failed as RunFailedError).message).toContain('timeout');
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 });
 

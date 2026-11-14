@@ -38,8 +38,6 @@ export class TriggerJobInput {
   @Body() @Field('unknown') payload?: unknown;
   /** Only for a job with `canDryRun`. */
   @Body() @Field('boolean | undefined') isDryRun?: boolean;
-  /** Who triggered it; kept as the run's `triggeredBy`. */
-  @Body() @Field('text | undefined') by?: string;
 }
 
 /** Pauses a job, from a time (at once without it) until a time or until resumed. */
@@ -48,20 +46,17 @@ export class PauseJobInput {
   @Body() @Field('text') reason!: string;
   @Body() @Field('date | undefined') from?: Date;
   @Body() @Field('date | undefined') until?: Date;
-  @Body() @Field('text | undefined') by?: string;
 }
 
 /** Ends the pause of a job. */
 export class ResumeJobInput {
   @Path() @Field('text') job!: string;
-  @Body() @Field('text | undefined') by?: string;
 }
 
 /** Enables or disables a job from outside. */
 export class SwitchJobInput {
   @Path() @Field('text') job!: string;
   @Body() @Field('text | undefined') reason?: string;
-  @Body() @Field('text | undefined') by?: string;
 }
 
 /** Plans an activation or a deactivation of a job for a time (`ScheduledChange`). */
@@ -73,7 +68,6 @@ export class ScheduleChangeInput {
   /** ISO 8601. */
   @Body() @Field('text') at!: string;
   @Body() @Field('text | undefined') reason?: string;
-  @Body() @Field('text | undefined') by?: string;
 }
 
 /** A timed change of a job, by its id. */
@@ -86,13 +80,11 @@ export class ChangePath {
 export class CancelRunInput {
   @Path() @Field('text') runId!: string;
   @Body() @Field('text | undefined') reason?: string;
-  @Body() @Field('text | undefined') by?: string;
 }
 
 /** Stops or starts every job of the service. */
 export class AllJobsInput {
   @Body() @Field('text | undefined') reason?: string;
-  @Body() @Field('text | undefined') by?: string;
 }
 
 /** The events of the runs, of every job or of one. */
@@ -109,7 +101,9 @@ export interface TriggeredJob {
 
 /**
  * The remote control of the scheduler of a service, under its context path and Leyyo's reserved
- * prefix: `/{service}/leyyo/scheduler/...`. A service serves it with `httpSchedulerApi()`; another
+ * prefix: `/{service}/leyyo/scheduler/...`. Who did a command (`triggeredBy`, `cancelledBy`, the
+ * `by` of a pause or a switch) is the authenticated caller (the `sub` of its claims), never a
+ * field of the body; without a security layer it stays empty. A service serves it with `httpSchedulerApi()`; another
  * service (a panel, a central scheduler server) calls it with `@Remote`, extending this contract.
  * Every command goes through `SchedulerCommands` of `@leyyo/scheduler`.
  */

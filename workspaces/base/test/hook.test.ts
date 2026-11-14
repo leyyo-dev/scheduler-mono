@@ -13,8 +13,8 @@ import {
   type SchedulerDrained,
   type SchedulerHook,
 } from '@leyyo/scheduler';
-import { schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeProvider, FakeTransport, settle } from './fake.ts';
+import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
+import { FakeTransport, settle } from './fake.ts';
 
 const wait = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -60,8 +60,8 @@ const recordingHook = (): Required<SchedulerHook> & { events: [string, unknown][
   };
 };
 
-const start = async (heartbeatMs = 20): Promise<FakeProvider> => {
-  const fake = FakeProvider.create().scheduler({ heartbeatMs }).attach();
+const start = async (heartbeatMs = 20): Promise<ManualSchedulerProvider> => {
+  const fake = ManualSchedulerProvider.create().scheduler({ heartbeatMs }).attach();
   scheduler.mount({ jobs: [HourlyScheduler, StepScheduler] });
   await scheduler.start();
   return fake;
@@ -167,7 +167,7 @@ describe('[8.1] events', () => {
       purged++;
       return Promise.resolve(0);
     };
-    FakeProvider.create().scheduler({ store }).attach();
+    ManualSchedulerProvider.create().scheduler({ store }).attach();
     scheduler.hook({}, { keepsHistory: true });
     await schedulerTesting.run(HourlyScheduler);
     expect(purged).toBe(0);

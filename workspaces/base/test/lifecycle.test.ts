@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getFqn } from '@leyyo/core';
 import {
   BaseScheduler,
+  memorySchedulerStore,
   DryRunRefusedError,
   ErrorModeItems,
   InvalidChangeError,
@@ -22,9 +23,9 @@ import {
   SkipReasonItems,
   type SchedulerContext,
 } from '@leyyo/scheduler';
-import { schedulerTesting } from '@leyyo/scheduler/testing';
+import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
 import en from '../src/assets/i18n/en.json' with { type: 'json' };
-import { FakeProvider, settle } from './fake.ts';
+import { settle } from './fake.ts';
 
 let running = 0;
 let most = 0;
@@ -67,13 +68,42 @@ class DeafScheduler extends BaseScheduler {
   }
 }
 
+let releaseDeaf: () => void = () => undefined;
+let lateRuns = 0;
+
+@Scheduler({ timeoutMs: 20, canOverlap: true })
+class StubbornScheduler extends BaseScheduler {
+  override async run(): Promise<{ ok: boolean }> {
+    await new Promise<void>((resolve) => {
+      releaseDeaf = resolve;
+    });
+    return { ok: true };
+  }
+}
+
+@Scheduler()
+class SecretScheduler extends BaseScheduler {
+  override run(): Promise<{ note: string }> {
+    return Promise.resolve({ note: 'private-value-123' });
+  }
+}
+
+@Scheduler()
+class LateScheduler extends BaseScheduler {
+  override run(): Promise<{ ok: boolean }> {
+    lateRuns++;
+    return Promise.resolve({ ok: true });
+  }
+}
+
 afterEach(() => {
+  releaseDeaf();
   schedulerTesting.reset();
 });
 
 describe('[2.1] limits and the lifecycle', () => {
   it('[2.1.1] maxConcurrency makes runs wait for a place', async () => {
-    FakeProvider.create().scheduler({ maxConcurrency: 2 }).attach();
+    ManualSchedulerProvider.create().scheduler({ maxConcurrency: 2 }).attach();
     running = 0;
     most = 0;
     const runs = [1, 2, 3, 4].map(() => schedulerTesting.run(BusyScheduler));
@@ -83,7 +113,7 @@ describe('[2.1] limits and the lifecycle', () => {
   });
 
   it('[2.1.2] a start job runs once when the scheduler starts', async () => {
-    FakeProvider.create().attach();
+    ManualSchedulerProvider.create().attach();
     scheduler.mount({ jobs: [WarmScheduler] });
     await scheduler.start();
     await settle();
@@ -92,7 +122,7 @@ describe('[2.1] limits and the lifecycle', () => {
   });
 
   it('[2.1.3] a drain aborts the runs; one that listens ends interrupted', async () => {
-    FakeProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
+    ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
     const run = scheduler.trigger(EndlessScheduler);
     await settle();
     await scheduler.drain();
@@ -101,7 +131,7 @@ describe('[2.1] limits and the lifecycle', () => {
   });
 
   it('[2.1.4] a run that does not end within shutdownWaitMs is recorded interrupted', async () => {
-    FakeProvider.create().scheduler({ shutdownWaitMs: 20 }).attach();
+    ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 20 }).attach();
     const run = scheduler.trigger(DeafScheduler);
     await settle(5);
     await scheduler.drain();
@@ -111,13 +141,89 @@ describe('[2.1] limits and the lifecycle', () => {
   });
 
   it('[2.1.5] invalid setup options are developer errors', () => {
-    expect(() => FakeProvider.create().scheduler({ maxConcurrency: 0 }).attach()).toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.invalid-options' }),
-    );
+    expect(() =>
+      ManualSchedulerProvider.create().scheduler({ maxConcurrency: 0 }).attach(),
+    ).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-options' }));
   });
 
   it('[2.1.6] clearing an unknown run is refused', async () => {
     await expect(scheduler.clear('no-such-run')).rejects.toThrow(RunNotFoundError);
+  });
+
+  it('[2.1.7] a timed out run keeps its place and its running record until its job returns', async () => {
+    const store = memorySchedulerStore();
+    ManualSchedulerProvider.create().scheduler({ maxConcurrency: 1, store }).attach();
+    lateRuns = 0;
+    const first = scheduler.trigger(StubbornScheduler);
+    await settle(60);
+    const second = scheduler.trigger(LateScheduler);
+    await settle(20);
+    expect(lateRuns).toBe(0);
+    expect((await store.findRun(first.runId))?.status).toBe('running');
+    releaseDeaf();
+    const record = await first.finished;
+    expect(record.status).toBe('timeout');
+    expect(record.error?.name).toBe('RunTimeoutError');
+    expect((await second.finished).status).toBe('success');
+    expect(lateRuns).toBe(1);
+  });
+
+  it('[2.1.8] a run waiting for a place when a drain begins never starts', async () => {
+    ManualSchedulerProvider.create()
+      .scheduler({ maxConcurrency: 1, shutdownWaitMs: 1_000 })
+      .attach();
+    lateRuns = 0;
+    const first = scheduler.trigger(EndlessScheduler);
+    await settle();
+    const second = scheduler.trigger(LateScheduler);
+    const refused = second.finished.catch((e: unknown) => e);
+    await settle();
+    await scheduler.drain();
+    expect((await first.finished).status).toBe('interrupted');
+    expect(await refused).toMatchObject({ name: 'ServiceUnavailableError' });
+    await settle();
+    expect(lateRuns).toBe(0);
+  });
+
+  it('[2.1.9] the log of a finished run carries the shape of its result, never its values', async () => {
+    const lines: string[] = [];
+    const keep = (...args: unknown[]): void => {
+      lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+    };
+    const spies = (['log', 'info', 'debug', 'warn', 'error'] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation(keep),
+    );
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+      keep(String(chunk));
+      return true;
+    });
+    try {
+      ManualSchedulerProvider.create().attach();
+      const record = await schedulerTesting.run(SecretScheduler);
+      expect(record.result).toEqual({ note: 'private-value-123' });
+    } finally {
+      spies.forEach((s) => {
+        s.mockRestore();
+      });
+      out.mockRestore();
+    }
+    const finished = lines.filter((l) => l.includes('run finished'));
+    expect(finished.length).toBeGreaterThan(0);
+    expect(finished.join('\n')).not.toContain('private-value-123');
+  });
+
+  it('[2.1.10] timer options longer than a Node.js timer are refused', () => {
+    expect(() =>
+      ManualSchedulerProvider.create().scheduler({ heartbeatMs: 2_147_483_648 }).attach(),
+    ).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-options' }));
+    expect(() =>
+      ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 2_147_483_648 }).attach(),
+    ).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-options' }));
+    expect(() => {
+      @Scheduler({ timeoutMs: 2_147_483_648 })
+      class TooLongScheduler extends BaseScheduler {}
+      return TooLongScheduler;
+    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-job' }));
   });
 });
 

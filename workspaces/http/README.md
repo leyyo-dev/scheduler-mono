@@ -48,24 +48,27 @@ CronerProvider.create()
 Every endpoint runs through `scheduler.commands` (`SchedulerCommands`), the same path as the
 command channels of a transport and the broker plug.
 
-| Endpoint (`SchedulerApi`, under the context path)       | Answer                                       |
-| ------------------------------------------------------- | -------------------------------------------- |
-| `GET /leyyo/scheduler/jobs`                             | every job with its state                     |
-| `GET /leyyo/scheduler/jobs/:job`                        | the job's declaration, control, last run     |
-| `GET /leyyo/scheduler/jobs/:job/runs?limit&offset`      | its runs, newest first (`pag`)               |
-| `POST /leyyo/scheduler/jobs/:job/trigger`               | 202 `{ runId }`; `payload`, `isDryRun`, `by` |
-| `POST /leyyo/scheduler/jobs/:job/pause`                 | 204; `reason`, `from?`, `until?`, `by?`      |
-| `POST /leyyo/scheduler/jobs/:job/resume`                | 204; `by?`                                   |
-| `POST /leyyo/scheduler/jobs/:job/enable`, `.../disable` | 204; `reason?`, `by?`                        |
-| `POST /leyyo/scheduler/jobs/:job/changes`               | 204; `id`, `action`, `at`, `reason?`, `by?`  |
-| `DELETE /leyyo/scheduler/jobs/:job/changes/:changeId`   | 204                                          |
-| `POST /leyyo/scheduler/runs/:runId/cancel`              | 204; 409 when it is not running on this pod  |
-| `POST /leyyo/scheduler/runs/:runId/clear`               | the run, now `abandoned`                     |
-| `POST /leyyo/scheduler/stop-all`, `.../start-all`       | 204; `reason?`, `by?`                        |
-| `GET /leyyo/scheduler/events?job`                       | the runs live, as server-sent events         |
+| Endpoint (`SchedulerApi`, under the context path)       | Answer                                      |
+| ------------------------------------------------------- | ------------------------------------------- |
+| `GET /leyyo/scheduler/jobs`                             | every job with its state                    |
+| `GET /leyyo/scheduler/jobs/:job`                        | the job's declaration, control, last run    |
+| `GET /leyyo/scheduler/jobs/:job/runs?limit&offset`      | its runs, newest first (`pag`)              |
+| `POST /leyyo/scheduler/jobs/:job/trigger`               | 202 `{ runId }`; `payload`, `isDryRun`      |
+| `POST /leyyo/scheduler/jobs/:job/pause`                 | 204; `reason`, `from?`, `until?`            |
+| `POST /leyyo/scheduler/jobs/:job/resume`                | 204                                         |
+| `POST /leyyo/scheduler/jobs/:job/enable`, `.../disable` | 204; `reason?`                              |
+| `POST /leyyo/scheduler/jobs/:job/changes`               | 204; `id`, `action`, `at`, `reason?`        |
+| `DELETE /leyyo/scheduler/jobs/:job/changes/:changeId`   | 204                                         |
+| `POST /leyyo/scheduler/runs/:runId/cancel`              | 204; 409 when it is not running on this pod |
+| `POST /leyyo/scheduler/runs/:runId/clear`               | the run, now `abandoned`                    |
+| `POST /leyyo/scheduler/stop-all`, `.../start-all`       | 204; `reason?`                              |
+| `GET /leyyo/scheduler/events?job`                       | the runs live, as server-sent events        |
 
 `:job` is the job's identity, its class's FQN. Another service calls these endpoints with
-`@Remote`, extending `SchedulerApi`.
+`@Remote`, extending `SchedulerApi`. Who did a command (`triggeredBy`, `cancelledBy`, the `by` of
+a pause, a switch or a timed change) is the authenticated caller, the `sub` of its claims
+(`AUTH_CLAIMS` of `@leyyo/core`, written by the security layer); the body has no `by`, since
+anyone can write it. Without a security layer it stays empty.
 
 `/events` is the live view of a panel (`@EventStream` of `@leyyo/common-http`): first the newest
 run of every job (`state`), then each change of the newest runs (`started`, `progressed`,
@@ -73,11 +76,15 @@ run of every job (`state`), then each change of the newest runs (`started`, `pro
 `eventPollMs` while a client listens (`httpSchedulerApi({ eventPollMs: 2000 })`), so the runs of
 every pod come, with the progress of their last heartbeat. A client that connects again gets what
 it missed when it lands on the same pod (the last 200 events), the state again otherwise; the
-remote of `@leyyo/http` does that on its own (`for await (const e of api.events({ job }))`).
+remote of `@leyyo/http` does that on its own (`for await (const e of api.events({ job }))`). A
+client that goes away is let go at once, also while no event comes; one that falls
+`maxQueuedEvents` (1 000) behind is ended and connects again. The store is read only while a
+client listens, never keeps the process alive, and stops with the streams when the scheduler
+drains.
 
 **Changed on 2026-11-08:** the endpoints moved from `/scheduler/...` to `/leyyo/scheduler/...`
 (every endpoint Leyyo defines is under `/leyyo/`); a caller with `@Remote` gets the new paths by
-updating the package. `resume` takes `ResumeJobInput` (with `by`).
+updating the package. `resume` takes `ResumeJobInput`.
 
 ## Hooks
 

@@ -87,7 +87,7 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 | `disable(Job)`, `enable(Job)`                          | the remote switch over the code's `isEnabled` (code wins)                                             |
 | `schedule(Job, change)`, `unschedule(Job, id)`         | a pause or its end at a time, kept in the store                                                       |
 | `stopAll()`, `startAll()`                              | skips the runs of every job (`stopped`), or ends it                                                   |
-| `cancel(runId)`                                        | aborts the run's `ctx.signal`; it ends `cancelled`                                                    |
+| `cancel(runId)`                                        | aborts the run's `ctx.signal`; it ends `cancelled` when its job returns                               |
 | `state(Job)`, `history(Job, { limit, offset })`        | its declaration, control and newest run; its runs                                                     |
 | `clear(runId)`                                         | a stuck run (no heartbeat) becomes `abandoned`                                                        |
 | `runDue(Job, scheduledAt)`                             | runs a job as its scheduled run of a time, and waits (a trigger from outside, `@leyyo/scheduler-k8s`) |
@@ -105,8 +105,9 @@ and `plugs.isFactory(ref, kind)` serve the plug packages.
 `SchedulerHost` mounts and starts the jobs when the application is ready and drains them at
 shutdown. A process that imports the package without a job and without a timing provider (only to
 read `SCHEDULER_COMMAND_CHANNELS` or the command types) starts nothing: no store, no timer, no
-heartbeat, no event, no command channel (`scheduler.isConfigured`). `@leyyo/scheduler/testing` has `schedulerTesting.run(Job)` and `schedulerSuite`, the tests
-every timing provider passes. The design is in `docs/design.md` of the monorepo.
+heartbeat, no event, no command channel (`scheduler.isConfigured`). `@leyyo/scheduler/testing` has `schedulerTesting.run(Job)`, `schedulerSuite`, the tests
+every timing provider passes, and `ManualSchedulerProvider`, a timing provider that times nothing
+and makes a job due when a test calls `tick(id, at)`. The design is in `docs/design.md` of the monorepo.
 
 ## Hooks
 

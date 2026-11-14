@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-sql",
-  "version": "4.1.23",
+  "version": "4.1.24",
   "description": "The SQL store of the Leyyo scheduler: one run per scheduled time, the run history and the control, on a connection of @leyyo/sql",
   "keywords": [
     "leyyo",
@@ -57,13 +57,13 @@
   "peerDependencies": {
     "@leyyo/core": "^4.1.207",
     "@leyyo/scheduler": "^4.1.0",
-    "@leyyo/sql": "^4.1.28"
+    "@leyyo/sql": "^4.1.32"
   },
   "devDependencies": {
     "@leyyo/core": "^4.1.207",
     "@leyyo/scheduler": "*",
-    "@leyyo/sql": "^4.1.28",
-    "@leyyo/sql-postgres": "^4.1.28",
-    "@leyyo/sql-sqlite": "^4.1.28"
+    "@leyyo/sql": "^4.1.32",
+    "@leyyo/sql-postgres": "^4.1.32",
+    "@leyyo/sql-sqlite": "^4.1.32"
   }
 }

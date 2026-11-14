@@ -1,0 +1,8 @@
+{
+  "leyyo.scheduler.http.SchedulerRunEventType": {
+    "state": "State",
+    "started": "Started",
+    "progressed": "Progressed",
+    "finished": "Finished"
+  }
+}

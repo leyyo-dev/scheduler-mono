@@ -16,8 +16,8 @@ import {
   type SchedulerContext,
   type SchedulerStore,
 } from '@leyyo/scheduler';
-import { schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeProvider, FakeTransport, settle } from './fake.ts';
+import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
+import { FakeTransport, settle } from './fake.ts';
 
 const wait = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -54,8 +54,8 @@ class WaitingScheduler extends BaseScheduler {
   }
 }
 
-const start = async (): Promise<FakeProvider> => {
-  const fake = FakeProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+const start = async (): Promise<ManualSchedulerProvider> => {
+  const fake = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
   scheduler.mount({ jobs: [NightlyScheduler, OffScheduler, WaitingScheduler] });
   await scheduler.start();
   return fake;
@@ -63,7 +63,7 @@ const start = async (): Promise<FakeProvider> => {
 
 let day = 1;
 /** Makes the nightly job due on a new day and gives the record of that run. */
-const tick = async (fake: FakeProvider): Promise<RunRecord | undefined> => {
+const tick = async (fake: ManualSchedulerProvider): Promise<RunRecord | undefined> => {
   day++;
   const at = new Date(Date.UTC(2026, 10, day, 0, 0, 0));
   fake.tick('NightlyScheduler', at);
@@ -232,6 +232,24 @@ describe('[9.1] commands from a transport', () => {
     await scheduler.runCommand('scheduler.stop-all', {});
     expect((await scheduler.state(NightlyScheduler)).isStopped).toBe(true);
   });
+
+  it('[9.1.8] a command with malformed data is dropped, not rejected for redelivery', async () => {
+    await start();
+    await expect(
+      scheduler.runCommand('scheduler.pause-job', {
+        job: 'NightlyScheduler',
+        reason: 'x',
+        until: 'tomorrow',
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      scheduler.runCommand('scheduler.schedule-change', {
+        job: 'NightlyScheduler',
+        change: { id: 'c', action: 'explode', at: new Date().toISOString() },
+      }),
+    ).resolves.toBeUndefined();
+    expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(false);
+  });
 });
 
 describe('[9.2] timed changes', () => {
@@ -320,7 +338,7 @@ describe('[9.2] timed changes', () => {
     };
     const changed: JobControlChanged[] = [];
     scheduler.hook({ controlChanged: (e) => void changed.push(e) });
-    FakeProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [NightlyScheduler] });
     await scheduler.start();
     await scheduler.commands.schedule('NightlyScheduler', {

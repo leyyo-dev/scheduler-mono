@@ -1,4 +1,4 @@
-import { asl, logger, systemInfo } from '@leyyo/core';
+import { asl, BadRequestError, logger, systemInfo } from '@leyyo/core';
 import {
   InvalidChangeError,
   InvalidTimeError,
@@ -352,8 +352,10 @@ export class SchedulerCommandsImpl implements SchedulerCommands {
 class SchedulerCommandRouter {
   /**
    * Runs one command; rejects with what the command throws, except `JobNotFoundError`,
-   * `RunNotFoundError` and `RunNotActiveError`. A command whose `service` is not this process's
-   * service name is skipped.
+   * `RunNotFoundError` and `RunNotActiveError` (skipped) and a client error of its data
+   * (`BadRequestError`: `InvalidTimeError`, `InvalidChangeError`, `DryRunRefusedError`), which is
+   * dropped with a warning: it would fail the same way on every delivery. A command whose
+   * `service` is not this process's service name is skipped.
    */
   async run(commands: SchedulerCommands, channel: string, data: unknown): Promise<void> {
     const command = (typeof data === 'object' && data !== null ? data : {}) as Record<
@@ -377,6 +379,11 @@ class SchedulerCommandRouter {
         e instanceof RunNotActiveError
       ) {
         log.debug('command for another service or pod skipped', { channel });
+        return;
+      }
+      if (e instanceof BadRequestError) {
+        // Malformed data fails on every delivery and every pod: dropped, never redelivered.
+        log.warn('malformed scheduler command dropped', e, { channel });
         return;
       }
       throw e;

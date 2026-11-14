@@ -73,10 +73,15 @@ The lifecycle runs the bootstrap stage only (no server listens, no consumer take
 task runs the job through `scheduler.runDue(job, scheduledAt)`, then the application stops and the
 process exits. The run is a `schedule` run of its time: claimed in the store, so a time Kubernetes
 starts twice runs once, and skipped when the job is paused, disabled or stopped. Without a time the
-run is the one of the minute the pod started. Only the store is opened: a pod of one job takes no
-commands. A run that ends `failed`, `timeout`, `interrupted` or `cancelled` fails the task
+run is the one of the minute the pod started: a pod cannot read the time its CronJob scheduled (it
+is an annotation of the Job, not of the pod), so a pod that starts late (pending, a slow image
+pull) runs the minute it started, and a time Kubernetes starts twice in different minutes is
+claimed twice; `concurrencyPolicy: Forbid` keeps two pods of a CronJob apart. Only the store is
+opened: a pod of one job takes no commands. A run that ends `failed`, `timeout`, `interrupted` or
+`cancelled`, and a run skipped because the store cannot be reached (`store-down`), fail the task
 (`RunFailedError`), so the pod exits with an error and the Job is marked failed; set the Job's
-`backoffLimit` to `0` for at most one run.
+`backoffLimit` to `0` for at most one run. At its `timeoutMs` the run is recorded `timeout` and the
+task fails at once, also when the job ignores its signal: the process exits and the job with it.
 
 `leyyo run scheduler.run-job billing.InvoiceScheduler 2026-11-13T03:00:00Z` runs it from a shell.
 

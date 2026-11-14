@@ -20,6 +20,12 @@ export interface SchedulerRunFeedOptions {
    * of every pod, with their progress of the last heartbeat.
    */
   readonly eventPollMs?: number;
+  /**
+   * The most events kept for a client that reads slower than they come; 1 000 by default. A
+   * client past it is ended and connects again (with its `Last-Event-ID`), so a stalled client
+   * never holds the memory of the pod.
+   */
+  readonly maxQueuedEvents?: number;
 }
 
 /** The events of the scheduler's runs as clients listen to them. */
@@ -28,9 +34,12 @@ export interface SchedulerRunFeed {
   configure(options: SchedulerRunFeedOptions): void;
   /**
    * The events from now on, after what the client missed (its `Last-Event-ID`) or the state of
-   * every job; only of one job when it is given. Ends when the loop breaks off.
+   * every job; only of one job when it is given. Ends when the loop breaks off (also while it
+   * waits for an event), when the client falls `maxQueuedEvents` behind and when the feed closes.
    */
-  events(lastEventId?: string, job?: string): AsyncGenerator<SchedulerRunEvent>;
+  events(lastEventId?: string, job?: string): AsyncIterableIterator<SchedulerRunEvent>;
+  /** Ends every stream and stops reading the store; the scheduler's drain does it. */
+  close(): void;
   /** Forgets the events and the options. Only for tests. */
   $testReset(): void;
 }
@@ -39,63 +48,121 @@ export interface SchedulerRunFeed {
 const KEPT = 200;
 /** The runs whose last state is remembered, so the store's runs are not sent twice. */
 const SEEN = 1_000;
+/** The events a slow client may fall behind by default. */
+const MAX_QUEUED = 1_000;
+
+/** A client's stream: what it has not read yet, and how to end it. */
+interface Stream {
+  readonly push: (event: SchedulerRunEvent) => void;
+  readonly end: () => void;
+}
 
 const log = logger.named('leyyo.scheduler.http.SchedulerRunFeed');
 
 class SchedulerRunFeedImpl implements SchedulerRunFeed {
   private _pollMs = 2_000;
+  private _maxQueued = MAX_QUEUED;
   private _sequence = 0;
   private _kept: SchedulerRunEvent[] = [];
   private _seen = new Map<string, string>();
-  private readonly _listeners = new Set<(event: SchedulerRunEvent) => void>();
+  private readonly _streams = new Set<Stream>();
   private _timer: ReturnType<typeof setInterval> | undefined;
 
   configure(options: SchedulerRunFeedOptions): void {
     this._pollMs = options.eventPollMs ?? 2_000;
+    this._maxQueued = options.maxQueuedEvents ?? MAX_QUEUED;
   }
 
-  async *events(lastEventId?: string, job?: string): AsyncGenerator<SchedulerRunEvent> {
+  close(): void {
+    for (const stream of [...this._streams]) {
+      stream.end();
+    }
+    this._stopPolling();
+  }
+
+  events(lastEventId?: string, job?: string): AsyncIterableIterator<SchedulerRunEvent> {
+    // An iterator of its own, not a generator: a generator waiting for an event takes `return()`
+    // only at its next `yield`, so a client gone while nothing happens would stay forever.
     const queue: SchedulerRunEvent[] = [];
-    let wake: (() => void) | undefined;
-    const listener = (event: SchedulerRunEvent): void => {
-      if (job === undefined || event.run.job === job) {
+    let waiting: ((result: IteratorResult<SchedulerRunEvent>) => void) | undefined;
+    let isDone = false;
+    const done = (): IteratorResult<SchedulerRunEvent> => ({ done: true, value: undefined });
+    const stream: Stream = {
+      push: (event) => {
+        if (isDone || (job !== undefined && event.run.job !== job)) {
+          return;
+        }
+        if (waiting !== undefined) {
+          const resolve = waiting;
+          waiting = undefined;
+          resolve({ done: false, value: event });
+          return;
+        }
         queue.push(event);
-        wake?.();
-      }
+        if (queue.length > this._maxQueued) {
+          log.warn('a client of the event stream fell too far behind; it is ended', {
+            maxQueuedEvents: this._maxQueued,
+          });
+          stream.end();
+        }
+      },
+      end: () => {
+        if (isDone) {
+          return;
+        }
+        isDone = true;
+        queue.length = 0;
+        this._streams.delete(stream);
+        if (this._streams.size === 0) {
+          this._stopPolling();
+        }
+        const resolve = waiting;
+        waiting = undefined;
+        resolve?.(done());
+      },
     };
-    this._listeners.add(listener);
+    this._streams.add(stream);
     this._startPolling();
-    try {
-      for (const event of await this._firstOf(lastEventId, job)) {
-        yield event;
-      }
-      for (;;) {
+    const first = this._firstOf(lastEventId, job).then((events) => {
+      queue.unshift(...events);
+    });
+    // A failed first read rejects the first `next()`; it is never left unhandled.
+    first.catch(() => undefined);
+    const iterator: AsyncIterableIterator<SchedulerRunEvent> = {
+      next: async () => {
+        try {
+          await first;
+        } catch (e) {
+          stream.end();
+          throw e;
+        }
+        if (isDone) {
+          return done();
+        }
         const event = queue.shift();
         if (event !== undefined) {
-          yield event;
-          continue;
+          return { done: false, value: event };
         }
-        await new Promise<void>((resolve) => {
-          wake = resolve;
+        return new Promise<IteratorResult<SchedulerRunEvent>>((resolve) => {
+          waiting = resolve;
         });
-        wake = undefined;
-      }
-    } finally {
-      this._listeners.delete(listener);
-      if (this._listeners.size === 0) {
-        clearInterval(this._timer);
-        this._timer = undefined;
-      }
-    }
+      },
+      return: () => {
+        stream.end();
+        return Promise.resolve(done());
+      },
+      [Symbol.asyncIterator]: () => iterator,
+    };
+    return iterator;
   }
 
   $testReset(): void {
+    this.close();
     this._pollMs = 2_000;
+    this._maxQueued = MAX_QUEUED;
     this._sequence = 0;
     this._kept = [];
     this._seen = new Map();
-    clearInterval(this._timer);
-    this._timer = undefined;
   }
 
   /** What the client missed on this pod, or the state of every job. */
@@ -169,6 +236,13 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
     this._timer = setInterval(() => {
       void this._poll();
     }, this._pollMs);
+    // Reading for clients never keeps the process alive.
+    this._timer.unref();
+  }
+
+  private _stopPolling(): void {
+    clearInterval(this._timer);
+    this._timer = undefined;
   }
 
   private async _poll(): Promise<void> {
@@ -198,8 +272,8 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
     if (this._kept.length > KEPT) {
       this._kept.shift();
     }
-    for (const listener of this._listeners) {
-      listener(event);
+    for (const stream of [...this._streams]) {
+      stream.push(event);
     }
   }
 }

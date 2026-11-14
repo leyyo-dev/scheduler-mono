@@ -27,7 +27,11 @@ export interface JobOptions {
   readonly isEnabled?: boolean | (() => boolean);
   /** A run due while the previous one is still going is skipped unless `true`. */
   readonly canOverlap?: boolean;
-  /** `ctx.signal` is aborted when it passes and the run ends `timeout`. */
+  /**
+   * `ctx.signal` is aborted when it passes and the run ends `timeout` when its job returns; until
+   * then it keeps its place and its `running` record, so no other run of the job starts beside it.
+   * At most 2 147 483 647 (a Node.js timer).
+   */
   readonly timeoutMs?: number;
   /** What `ctx.addError` does; `stop` by default. */
   readonly onError?: ErrorMode;
@@ -106,6 +110,9 @@ if (!stereotypes.has('scheduler')) {
   });
 }
 
+/** The longest delay of a Node.js timer; a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 const isPositiveInteger = (value: number): boolean => Number.isInteger(value) && value > 0;
 
 /** The host decorator of jobs. */
@@ -115,14 +122,18 @@ export const schedulerDef = builtin('leyyo.scheduler.Scheduler', () =>
     context: 'cron',
     stereotype: 'scheduler',
     validate: (options) => {
-      if (options?.timeoutMs !== undefined && !isPositiveInteger(options.timeoutMs)) {
+      if (
+        options?.timeoutMs !== undefined &&
+        (!isPositiveInteger(options.timeoutMs) || options.timeoutMs > MAX_TIMER_MS)
+      ) {
         throw new DeveloperError(
           'leyyo.scheduler.invalid-job',
-          'timeoutMs must be a positive integer',
+          `timeoutMs must be a positive integer, at most ${String(MAX_TIMER_MS)}`,
           {
             option: 'timeoutMs',
             value: options.timeoutMs,
-            hint: 'timeoutMs is how long a run may take before its signal is aborted, in whole milliseconds.',
+            max: MAX_TIMER_MS,
+            hint: `timeoutMs is how long a run may take before its signal is aborted, in whole milliseconds; a Node.js timer longer than ${String(MAX_TIMER_MS)} ms (about 24.8 days) fires at once.`,
             fix: "Give a positive integer, e.g. @Scheduler({ pattern: '0 3 * * *', timeoutMs: 60_000 }), or leave it out for no timeout.",
           },
         );

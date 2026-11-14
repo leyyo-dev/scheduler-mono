@@ -6,6 +6,12 @@ export interface ClaimOptions {
   readonly canOverlap: boolean;
   /** A `running` record whose heartbeat is older than this is stuck and does not count. */
   readonly staleBefore: Date;
+  /**
+   * The same as an age: a store with a clock of its own (a SQL database) takes a run as stuck when
+   * its heartbeat is older than this many milliseconds by that clock, so the clocks of the pods
+   * do not matter.
+   */
+  readonly staleMs: number;
 }
 
 /** What a claim found: the run is this pod's, another pod's, or skipped for an overlap. */
@@ -46,11 +52,16 @@ export interface SchedulerStore {
   open(): Promise<void>;
   /**
    * Inserts the run's record (`running`) unless its `runId` is taken (`taken`). With
-   * `canOverlap: false` and another `running` record of the job with a fresh heartbeat, it
-   * inserts the record as `skipped` (`overlap`) instead. Atomic: of two pods, one wins.
+   * `canOverlap: false` and another `running` run of the job with a fresh heartbeat, the record
+   * is `skipped` (`overlap`) instead. Atomic also across run ids: of two pods that claim two runs
+   * of a job that cannot overlap at the same time, exactly one gets `claimed`.
    */
   claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome>;
-  /** Writes the record again: the heartbeat, the progress, the end. */
+  /**
+   * Writes the record again: the heartbeat, the progress, the end. A record the store holds as
+   * ended already (not `running`) stays as it is, so a late heartbeat never turns a finished run
+   * back to `running`.
+   */
   update(record: RunRecord): Promise<void>;
   /** The run, or `undefined`. */
   findRun(runId: string): Promise<RunRecord | undefined>;
@@ -77,7 +88,8 @@ export interface SchedulerStore {
    */
   lastScheduled?(job: string): Promise<Date | undefined>;
   /**
-   * Removes the runs that started before the time, and the claims of changes planned before it;
+   * Removes the runs that started before the time, the claims of changes planned before it and
+   * the marks of running runs whose last heartbeat is older (their pod died);
    * gives how many runs.
    */
   purge(before: Date): Promise<number>;
@@ -117,7 +129,10 @@ class MemorySchedulerStore implements SchedulerStore {
   }
 
   update(record: RunRecord): Promise<void> {
-    this._runs.set(record.runId, record);
+    const stored = this._runs.get(record.runId);
+    if (stored === undefined || stored.status === 'running') {
+      this._runs.set(record.runId, record);
+    }
     return Promise.resolve();
   }
 

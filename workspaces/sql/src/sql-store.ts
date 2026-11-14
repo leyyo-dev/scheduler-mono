@@ -13,6 +13,8 @@ import {
   type RunPage,
   type RunRecord,
   type SchedulerStore,
+  storedControlCodec,
+  type StoredValue,
 } from '@leyyo/scheduler';
 
 /** Options of `sqlSchedulerStore`. */
@@ -40,6 +42,10 @@ interface Dialect {
    * `INSERT ... SELECT` parameters from the target columns.
    */
   typed(n: number, column: string): string;
+  /** The database's time now, in the form of a time column. */
+  readonly now: string;
+  /** The database's time now less the milliseconds of the n-th parameter. */
+  nowLess(n: number): string;
 }
 
 /** The PostgreSQL types of the columns that are not text. */
@@ -69,6 +75,9 @@ const DIALECTS: Readonly<Record<string, Dialect>> = {
       const type = PG_TYPES[column];
       return type === undefined ? `$${String(n)}` : `$${String(n)}::${type}`;
     },
+    now: 'CURRENT_TIMESTAMP',
+    nowLess: (n) =>
+      `CURRENT_TIMESTAMP - ($${String(n)}::double precision * INTERVAL '1 millisecond')`,
   },
   sqlite: {
     // Numbered (`?N`): the claim refers to some parameters twice.
@@ -79,6 +88,10 @@ const DIALECTS: Readonly<Record<string, Dialect>> = {
     toTime: (value) => value?.toISOString() ?? null,
     toBool: (value) => (value ? 1 : 0),
     typed: (n) => `?${String(n)}`,
+    // The form of toISOString, so times compare as text.
+    now: "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+    nowLess: (n) =>
+      `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?${String(n)} / 1000.0) || ' seconds')`,
   },
 };
 
@@ -125,13 +138,11 @@ const ADDED_COLUMNS: readonly {
   { table: 'scheduler_controls', column: 'disabled', type: (d) => d.json },
   { table: 'scheduler_controls', column: 'stopped', type: (d) => d.json },
   { table: 'scheduler_controls', column: 'changes', type: (d) => d.json },
+  { table: 'scheduler_controls', column: 'run_id', type: () => 'TEXT' },
 ];
 
 type Row = Record<(typeof COLUMNS)[number], unknown>;
 type ControlRow = Record<(typeof CONTROL_COLUMNS)[number], unknown>;
-
-/** A control part as JSON gives it back: its times are strings. */
-type Stored<T> = { readonly [K in keyof T]: T[K] extends Date | undefined ? string : T[K] };
 
 const json = (value: unknown): string | null =>
   value === undefined ? null : JSON.stringify(value);
@@ -149,6 +160,12 @@ const time = (value: unknown): Date | undefined =>
  * `change:<claim id>`. A job's FQN never has a colon, so they never meet a job's row.
  */
 const CLAIM_PREFIX = 'change:';
+/**
+ * The prefix of the rows of `scheduler_controls` that hold the running run of a job that cannot
+ * overlap: `running:<job>`, its `run_id` and, in `updated_at`, the database's time of its last
+ * heartbeat.
+ */
+const LOCK_PREFIX = 'running:';
 
 const sqlKind = {
   kind: 'SQL connection',
@@ -241,7 +258,7 @@ class SqlSchedulerStore implements SchedulerStore {
     try {
       await db.execute(`SELECT ${COLUMNS.join(', ')} FROM scheduler_runs WHERE 1 = 0`);
       await db.execute(
-        `SELECT job, ${CONTROL_COLUMNS.join(', ')} FROM scheduler_controls WHERE 1 = 0`,
+        `SELECT job, ${CONTROL_COLUMNS.join(', ')}, run_id FROM scheduler_controls WHERE 1 = 0`,
       );
     } catch (e) {
       if (e instanceof SqlQueryError) {
@@ -261,51 +278,61 @@ class SqlSchedulerStore implements SchedulerStore {
     return dialect;
   }
 
+  /**
+   * Inserts the run; a taken id inserts nothing (`taken`). A job that cannot overlap then takes the
+   * row `running:<job>` of `scheduler_controls` in one conditional upsert: free, or held by a run
+   * whose heartbeat is older than `staleMs` by the database's clock. Of two pods with different run
+   * ids, one gets it; the other's run becomes `skipped` (`overlap`).
+   */
   async claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome> {
     const { db, dialect } = await this._ready();
-    const values = this._values(record, dialect);
-    const n = values.length;
-    // One statement: the record is `running`, or `skipped` (overlap) when another run of the job
-    // is still going with a fresh heartbeat; a taken run id inserts nothing.
-    const status = options.canOverlap
-      ? dialect.param(9)
-      : `CASE WHEN EXISTS (SELECT 1 FROM scheduler_runs WHERE job = ${dialect.param(2)} AND status = 'running' AND heartbeat_at >= ${dialect.param(n + 1)}) THEN 'skipped' ELSE ${dialect.param(9)} END`;
-    const skipReason = options.canOverlap
-      ? dialect.param(10)
-      : `CASE WHEN EXISTS (SELECT 1 FROM scheduler_runs WHERE job = ${dialect.param(2)} AND status = 'running' AND heartbeat_at >= ${dialect.param(n + 1)}) THEN 'overlap' ELSE ${dialect.param(10)} END`;
-    const selected = COLUMNS.map((column, index) =>
-      column === 'status'
-        ? status
-        : column === 'skip_reason'
-          ? skipReason
-          : dialect.typed(index + 1, column),
+    const { affected } = await db.execute(
+      `INSERT INTO scheduler_runs (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
+        'ON CONFLICT (run_id) DO NOTHING',
+      this._values(record, dialect),
     );
-    const params = options.canOverlap ? values : [...values, dialect.toTime(options.staleBefore)];
-    const sql =
-      `INSERT INTO scheduler_runs (${COLUMNS.join(', ')}) SELECT ${selected.join(', ')} WHERE 1 = 1 ` +
-      'ON CONFLICT (run_id) DO NOTHING';
-    const { affected } = await db.execute(sql, params);
     if (affected === 0) {
       return 'taken';
     }
     if (options.canOverlap) {
       return 'claimed';
     }
-    const found = await this.findRun(record.runId);
-    if (found?.status === 'skipped') {
-      await this.update({ ...found, finishedAt: found.startedAt, durationMs: 0 });
-      return 'overlap';
+    const locked = await db.execute(
+      `INSERT INTO scheduler_controls (job, run_id, updated_at) VALUES (${dialect.param(1)}, ${dialect.param(2)}, ${dialect.now}) ` +
+        'ON CONFLICT (job) DO UPDATE SET run_id = excluded.run_id, updated_at = excluded.updated_at ' +
+        `WHERE scheduler_controls.run_id IS NULL OR scheduler_controls.updated_at < ${dialect.nowLess(3)}`,
+      [`${LOCK_PREFIX}${record.job}`, record.runId, options.staleMs],
+    );
+    if (locked.affected === 1) {
+      return 'claimed';
     }
-    return 'claimed';
+    await db.execute(
+      "UPDATE scheduler_runs SET status = 'skipped', skip_reason = 'overlap', " +
+        `finished_at = started_at, duration_ms = 0 WHERE run_id = ${dialect.param(1)} AND status = 'running'`,
+      [record.runId],
+    );
+    return 'overlap';
   }
 
+  /**
+   * Writes the record, unless the stored one has ended already: a late heartbeat never turns a
+   * finished run back to `running`. A `running` record refreshes the row of its job's running run
+   * (the database's time); an ended one frees it.
+   */
   async update(record: RunRecord): Promise<void> {
     const { db, dialect } = await this._ready();
     const updates = COLUMNS.filter((c) => c !== 'run_id').map((c) => `${c} = excluded.${c}`);
     const sql =
       `INSERT INTO scheduler_runs (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
-      `ON CONFLICT (run_id) DO UPDATE SET ${updates.join(', ')}`;
+      `ON CONFLICT (run_id) DO UPDATE SET ${updates.join(', ')} WHERE scheduler_runs.status = 'running'`;
     await db.execute(sql, this._values(record, dialect));
+    const lock = [`${LOCK_PREFIX}${record.job}`, record.runId];
+    await db.execute(
+      record.status === 'running'
+        ? `UPDATE scheduler_controls SET updated_at = ${dialect.now} WHERE job = ${dialect.param(1)} AND run_id = ${dialect.param(2)}`
+        : `DELETE FROM scheduler_controls WHERE job = ${dialect.param(1)} AND run_id = ${dialect.param(2)}`,
+      lock,
+    );
   }
 
   async findRun(runId: string): Promise<RunRecord | undefined> {
@@ -348,36 +375,12 @@ class SqlSchedulerStore implements SchedulerStore {
     if (row === undefined) {
       return undefined;
     }
-    const pause = parsed(row.pause) as Stored<JobPause> | undefined;
-    const disabled = parsed(row.disabled) as Stored<JobSwitch> | undefined;
-    const stopped = parsed(row.stopped) as Stored<JobSwitch> | undefined;
-    const changes = parsed(row.changes) as readonly Stored<JobChange>[] | undefined;
-    return {
-      ...(pause === undefined
-        ? {}
-        : {
-            pause: {
-              reason: pause.reason,
-              at: new Date(pause.at),
-              ...(pause.from === undefined ? {} : { from: new Date(pause.from) }),
-              ...(pause.until === undefined ? {} : { until: new Date(pause.until) }),
-              ...(pause.by === undefined ? {} : { by: pause.by }),
-            },
-          }),
-      ...(disabled === undefined ? {} : { disabled: this._switch(disabled) }),
-      ...(stopped === undefined ? {} : { stopped: this._switch(stopped) }),
-      ...(changes === undefined || changes.length === 0
-        ? {}
-        : {
-            changes: changes.map((c): JobChange => ({
-              id: c.id,
-              action: c.action,
-              at: new Date(c.at),
-              ...(c.reason === undefined ? {} : { reason: c.reason }),
-              ...(c.by === undefined ? {} : { by: c.by }),
-            })),
-          }),
-    };
+    return storedControlCodec.fromStored({
+      pause: parsed(row.pause) as StoredValue<JobPause> | undefined,
+      disabled: parsed(row.disabled) as StoredValue<JobSwitch> | undefined,
+      stopped: parsed(row.stopped) as StoredValue<JobSwitch> | undefined,
+      changes: parsed(row.changes) as readonly StoredValue<JobChange>[] | undefined,
+    });
   }
 
   async setControl(job: string, control: JobControl): Promise<void> {
@@ -428,18 +431,10 @@ class SqlSchedulerStore implements SchedulerStore {
       [dialect.toTime(before)],
     );
     await db.execute(
-      `DELETE FROM scheduler_controls WHERE job LIKE '${CLAIM_PREFIX}%' AND updated_at < ${dialect.param(1)}`,
+      `DELETE FROM scheduler_controls WHERE (job LIKE '${CLAIM_PREFIX}%' OR job LIKE '${LOCK_PREFIX}%') AND updated_at < ${dialect.param(1)}`,
       [dialect.toTime(before)],
     );
     return affected;
-  }
-
-  private _switch(stored: Stored<JobSwitch>): JobSwitch {
-    return {
-      at: new Date(stored.at),
-      ...(stored.reason === undefined ? {} : { reason: stored.reason }),
-      ...(stored.by === undefined ? {} : { by: stored.by }),
-    };
   }
 
   /** Whether a table has a column: a query of it fails when it has not. */
@@ -542,7 +537,7 @@ class SqlSchedulerStore implements SchedulerStore {
       'CREATE INDEX IF NOT EXISTS ix_scheduler_runs_job_status ON scheduler_runs (job, status)',
       'CREATE TABLE IF NOT EXISTS scheduler_controls (job TEXT PRIMARY KEY, ' +
         `pause ${dialect.json}, disabled ${dialect.json}, stopped ${dialect.json}, changes ${dialect.json}, ` +
-        `updated_at ${dialect.time} NOT NULL)`,
+        `updated_at ${dialect.time} NOT NULL, run_id TEXT)`,
     ];
   }
 }

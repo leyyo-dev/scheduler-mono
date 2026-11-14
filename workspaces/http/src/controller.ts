@@ -1,4 +1,4 @@
-import { Fqn, type AnyClass } from '@leyyo/core';
+import { asl, AUTH_CLAIMS, Fqn, type AnyClass } from '@leyyo/core';
 import { HttpList } from '@leyyo/common-http';
 import { Controller } from '@leyyo/server';
 import {
@@ -35,6 +35,15 @@ const given = <K extends string, V>(key: K, value: V | undefined): Partial<Recor
   (value === undefined ? {} : { [key]: value }) as Partial<Record<K, V>>;
 
 /**
+ * `{ by }` of the authenticated caller (the `sub` of its claims), else nothing: who did a command
+ * is never taken from the request body, which anyone can write.
+ */
+const byCaller = (): { by?: string } => {
+  const sub = asl.find(AUTH_CLAIMS)?.['sub'];
+  return typeof sub === 'string' && sub !== '' ? { by: sub } : {};
+};
+
+/**
  * Serves `SchedulerApi` with the commands of the scheduler (`scheduler.commands`), the same path
  * as the transports and the broker plug. The class is made when the setup asks for it
  * (`httpSchedulerApi()`), so importing the package opens no endpoint.
@@ -66,7 +75,7 @@ const makeController = (): AnyClass => {
       return scheduler.commands.trigger(input.job, {
         ...given('payload', input.payload),
         ...(input.isDryRun === true ? { isDryRun: true } : {}),
-        ...given('by', input.by),
+        ...byCaller(),
       });
     }
 
@@ -75,25 +84,25 @@ const makeController = (): AnyClass => {
         reason: input.reason,
         ...given('from', input.from?.toISOString()),
         ...given('until', input.until?.toISOString()),
-        ...given('by', input.by),
+        ...byCaller(),
       });
     }
 
     override resume(input: ResumeJobInput): Promise<void> {
-      return scheduler.commands.resume(input.job, given('by', input.by));
+      return scheduler.commands.resume(input.job, byCaller());
     }
 
     override enable(input: SwitchJobInput): Promise<void> {
       return scheduler.commands.enable(input.job, {
         ...given('reason', input.reason),
-        ...given('by', input.by),
+        ...byCaller(),
       });
     }
 
     override disable(input: SwitchJobInput): Promise<void> {
       return scheduler.commands.disable(input.job, {
         ...given('reason', input.reason),
-        ...given('by', input.by),
+        ...byCaller(),
       });
     }
 
@@ -104,7 +113,7 @@ const makeController = (): AnyClass => {
         action: input.action as ScheduledAction,
         at: input.at,
         ...given('reason', input.reason),
-        ...given('by', input.by),
+        ...byCaller(),
       });
     }
 
@@ -115,19 +124,19 @@ const makeController = (): AnyClass => {
     override cancel(input: CancelRunInput): Promise<void> {
       return scheduler.commands.cancel(input.runId, {
         ...given('reason', input.reason),
-        ...given('by', input.by),
+        ...byCaller(),
       });
     }
 
     override stopAll(input: AllJobsInput): Promise<void> {
       return scheduler.commands.stopAll({
         ...given('reason', input.reason),
-        ...given('by', input.by),
+        ...byCaller(),
       });
     }
 
-    override startAll(input: AllJobsInput): Promise<void> {
-      return scheduler.commands.startAll(given('by', input.by));
+    override startAll(): Promise<void> {
+      return scheduler.commands.startAll(byCaller());
     }
 
     override clear(input: RunPath): Promise<RunRecord> {
@@ -152,6 +161,12 @@ class HttpSchedulerApi implements SchedulerExtension {
   }
 
   open(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /** Ends the event streams and stops their reading of the store when the scheduler drains. */
+  close(): Promise<void> {
+    schedulerRunFeed.close();
     return Promise.resolve();
   }
 }

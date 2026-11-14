@@ -1,5 +1,6 @@
 import {
   DocumentBase,
+  DocumentChangedError,
   DocumentExistsError,
   DocumentMissingError,
   documents,
@@ -12,14 +13,12 @@ import {
   type ChangeClaim,
   type ClaimOptions,
   type ClaimOutcome,
-  type JobChange,
   type JobControl,
-  type JobPause,
-  type JobSwitch,
   type PlugRef,
   type RunPage,
   type RunRecord,
   type SchedulerStore,
+  storedControlCodec,
 } from '@leyyo/scheduler';
 
 /** Options of `documentSchedulerStore`. */
@@ -46,20 +45,6 @@ type StoredRun = {
   readonly [K in keyof RunRecord]: RunRecord[K] extends Date | undefined ? string : RunRecord[K];
 };
 
-/** A control part as JSON gives it back: its times are strings. */
-type Stored<T> = { readonly [K in keyof T]: T[K] extends Date | undefined ? string : T[K] };
-
-/** A control as a document. */
-interface StoredControl {
-  readonly kind: 'control';
-  readonly job: string;
-  readonly pause?: Stored<JobPause>;
-  readonly disabled?: Stored<JobSwitch>;
-  readonly stopped?: Stored<JobSwitch>;
-  readonly changes?: readonly Stored<JobChange>[];
-  readonly updatedAt: string;
-}
-
 /**
  * The key prefix of the claims of timed changes in the controls collection: `change:<claim id>`.
  * A job's FQN never has a colon, so they never meet a job's control.
@@ -67,6 +52,23 @@ interface StoredControl {
 const CLAIM_PREFIX = 'change:';
 /** The `kind` of a claim document. */
 const CLAIM_KIND = 'change-claim';
+/**
+ * The key prefix of the document that holds the running run of a job that cannot overlap:
+ * `running:<job>`, with its `runId` and its last heartbeat.
+ */
+const LOCK_PREFIX = 'running:';
+/** The `kind` of the running run's document. */
+const LOCK_KIND = 'run-lock';
+/** How often a write that lost a race (a changed CAS) is tried again. */
+const RETRIES = 5;
+
+/** The document of a job's running run. */
+interface StoredLock {
+  readonly kind: typeof LOCK_KIND;
+  readonly job: string;
+  readonly runId: string;
+  readonly heartbeatAt: string;
+}
 /** How many documents `purge` removes per query. */
 const PURGE_PAGE = 500;
 
@@ -127,46 +129,142 @@ class DocumentSchedulerStore implements SchedulerStore {
     this._collections = await this._prepare(plugs.resolve(this._ref, documentKind));
   }
 
+  /**
+   * Inserts the run; a taken id fails the insert (`taken`). A job that cannot overlap then takes
+   * the document `running:<job>` of the controls: an insert, or a replace guarded by its CAS when
+   * its run's heartbeat is older than `staleBefore` (by the clocks of the pods: a document store
+   * has no clock to ask). Of two pods with different run ids, one gets it; the other's run becomes
+   * `skipped` (`overlap`).
+   */
   async claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome> {
-    const { runs } = await this._ready();
-    let stored = record;
-    let outcome: ClaimOutcome = 'claimed';
-    if (!options.canOverlap) {
-      const going = await runs.find({
-        where: [
-          { path: 'job', op: 'eq', values: [record.job] },
-          { path: 'status', op: 'eq', values: ['running'] },
-          { path: 'heartbeatAt', op: 'gte', values: [options.staleBefore.toISOString()] },
-        ],
-        select: ['runId'],
-        limit: 1,
-        isConsistent: true,
-      });
-      if (going.length > 0) {
-        stored = {
-          ...record,
-          status: 'skipped',
-          skipReason: 'overlap',
-          finishedAt: record.startedAt,
-          durationMs: 0,
-        };
-        outcome = 'overlap';
-      }
-    }
+    const { runs, controls } = await this._ready();
     try {
-      await runs.insert(record.runId, toDocument(stored));
+      await runs.insert(record.runId, toDocument(record));
     } catch (e) {
       if (e instanceof DocumentExistsError) {
         return 'taken';
       }
       throw e;
     }
-    return outcome;
+    if (options.canOverlap || (await this._lock(controls, record, options.staleBefore))) {
+      return 'claimed';
+    }
+    await this._write(runs, {
+      ...record,
+      status: 'skipped',
+      skipReason: 'overlap',
+      finishedAt: record.startedAt,
+      durationMs: 0,
+    });
+    return 'overlap';
   }
 
+  /**
+   * Writes the record unless the stored one has ended already: a late heartbeat never turns a
+   * finished run back to `running`. A `running` record refreshes its job's running run document;
+   * an ended one removes it.
+   */
   async update(record: RunRecord): Promise<void> {
-    const { runs } = await this._ready();
-    await runs.upsert(record.runId, toDocument(record));
+    const { runs, controls } = await this._ready();
+    await this._write(runs, record);
+    const key = `${LOCK_PREFIX}${record.job}`;
+    const held = await controls.get(key);
+    if (held === undefined || (held.value as unknown as StoredLock).runId !== record.runId) {
+      return;
+    }
+    const options = held.cas === undefined ? {} : { cas: held.cas };
+    try {
+      if (record.status === 'running') {
+        await controls.replace(key, this._lockOf(record), options);
+      } else {
+        await controls.remove(key, options);
+      }
+    } catch (e) {
+      // Another pod took a stale document over, or it is gone: it is not this run's any more.
+      if (!(e instanceof DocumentChangedError || e instanceof DocumentMissingError)) {
+        throw e;
+      }
+    }
+  }
+
+  /** Writes a run unless it has ended already, guarded by its CAS against a write between. */
+  private async _write(runs: DocumentCollection, record: RunRecord): Promise<void> {
+    for (let attempt = 0; attempt < RETRIES; attempt++) {
+      const found = await runs.get(record.runId);
+      try {
+        if (found === undefined) {
+          await runs.insert(record.runId, toDocument(record));
+        } else if ((found.value as unknown as StoredRun).status !== 'running') {
+          return;
+        } else {
+          await runs.replace(
+            record.runId,
+            toDocument(record),
+            found.cas === undefined ? {} : { cas: found.cas },
+          );
+        }
+        return;
+      } catch (e) {
+        if (!(
+          e instanceof DocumentChangedError ||
+          e instanceof DocumentExistsError ||
+          e instanceof DocumentMissingError
+        )) {
+          throw e;
+        }
+      }
+    }
+  }
+
+  /** Takes the running run document of the run's job: free, or held by a stale run. */
+  private async _lock(
+    controls: DocumentCollection,
+    record: RunRecord,
+    staleBefore: Date,
+  ): Promise<boolean> {
+    const key = `${LOCK_PREFIX}${record.job}`;
+    const lock = this._lockOf(record);
+    for (let attempt = 0; attempt < RETRIES; attempt++) {
+      try {
+        await controls.insert(key, lock);
+        return true;
+      } catch (e) {
+        if (!(e instanceof DocumentExistsError)) {
+          throw e;
+        }
+      }
+      const held = await controls.get(key);
+      if (held === undefined) {
+        // Freed between the insert and the read: try again.
+        continue;
+      }
+      if ((held.value as unknown as StoredLock).heartbeatAt >= staleBefore.toISOString()) {
+        return false;
+      }
+      try {
+        await controls.replace(key, lock, held.cas === undefined ? {} : { cas: held.cas });
+        return true;
+      } catch (e) {
+        if (e instanceof DocumentChangedError) {
+          // Another pod took it over first.
+          return false;
+        }
+        if (!(e instanceof DocumentMissingError)) {
+          throw e;
+        }
+      }
+    }
+    return false;
+  }
+
+  private _lockOf(record: RunRecord): DocumentValue {
+    const lock: StoredLock = {
+      kind: LOCK_KIND,
+      job: record.job,
+      runId: record.runId,
+      heartbeatAt: (record.heartbeatAt ?? record.startedAt).toISOString(),
+    };
+    return toDocument(lock);
   }
 
   async findRun(runId: string): Promise<RunRecord | undefined> {
@@ -200,34 +298,7 @@ class DocumentSchedulerStore implements SchedulerStore {
     if (found === undefined) {
       return undefined;
     }
-    const stored = found.value as unknown as StoredControl;
-    const { pause, disabled, stopped, changes } = stored;
-    return {
-      ...(pause === undefined
-        ? {}
-        : {
-            pause: {
-              reason: pause.reason,
-              at: new Date(pause.at),
-              ...(pause.from === undefined ? {} : { from: new Date(pause.from) }),
-              ...(pause.until === undefined ? {} : { until: new Date(pause.until) }),
-              ...(pause.by === undefined ? {} : { by: pause.by }),
-            },
-          }),
-      ...(disabled === undefined ? {} : { disabled: this._switch(disabled) }),
-      ...(stopped === undefined ? {} : { stopped: this._switch(stopped) }),
-      ...(changes === undefined || changes.length === 0
-        ? {}
-        : {
-            changes: changes.map((c): JobChange => ({
-              id: c.id,
-              action: c.action,
-              at: new Date(c.at),
-              ...(c.reason === undefined ? {} : { reason: c.reason }),
-              ...(c.by === undefined ? {} : { by: c.by }),
-            })),
-          }),
-    };
+    return storedControlCodec.fromStored(found.value);
   }
 
   async setControl(job: string, control: JobControl): Promise<void> {
@@ -285,6 +356,11 @@ class DocumentSchedulerStore implements SchedulerStore {
     await this._removeAll(controls, [
       { path: 'kind', op: 'eq', values: [CLAIM_KIND] },
       { path: 'at', op: 'lt', values: [at] },
+    ]);
+    // A running run document left by a run that never ended (its pod died).
+    await this._removeAll(controls, [
+      { path: 'kind', op: 'eq', values: [LOCK_KIND] },
+      { path: 'heartbeatAt', op: 'lt', values: [at] },
     ]);
     return removed;
   }
@@ -358,14 +434,6 @@ class DocumentSchedulerStore implements SchedulerStore {
     // Not opened yet (a store used before the scheduler started): resolved now.
     this._collections ??= await this._prepare(plugs.resolve(this._ref, documentKind));
     return this._collections;
-  }
-
-  private _switch(stored: Stored<JobSwitch>): JobSwitch {
-    return {
-      at: new Date(stored.at),
-      ...(stored.reason === undefined ? {} : { reason: stored.reason }),
-      ...(stored.by === undefined ? {} : { by: stored.by }),
-    };
   }
 
   private _record(stored: StoredRun): RunRecord {

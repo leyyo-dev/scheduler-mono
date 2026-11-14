@@ -164,6 +164,13 @@ interface ActiveRun {
   lastProgress?: string;
   /** Set once its record is final; a late end changes nothing. */
   isClosed: boolean;
+  /**
+   * How the run ends, set by a timeout or a cancel: the job keeps its place (and its `running`
+   * record, with heartbeats) until it really ends, then the record gets this status.
+   */
+  ending?: { readonly status: RunStatus; readonly error?: RunError };
+  /** Closes the record at a timeout or a cancel without waiting: the one job mode (`runDue`). */
+  readonly closesAtEnding: boolean;
   readonly done: Promise<RunRecord>;
 }
 
@@ -534,8 +541,8 @@ export class SchedulerEngine {
     ]);
     clearTimeout(timer);
     const interrupted = [...this._active].map((r) => r.record.runId);
-    for (const run of this._active) {
-      await this._close(run, { status: 'interrupted' }, run.ctx);
+    for (const run of [...this._active]) {
+      await this._close(run, run.ending ?? { status: 'interrupted' }, run.ctx);
     }
     this._emit('drained', () => ({
       service: systemInfo.serviceName ?? '',
@@ -560,9 +567,16 @@ export class SchedulerEngine {
       throw new ServiceUnavailableError('The application is shutting down', { job: job.id });
     }
     const runId = runIds.manual();
-    const finished = this._run(job, 'manual', new Date(), runId, options).then(
-      (record) => record ?? this._fail(job, runId),
-    );
+    const finished = this._run(job, 'manual', new Date(), runId, options).then((record) => {
+      if (record !== undefined) {
+        return record;
+      }
+      if (this._isDraining) {
+        // A drain began before the run was claimed: it never started.
+        throw new ServiceUnavailableError('The application is shutting down', { job: job.id });
+      }
+      return this._fail(job, runId);
+    });
     return { runId, finished };
   }
 
@@ -685,9 +699,10 @@ export class SchedulerEngine {
   }
 
   /**
-   * Cancels a run of this process: its `ctx.signal` is aborted with a `RunCancelledError` and it
-   * ends `cancelled` at once; a run that ignores the signal goes on, and its late end changes
-   * nothing.
+   * Cancels a run of this process: its `ctx.signal` is aborted with a `RunCancelledError`, and the
+   * run ends `cancelled` when its job returns. Until then it keeps its place (`maxConcurrency`)
+   * and its `running` record, so no other run of the job starts beside it; a job that ignores the
+   * signal holds them until it ends (or the application drains).
    * @throws {RunNotFoundError}
    * @throws {RunNotActiveError} for a run that is not running in this process.
    */
@@ -704,14 +719,40 @@ export class SchedulerEngine {
       }
       throw new RunNotActiveError({ runId, status: record.status });
     }
+    if (run.ending !== undefined) {
+      return;
+    }
     const { job } = run.record;
-    run.controller.abort(new RunCancelledError({ job, runId, ...byOf(options.by) }));
     run.record = {
       ...run.record,
       ...(options.by === undefined ? {} : { cancelledBy: options.by }),
     };
     log.info('run cancelled', { job, runId, reason: options.reason, by: options.by });
-    await this._close(run, { status: 'cancelled' }, run.ctx);
+    await this._end(
+      run,
+      { status: 'cancelled' },
+      new RunCancelledError({ job, runId, ...byOf(options.by) }),
+    );
+  }
+
+  /**
+   * Ends a run from outside its job (a timeout, a cancel): aborts its signal and sets how it ends.
+   * The record is closed when the job returns, so its place and its `running` record stay while
+   * the job still works; the one job mode closes it at once, since its process exits.
+   */
+  private async _end(
+    run: ActiveRun,
+    ending: { status: RunStatus; error?: RunError },
+    reason: BaseError,
+  ): Promise<void> {
+    if (run.isClosed || run.ending !== undefined) {
+      return;
+    }
+    run.ending = ending;
+    run.controller.abort(reason);
+    if (run.closesAtEnding) {
+      await this._close(run, ending, run.ctx);
+    }
   }
 
   /**
@@ -1085,6 +1126,10 @@ export class SchedulerEngine {
       return undefined;
     }
     await (options.isStoreOnly === true ? this._openStore() : this._open());
+    // A drain may have begun during each await below: a run never starts after it.
+    if (this._hasDrainBegun()) {
+      return undefined;
+    }
     const settings = this._getSettings();
     const startedAt = new Date();
     const base: RunRecord = {
@@ -1111,6 +1156,9 @@ export class SchedulerEngine {
       } catch (e) {
         return this._storeDown(base, e);
       }
+      if (this._hasDrainBegun()) {
+        return undefined;
+      }
       // A job the code disables is not timed; only a trigger from outside (`runDue`) gets here.
       const reason: SkipReason | undefined =
         !job.isEnabled || control.disabled !== undefined
@@ -1131,11 +1179,16 @@ export class SchedulerEngine {
       log.info('run waits for a free place', { job: job.id, runId });
     }
     await this._slots?.take();
+    if (this._hasDrainBegun()) {
+      this._slots?.give();
+      return undefined;
+    }
     let outcome;
     try {
       outcome = await settings.store.claim(base, {
         canOverlap: job.options.canOverlap === true,
         staleBefore: this._staleBefore(),
+        staleMs: 3 * this._getSettings().heartbeatMs,
       });
     } catch (e) {
       this._slots?.give();
@@ -1152,6 +1205,11 @@ export class SchedulerEngine {
       log.info('run skipped, the previous one is still going', { job: job.id, runId });
       this._finished(skipped);
       return skipped;
+    }
+    if (this._hasDrainBegun()) {
+      // Claimed but not started: the record says so, and the time is not run again.
+      this._slots?.give();
+      return this._notStarted(base);
     }
     const takeover = options.takeover;
     if (takeover !== undefined) {
@@ -1177,8 +1235,35 @@ export class SchedulerEngine {
           ? this._previousOf({ ...takeover, status: 'taken-over' })
           : await this._findPrevious(job.id, runId)
         : undefined;
+    if (this._hasDrainBegun()) {
+      this._slots?.give();
+      return this._notStarted(base);
+    }
     this._emit('started', () => base);
-    return this._execute(job, base, previous);
+    return this._execute(job, base, previous, options.isStoreOnly === true);
+  }
+
+  /**
+   * Whether a drain has begun; read anew after every await of a run's start (a method, so the
+   * compiler does not keep the value of an earlier check).
+   */
+  private _hasDrainBegun(): boolean {
+    return this._isDraining;
+  }
+
+  /** A claimed run that a drain stopped before its job started: recorded `interrupted`. */
+  private async _notStarted(base: RunRecord): Promise<RunRecord> {
+    const now = new Date();
+    const record: RunRecord = {
+      ...base,
+      status: 'interrupted',
+      finishedAt: now,
+      durationMs: now.getTime() - base.startedAt.getTime(),
+    };
+    log.info('run not started, the scheduler drains', { job: base.job, runId: base.runId });
+    await this._write(record);
+    this._finished(record);
+    return record;
   }
 
   /** The previous run as `ctx.previous` gives it. */
@@ -1381,7 +1466,12 @@ export class SchedulerEngine {
     return Promise.resolve(skipped);
   }
 
-  private _execute(job: MountedJob, base: RunRecord, previous?: PreviousRun): Promise<RunRecord> {
+  private _execute(
+    job: MountedJob,
+    base: RunRecord,
+    previous: PreviousRun | undefined,
+    closesAtEnding: boolean,
+  ): Promise<RunRecord> {
     const settings = this._getSettings();
     const controller = new AbortController();
     const ctx = new RunContext(base, controller.signal, job.options.onError ?? 'stop', previous);
@@ -1391,6 +1481,7 @@ export class SchedulerEngine {
       ctx,
       controller,
       isClosed: false,
+      closesAtEnding,
       done: new Promise<RunRecord>((resolve) => {
         resolveDone = resolve;
       }),
@@ -1418,8 +1509,19 @@ export class SchedulerEngine {
     if (timeoutMs !== undefined) {
       timeout = setTimeout(() => {
         const error = new RunTimeoutError({ job: job.id, runId: base.runId, timeoutMs });
-        controller.abort(error);
-        void this._close(run, { status: 'timeout', error: runErrorOf(error, undefined) }, ctx);
+        log.warn('run timed out; it keeps its place until its job returns', {
+          job: job.id,
+          runId: base.runId,
+          timeoutMs,
+        });
+        void this._end(run, { status: 'timeout', error: runErrorOf(error, undefined) }, error).then(
+          () => {
+            if (closesAtEnding) {
+              // The process of one job exits now: its record is final, the job dies with it.
+              resolveDone(run.record);
+            }
+          },
+        );
       }, timeoutMs);
       timeout.unref();
     }
@@ -1446,6 +1548,11 @@ export class SchedulerEngine {
             status: run.record.status,
             isOk: result.ok,
           });
+          return;
+        }
+        if (run.ending !== undefined) {
+          // Timed out or cancelled: the job returned at last, and frees its place now.
+          await this._close(run, run.ending, ctx);
           return;
         }
         const first = ctx.errors[0];
@@ -1527,10 +1634,26 @@ export class SchedulerEngine {
       status: run.record.status,
       durationMs: run.record.durationMs,
       errorCount: run.record.errorCount,
-      result: run.record.result,
+      // Only the shape of the result: its values may be personal or secret (log.3.5).
+      ...(run.record.result === undefined ? {} : { result: this._shapeOf(run.record.result) }),
     });
     this._finished(run.record);
     await this._purge();
+  }
+
+  /** The type and size of a result, for the log: never its values. */
+  private _shapeOf(result: SchedulerResult): { type: string; keys: number; bytes: number } {
+    let bytes: number;
+    try {
+      bytes = Buffer.byteLength(JSON.stringify(result));
+    } catch {
+      bytes = -1;
+    }
+    return {
+      type: Array.isArray(result) ? 'array' : typeof result,
+      keys: Object.keys(result).length,
+      bytes,
+    };
   }
 
   /**

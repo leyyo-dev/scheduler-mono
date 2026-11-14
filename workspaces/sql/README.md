@@ -72,7 +72,7 @@ CREATE INDEX ix_scheduler_runs_job_started ON scheduler_runs (job, started_at);
 CREATE INDEX ix_scheduler_runs_job_status ON scheduler_runs (job, status);
 CREATE TABLE scheduler_controls (
   job TEXT PRIMARY KEY, pause JSONB, disabled JSONB, stopped JSONB, changes JSONB,
-  updated_at TIMESTAMPTZ NOT NULL
+  updated_at TIMESTAMPTZ NOT NULL, run_id TEXT
 );
 ```
 
@@ -86,7 +86,14 @@ ALTER TABLE scheduler_runs ADD COLUMN cancelled_by TEXT;
 ALTER TABLE scheduler_controls ADD COLUMN disabled JSONB;
 ALTER TABLE scheduler_controls ADD COLUMN stopped JSONB;
 ALTER TABLE scheduler_controls ADD COLUMN changes JSONB;
+ALTER TABLE scheduler_controls ADD COLUMN run_id TEXT;
 ```
+
+A job that cannot overlap holds the row `running:<job>` of `scheduler_controls` while it runs: its
+`run_id` and, in `updated_at`, the database's time of its last heartbeat. A claim takes the row in
+one conditional upsert, when it is free or its heartbeat is older than three beats by the
+database's clock, so of two pods with different run ids exactly one runs. A write of a run never
+turns an ended record back to `running`.
 
 The tests run the shared store suite on SQLite in memory, and on PostgreSQL when `SQL_POSTGRES_HOST`
 is set, with the other keys of the driver (`SQL_POSTGRES_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`).

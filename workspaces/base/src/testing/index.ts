@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { DeveloperError, provider, type AnyClass } from '@leyyo/core';
-import type { SchedulerOptions, SchedulerProvider } from '../provider.ts';
+import { DeveloperError, provider, type AnyClass, type ProviderFactory } from '@leyyo/core';
+import {
+  SchedulerProvider,
+  SchedulerSetup,
+  type SchedulerOptions,
+  type SchedulerProviderJob,
+  type SchedulerSetupOptions,
+} from '../provider.ts';
 import type { RunRecord } from '../run.ts';
 import type { SchedulerStore } from '../store.ts';
 import { scheduler, type TriggerOptions } from '../scheduler.ts';
@@ -21,6 +27,78 @@ class SchedulerTesting {
 
 /** Runs jobs in tests: `await schedulerTesting.run(InvoiceScheduler, { payload })`. */
 export const schedulerTesting = new SchedulerTesting();
+
+/**
+ * A timing provider the tests drive by hand: it times nothing, keeps the jobs it is given and makes
+ * one due with `tick(id, at)`. `ManualSchedulerProvider.create().attach()`.
+ */
+export class ManualSchedulerProvider extends SchedulerProvider<undefined> {
+  readonly native = undefined;
+  /** The jobs given to the provider, by id. */
+  readonly jobs = new Map<string, SchedulerProviderJob>();
+  /** Whether it was started and not stopped since. */
+  isStarted = false;
+  /** The time `lastDue` finds, when it lies in the span asked for. */
+  missed: Date | undefined;
+
+  /** The setup of a manual provider. */
+  static create(name?: string): SchedulerSetup<ManualSchedulerProvider> {
+    const factory: ProviderFactory<ManualSchedulerProvider, SchedulerSetupOptions> = (o, n) =>
+      new ManualSchedulerProvider(n, o);
+    return new SchedulerSetup(name, factory);
+  }
+
+  protected constructor(name: string | undefined, options: Readonly<SchedulerSetupOptions>) {
+    super('manual', name, options.scheduler);
+  }
+
+  /** @throws {DeveloperError} `leyyo.scheduler.invalid-pattern` for the pattern `bad`. */
+  check(pattern: string): void {
+    if (pattern === 'bad') {
+      throw new DeveloperError('leyyo.scheduler.invalid-pattern', { pattern });
+    }
+  }
+
+  /**
+   *
+   */
+  override lastDue(
+    _pattern: string,
+    _timezone: string,
+    after: Date,
+    before: Date,
+  ): Date | undefined {
+    return this.missed !== undefined && this.missed > after && this.missed <= before
+      ? this.missed
+      : undefined;
+  }
+
+  /**
+   *
+   */
+  addJob(job: SchedulerProviderJob): void {
+    this.jobs.set(job.id, job);
+  }
+
+  /**
+   *
+   */
+  start(): void {
+    this.isStarted = true;
+  }
+
+  /**
+   *
+   */
+  stop(): void {
+    this.isStarted = false;
+  }
+
+  /** Makes a job due at a time, as the library would. */
+  tick(id: string, at: Date): void {
+    this.jobs.get(id)?.due(at);
+  }
+}
 
 const wait = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -148,7 +226,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
   describe(`${id(1)} store`, () => {
     it(`${id(1, 1)} the first claim of a run id wins; a second one finds it taken`, async () => {
       const store = await create();
-      const options = { canOverlap: true, staleBefore: new Date(0) };
+      const options = { canOverlap: true, staleBefore: new Date(0), staleMs: 30_000 };
       expect(await store.claim(record({ runId: 'r-1' }), options)).toBe('claimed');
       expect(await store.claim(record({ runId: 'r-1', pod: 'pod-b' }), options)).toBe('taken');
       expect((await store.findRun('r-1'))?.pod).toBe('pod-a');
@@ -157,23 +235,34 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
     it(`${id(1, 2)} a run of a job still going makes the next one an overlap`, async () => {
       const store = await create();
       const staleBefore = new Date('2026-11-07T03:00:00.000Z');
-      await store.claim(record({ runId: 'r-1' }), { canOverlap: true, staleBefore });
+      const fresh = { canOverlap: false, staleBefore, staleMs: 30_000 };
+      expect(await store.claim(record({ runId: 'r-1' }), fresh)).toBe('claimed');
       const next = record({ runId: 'r-2', startedAt: new Date('2026-11-07T03:01:00.000Z') });
-      expect(await store.claim(next, { canOverlap: false, staleBefore })).toBe('overlap');
+      expect(await store.claim(next, fresh)).toBe('overlap');
       const skipped = await store.findRun('r-2');
       expect(skipped?.status).toBe('skipped');
       expect(skipped?.skipReason).toBe('overlap');
-      expect(await store.claim(record({ runId: 'r-3' }), { canOverlap: true, staleBefore })).toBe(
+      expect(await store.claim(record({ runId: 'r-3' }), { ...fresh, canOverlap: true })).toBe(
         'claimed',
       );
     });
 
     it(`${id(1, 3)} a running run without a fresh heartbeat does not count`, async () => {
       const store = await create();
-      await store.claim(record({ runId: 'r-1' }), { canOverlap: true, staleBefore: new Date(0) });
+      await store.claim(record({ runId: 'r-1' }), {
+        canOverlap: false,
+        staleBefore: new Date(0),
+        staleMs: 30_000,
+      });
+      // Stale by the clock of the pods (the record's heartbeat) and by the store's own clock.
+      await new Promise((resolve) => setTimeout(resolve, 10));
       const later = new Date('2026-11-07T04:00:00.000Z');
       expect(
-        await store.claim(record({ runId: 'r-2' }), { canOverlap: false, staleBefore: later }),
+        await store.claim(record({ runId: 'r-2' }), {
+          canOverlap: false,
+          staleBefore: later,
+          staleMs: 1,
+        }),
       ).toBe('claimed');
     });
 
@@ -330,6 +419,37 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       expect(await store.findControl('suite.StoreJob')).toBeUndefined();
       await store.purge(new Date('2026-11-08T00:00:00.000Z'));
       expect(await store.claimChange(claim)).toBe(true);
+    });
+
+    it(`${id(1, 12)} two runs of a job that cannot overlap, claimed at once, give one claim`, async () => {
+      const store = await create();
+      const options = {
+        canOverlap: false,
+        staleBefore: new Date('2026-11-07T03:00:00.000Z'),
+        staleMs: 30_000,
+      };
+      const outcomes = await Promise.all(
+        ['r-1', 'r-2', 'r-3'].map((runId) => store.claim(record({ runId }), options)),
+      );
+      expect(outcomes.filter((o) => o === 'claimed')).toHaveLength(1);
+      expect(outcomes.filter((o) => o === 'overlap')).toHaveLength(2);
+      // The run that ends frees the job: the next one is claimed.
+      const winner = ['r-1', 'r-2', 'r-3'][outcomes.indexOf('claimed')] ?? '';
+      await store.update(record({ runId: winner, status: 'success' }));
+      expect(await store.claim(record({ runId: 'r-4' }), options)).toBe('claimed');
+    });
+
+    it(`${id(1, 13)} a late heartbeat never turns an ended run back to running`, async () => {
+      const store = await create();
+      const options = { canOverlap: false, staleBefore: new Date(0), staleMs: 30_000 };
+      await store.claim(record({ runId: 'r-1' }), options);
+      await store.update(record({ runId: 'r-1', status: 'timeout' }));
+      await store.update(
+        record({ runId: 'r-1', heartbeatAt: new Date('2026-11-07T03:00:10.000Z') }),
+      );
+      expect((await store.findRun('r-1'))?.status).toBe('timeout');
+      // Its end freed the job; the late heartbeat did not take it again.
+      expect(await store.claim(record({ runId: 'r-2' }), options)).toBe('claimed');
     });
   });
 }

@@ -20,11 +20,16 @@ const log = logger.named('leyyo.scheduler.RunJobTask');
 export interface RunJobTask {
   /**
    * Runs the job named by the first argument, at the time of the second (ISO 8601), or at the
-   * minute the pod started without one.
+   * minute the pod started without one. A pod cannot read the time its CronJob scheduled (it is
+   * an annotation of the Job, not of the pod), so without the argument a pod that starts late (a
+   * pending pod, a slow image pull) runs the minute it started: a time Kubernetes starts twice
+   * in different minutes is claimed twice. `concurrencyPolicy: Forbid` keeps two pods of a
+   * CronJob apart.
    * @returns Its record; `undefined` when another pod has the time.
    * @throws {DeveloperError} `leyyo.scheduler.k8s.invalid-argument`.
    * @throws {JobNotFoundError} for a name that is no job.
-   * @throws {RunFailedError} for a run that did not finish its work.
+   * @throws {RunFailedError} for a run that did not finish its work, and for a run skipped because
+   * the store could not be reached (`store-down`).
    */
   run(args: readonly string[]): Promise<RunRecord | undefined>;
 }
@@ -42,7 +47,9 @@ class RunJobTaskImpl implements RunJobTask {
       log.info('the time is run by another pod', { job, scheduledAt: scheduledAt.toISOString() });
       return undefined;
     }
-    if (FAILED.has(record.status)) {
+    // A store that cannot be reached skips the run without a record: the time is lost unless the
+    // Job fails, so Kubernetes retries it (backoffLimit) and the failure is seen.
+    if (FAILED.has(record.status) || record.skipReason === 'store-down') {
       throw new RunFailedError({ job, runId: record.runId, status: record.status });
     }
     return record;

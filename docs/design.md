@@ -330,12 +330,18 @@ its pattern and time zone; disabled jobs are listed as such.
   request's `Correlation-Id` instead, so the click and the job's last log line share one id.
 - `maxConcurrency` (setup option) limits the runs of the process; a due run waits for a place, and
   the wait is logged.
-- The result, the duration and the errors are logged at the end.
+- The duration and the errors are logged at the end, and only the shape of the result (its type,
+  its number of keys, its size), never its values (`log.3.5`).
 - A run cannot be stopped from outside (a running JavaScript function cannot be cut). At
-  `timeoutMs` the scheduler aborts `ctx.signal`, records the run `timeout` and frees its place of
-  `maxConcurrency`; if the job still finishes later, its result is only logged and the record stays
-  `timeout`. Listening to the signal is the job's duty, and the guide says so (user's decision,
-  2026-11-06).
+  `timeoutMs` the scheduler aborts `ctx.signal`; the run keeps its place of `maxConcurrency`, its
+  `running` record and its heartbeats until its job returns, then it is recorded `timeout`, so no
+  other run of the job starts beside a job that is still working (changed 2026-11-14; before, the
+  place was freed at once). Listening to the signal is the job's duty, and the guide says so. The
+  one job mode of `@leyyo/scheduler-k8s` records `timeout` at once and fails its task, so the
+  process exits and the job with it. A drain that began during the start of a run (opening, the
+  control, the wait for a place, the claim) stops it before its job starts; a run claimed already
+  is recorded `interrupted`. `timeoutMs`, `heartbeatMs` and `shutdownWaitMs` are at most
+  2 147 483 647, the longest Node.js timer.
 
 ## 6. Store (db)
 
@@ -518,7 +524,8 @@ only the start and the end of runs, and a transport sends every event.
 (`scheduler.commands`): `trigger` (`by` kept as `triggeredBy`), `pause` (`from`, `until`, `reason`,
 `by`), `resume`, `enable`, `disable`, `schedule` / `unschedule` (timed changes, section 6.3),
 `cancel` (aborts the run's `ctx.signal` with a `RunCancelledError`, as a timeout does; the run ends
-`cancelled` at once with `cancelledBy`, and a run that ignores the signal goes on), `clear`,
+`cancelled` with `cancelledBy` when its job returns, keeping its place and its `running` record
+until then), `clear`,
 `stopAll`, `startAll`, `state`, `jobs`. Jobs are named by their identity, times are ISO strings.
 The engine keeps its own typed methods (classes, `Date`s) for code.
 

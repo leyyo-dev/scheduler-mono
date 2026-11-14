@@ -2,44 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { asl, systemInfo } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
-import {
-  BaseScheduler,
-  cronCall,
-  Scheduler,
-  scheduler,
-  SchedulerProvider,
-  SchedulerSetup,
-  type SchedulerOptions,
-  type SchedulerSetupOptions,
-} from '@leyyo/scheduler';
-import { schedulerTesting } from '@leyyo/scheduler/testing';
+import { BaseScheduler, cronCall, Scheduler, scheduler } from '@leyyo/scheduler';
+import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
 import { brokerSchedulerCommands, SCHEDULER_TOPICS } from '@leyyo/scheduler-broker';
-
-/** A timing provider that times nothing: the tests only need its options. */
-class IdleProvider extends SchedulerProvider<undefined> {
-  readonly native = undefined;
-  static create(): SchedulerSetup<IdleProvider> {
-    return new SchedulerSetup<IdleProvider, SchedulerSetupOptions>(
-      undefined,
-      (o) => new IdleProvider(o.scheduler),
-    );
-  }
-  protected constructor(options: SchedulerOptions | undefined) {
-    super('idle', undefined, options);
-  }
-  check(): void {
-    // Times nothing.
-  }
-  addJob(): void {
-    // Times nothing.
-  }
-  start(): void {
-    // Times nothing.
-  }
-  stop(): void {
-    // Times nothing.
-  }
-}
 
 let runs = 0;
 let seen: { kind: string | undefined; job: string | undefined; runId: string | undefined } = {
@@ -80,7 +45,7 @@ afterEach(async () => {
 describe('[2.2] the commands', () => {
   const start = async (): Promise<BrokerMemory> => {
     const broker = await memory();
-    IdleProvider.create()
+    ManualSchedulerProvider.create()
       .scheduler({ extensions: [brokerSchedulerCommands('events')] })
       .attach();
     scheduler.mount({ jobs: [ReportScheduler] });
@@ -140,7 +105,7 @@ describe('[2.2] the commands', () => {
   });
 
   it('[2.2.5] an unknown broker name stops the start', async () => {
-    IdleProvider.create()
+    ManualSchedulerProvider.create()
       .scheduler({ extensions: [brokerSchedulerCommands('nope')] })
       .attach();
     scheduler.mount({ jobs: [ReportScheduler] });
@@ -168,7 +133,7 @@ describe('[2.2] the commands', () => {
 describe('[2.3] hooks and the new commands', () => {
   it('[2.3.2] disable, stop-all and cancel go through the scheduler commands', async () => {
     const broker = await memory();
-    IdleProvider.create()
+    ManualSchedulerProvider.create()
       .scheduler({ extensions: [brokerSchedulerCommands('events')] })
       .attach();
     scheduler.mount({ jobs: [ReportScheduler] });

@@ -10,9 +10,12 @@ export interface SchedulerOptions {
   readonly extensions?: readonly SchedulerExtension[];
   /** The most runs of the process at once; a due run waits for a place. No limit by default. */
   readonly maxConcurrency?: number;
-  /** How long a drain waits for the running runs; 30 000 by default. */
+  /** How long a drain waits for the running runs; 30 000 by default, at most 2 147 483 647. */
   readonly shutdownWaitMs?: number;
-  /** How often a running run writes its heartbeat and progress; 10 000 by default. */
+  /**
+   * How often a running run writes its heartbeat and progress; 10 000 by default, at most
+   * 2 147 483 647 (a Node.js timer).
+   */
   readonly heartbeatMs?: number;
 }
 
@@ -47,8 +50,11 @@ export interface SchedulerProviderJob {
   due(scheduledAt: Date): void;
 }
 
-const isPositiveInteger = (value: number | undefined): boolean =>
-  value === undefined || (Number.isInteger(value) && value > 0);
+/** The longest delay of a Node.js timer; a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+const isPositiveInteger = (value: number | undefined, max: number): boolean =>
+  value === undefined || (Number.isInteger(value) && value > 0 && value <= max);
 
 /**
  * Says when the jobs are due (croner, node-cron...), one per process. It only times: the claim,
@@ -69,14 +75,16 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
   protected constructor(tech: string, name: string | undefined, options: SchedulerOptions = {}) {
     super(tech, name);
     for (const option of ['maxConcurrency', 'shutdownWaitMs', 'heartbeatMs'] as const) {
-      if (!isPositiveInteger(options[option])) {
+      const max = option === 'maxConcurrency' ? Number.MAX_SAFE_INTEGER : MAX_TIMER_MS;
+      if (!isPositiveInteger(options[option], max)) {
         throw new DeveloperError(
           'leyyo.scheduler.invalid-options',
-          `${option} must be a positive integer`,
+          `${option} must be a positive integer, at most ${String(max)}`,
           {
             option,
             value: options[option],
-            hint: `${option} is a count or a time in whole milliseconds; zero, negative and fractional values have no meaning.`,
+            max,
+            hint: `${option} is a count or a time in whole milliseconds; zero, negative and fractional values have no meaning, and a Node.js timer longer than ${String(MAX_TIMER_MS)} ms fires at once.`,
             fix: `Give a positive integer: .scheduler({ ${option}: ${option === 'maxConcurrency' ? '4' : '30_000'} }), or leave it out for the default.`,
           },
         );
