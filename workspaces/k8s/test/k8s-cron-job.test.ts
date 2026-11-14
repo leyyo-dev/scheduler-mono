@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { BadRequestError, tasks } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   JobNotFoundError,
@@ -150,9 +151,9 @@ describe('[2.3] the one job mode', () => {
     K8sCronJobProvider.create().attach();
     scheduler.mount({ jobs: [DeafScheduler] });
     const started = Date.now();
-    const failed: unknown = await runJobTask
-      .run(['DeafScheduler', '2026-11-13T00:00:00Z'])
-      .catch((e: unknown) => e);
+    const failed: unknown = await testTool.rejectionOf(
+      runJobTask.run(['DeafScheduler', '2026-11-13T00:00:00Z']),
+    );
     expect(failed).toBeInstanceOf(RunFailedError);
     expect((failed as RunFailedError).message).toContain('timeout');
     expect(Date.now() - started).toBeLessThan(1_000);

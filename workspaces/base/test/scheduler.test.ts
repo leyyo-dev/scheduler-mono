@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { BadRequestError, DeveloperError, Fqn, type AnyClass } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   DryRunRefusedError,
@@ -14,7 +15,6 @@ import {
   type SchedulerStore,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { settle } from './fake.ts';
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -76,7 +76,7 @@ class DryScheduler extends BaseScheduler {
 @Scheduler({ timeoutMs: 30 })
 class SlowScheduler extends BaseScheduler {
   override async run(ctx: SchedulerContext): Promise<{ aborted: boolean }> {
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await testTool.settle(80);
     return { aborted: ctx.signal.aborted };
   }
 }
@@ -207,7 +207,7 @@ describe('[1.3] dry runs and time limits', () => {
     const record = await schedulerTesting.run(SlowScheduler);
     expect(record.status).toBe('timeout');
     expect(record.error?.name).toBe('RunTimeoutError');
-    await settle(100);
+    await testTool.settle(100);
     const { items } = await scheduler.history(SlowScheduler);
     expect(items[0]?.status).toBe('timeout');
   });
@@ -237,7 +237,7 @@ describe('[1.4] scheduled runs', () => {
     const at = new Date('2026-11-07T00:00:00.400Z');
     fake.tick('NightlyScheduler', at);
     fake.tick('NightlyScheduler', at);
-    await settle();
+    await testTool.settle(20);
     const { items } = await scheduler.history(NightlyScheduler);
     expect(items).toHaveLength(1);
     expect(items[0]?.scheduledAt.toISOString()).toBe('2026-11-07T00:00:00.000Z');
@@ -247,11 +247,11 @@ describe('[1.4] scheduled runs', () => {
   it('[1.4.3] a run due while the previous one goes on is skipped (overlap)', async () => {
     const fake = await start();
     fake.tick('LongScheduler', new Date('2026-11-07T00:00:00Z'));
-    await settle();
+    await testTool.settle(20);
     fake.tick('LongScheduler', new Date('2026-11-07T00:01:00Z'));
-    await settle();
+    await testTool.settle(20);
     release();
-    await settle();
+    await testTool.settle(20);
     const { items } = await scheduler.history(LongScheduler);
     expect(items.map((r) => r.status).sort()).toEqual(['skipped', 'success']);
     expect(items.find((r) => r.status === 'skipped')?.skipReason).toBe('overlap');
@@ -262,10 +262,10 @@ describe('[1.4] scheduled runs', () => {
     await scheduler.pause(NightlyScheduler, { reason: 'maintenance', by: 'ops' });
     expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(true);
     fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
-    await settle();
+    await testTool.settle(20);
     await scheduler.resume(NightlyScheduler);
     fake.tick('NightlyScheduler', new Date('2026-11-08T00:00:00Z'));
-    await settle();
+    await testTool.settle(20);
     const { items } = await scheduler.history(NightlyScheduler);
     expect(items.map((r) => `${r.status}:${r.skipReason ?? ''}`).sort()).toEqual([
       'skipped:paused',
@@ -277,7 +277,7 @@ describe('[1.4] scheduled runs', () => {
     const fake = await start();
     await scheduler.pause(NightlyScheduler, { reason: 'short', until: new Date(Date.now() - 1) });
     fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
-    await settle();
+    await testTool.settle(20);
     expect((await scheduler.history(NightlyScheduler)).items[0]?.status).toBe('success');
   });
 
@@ -291,7 +291,7 @@ describe('[1.4] scheduled runs', () => {
     await scheduler.start();
     const fake = (await import('@leyyo/core')).provider.get(ManualSchedulerProvider);
     fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
-    await settle();
+    await testTool.settle(20);
     expect(notifier.events).toEqual(['finished:skipped']);
   });
 
@@ -299,7 +299,7 @@ describe('[1.4] scheduled runs', () => {
     const fake = await start();
     for (const day of ['07', '08', '09']) {
       fake.tick('NightlyScheduler', new Date(`2026-11-${day}T00:00:00Z`));
-      await settle();
+      await testTool.settle(20);
     }
     const page = await scheduler.history(NightlyScheduler, { limit: 2, offset: 1 });
     expect(page.pagination).toEqual({ limit: 2, offset: 1, total: 3 });
@@ -479,7 +479,7 @@ describe('[1.7] at least once and resuming', () => {
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [TakeoverScheduler] });
     await scheduler.start();
-    await settle(150);
+    await testTool.settle(150);
     expect((await store.findRun('dead-1'))?.status).toBe('taken-over');
     const { items } = await scheduler.history(TakeoverScheduler);
     const takeover = items.filter((r) => r.trigger === 'takeover');
@@ -504,7 +504,7 @@ describe('[1.7] at least once and resuming', () => {
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [OnceScheduler] });
     await scheduler.start();
-    await settle(150);
+    await testTool.settle(150);
     expect((await store.findRun('dead-2'))?.status).toBe('running');
     await scheduler.trigger(OnceScheduler).finished;
     expect(seen).toEqual([{ trigger: 'manual', previous: undefined }]);
@@ -576,11 +576,11 @@ describe('[1.8] missed times and outside triggers', () => {
     fake.missed = new Date('2026-11-12T06:00:00Z');
     scheduler.mount({ jobs: [MissedScheduler] });
     await scheduler.start();
-    await settle(50);
+    await testTool.settle(50);
     expect(ran).toEqual(['misfire@2026-11-12T06:00:00.000Z']);
     // The time sent again by the pattern is the same run: claimed already.
     fake.tick('MissedScheduler', new Date('2026-11-12T06:00:00Z'));
-    await settle(50);
+    await testTool.settle(50);
     expect(ran).toHaveLength(1);
     const { items } = await scheduler.history(MissedScheduler);
     expect(items.map((r) => `${r.trigger}:${r.status}`)).toEqual([
@@ -596,7 +596,7 @@ describe('[1.8] missed times and outside triggers', () => {
     fake.missed = new Date('2026-11-12T06:00:00Z');
     scheduler.mount({ jobs: [MissedScheduler] });
     await scheduler.start();
-    await settle(50);
+    await testTool.settle(50);
     expect(ran).toEqual([]);
   });
 

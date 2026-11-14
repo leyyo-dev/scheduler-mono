@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { BadRequestError } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   memorySchedulerStore,
@@ -14,12 +15,7 @@ import {
   type SchedulerHook,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeTransport, settle } from './fake.ts';
-
-const wait = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
+import { FakeTransport } from './fake.ts';
 
 @Scheduler({ pattern: '0 * * * *', description: 'Every hour', canDryRun: true })
 class HourlyScheduler extends BaseScheduler {
@@ -33,9 +29,9 @@ class HourlyScheduler extends BaseScheduler {
 class StepScheduler extends BaseScheduler {
   override async run(ctx: SchedulerContext): Promise<{ done: boolean }> {
     ctx.setProgress({ current: 1, total: 2 });
-    await wait(110);
+    await testTool.settle(110);
     ctx.setProgress({ current: 2, total: 2 });
-    await wait(110);
+    await testTool.settle(110);
     return { done: true };
   }
 }
@@ -78,7 +74,7 @@ describe('[8.1] events', () => {
     await start();
     await schedulerTesting.run(HourlyScheduler);
     await scheduler.pause(HourlyScheduler, { reason: 'maintenance', by: 'ops' });
-    await wait(50);
+    await testTool.settle(50);
     await scheduler.drain();
     const names = new Set(hook.events.map(([name]) => name));
     expect([...names].sort()).toEqual([
@@ -156,7 +152,7 @@ describe('[8.1] events', () => {
     scheduler.hook(hook);
     const record = await schedulerTesting.run(HourlyScheduler);
     expect(record.status).toBe('success');
-    await settle();
+    await testTool.settle(20);
     expect(hook.events.map(([n]) => n)).toEqual(['started', 'finished']);
   });
 
@@ -179,7 +175,7 @@ describe('[8.1] events', () => {
     const fake = await start(1_000);
     await scheduler.stopAll({ reason: 'incident' });
     fake.tick('HourlyScheduler', new Date('2026-11-08T10:00:00Z'));
-    await settle();
+    await testTool.settle(20);
     const finished = hook.events.filter(([n]) => n === 'finished').map(([, r]) => r as RunRecord);
     expect(finished.map((r) => `${r.status}:${r.skipReason ?? ''}`)).toEqual(['skipped:stopped']);
   });

@@ -4,6 +4,7 @@ import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
 import { schedulerStoreSuite } from '@leyyo/scheduler/testing';
 import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
+import { testTool } from '@leyyo/core/testing';
 
 afterEach(async () => {
   for (const db of sqls.list()) {
@@ -31,18 +32,18 @@ schedulerStoreSuite(2, async () => {
 
 // PostgreSQL runs when SQL_POSTGRES_HOST is set, with the other SQL_POSTGRES_* keys of the
 // driver (dsr.7.1); its tables are dropped before each run.
-const env = process.env;
-const postgresHost = env['SQL_POSTGRES_HOST'];
+const env = testTool.envOf('SQL_POSTGRES');
+const postgresHost = env['host'];
 if (postgresHost !== undefined) {
   schedulerStoreSuite(3, async () => {
     count++;
     const db = SqlPostgres.create(`scheduler-pg-${String(count)}`)
       .configure({
         host: postgresHost,
-        port: Number(env['SQL_POSTGRES_PORT'] ?? 5432),
-        database: env['SQL_POSTGRES_DATABASE'] ?? 'leyyo_test',
-        user: env['SQL_POSTGRES_USER'] ?? '',
-        password: env['SQL_POSTGRES_PASSWORD'],
+        port: Number(env['port'] ?? 5432),
+        database: env['database'] ?? 'leyyo_test',
+        user: env['user'] ?? '',
+        password: env['password'],
       })
       .attach();
     await db.connect();

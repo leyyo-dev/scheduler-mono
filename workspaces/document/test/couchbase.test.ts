@@ -2,21 +2,17 @@ import { afterAll, beforeAll, describe } from 'vitest';
 import { DocumentCouchbase } from '@leyyo/document-couchbase';
 import { schedulerStoreSuite } from '@leyyo/scheduler/testing';
 import { documentSchedulerStore } from '@leyyo/scheduler-document';
+import { testTool } from '@leyyo/core/testing';
 
 // Runs when DOCUMENT_COUCHBASE_URL is set, with the other DOCUMENT_COUCHBASE_* keys of the driver
 // (dsr.7.1; the values of my-couchbase in the Docker catalog). One connection for the file; the run
 // makes two collections of its own (the store adds their indexes), empties them before each test
 // and drops them at the end.
-const env = process.env;
-const url = env['DOCUMENT_COUCHBASE_URL'];
+const env = testTool.envOf('DOCUMENT_COUCHBASE');
+const url = env['url'];
 const suffix = Date.now().toString(36);
 const runs = `sched_runs_${suffix}`;
 const controls = `sched_controls_${suffix}`;
-
-const wait = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 
 describe.skipIf(url === undefined)('[3] couchbase', () => {
   let store: DocumentCouchbase | undefined;
@@ -25,10 +21,10 @@ describe.skipIf(url === undefined)('[3] couchbase', () => {
     store = DocumentCouchbase.create('scheduler-couchbase')
       .configure({
         url: url ?? '',
-        bucket: env['DOCUMENT_COUCHBASE_BUCKET'] ?? 'leyyo_test',
+        bucket: env['bucket'] ?? 'leyyo_test',
         scope: '_default',
-        username: env['DOCUMENT_COUCHBASE_USERNAME'] ?? '',
-        password: env['DOCUMENT_COUCHBASE_PASSWORD'] ?? '',
+        username: env['username'] ?? '',
+        password: env['password'] ?? '',
       })
       // Generous: the tests share a busy machine.
       .native({
@@ -55,7 +51,7 @@ describe.skipIf(url === undefined)('[3] couchbase', () => {
           if (attempt > 40) {
             throw e;
           }
-          await wait(250);
+          await testTool.settle(250);
         }
       }
     }

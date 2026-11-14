@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { BadRequestError, config } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { MetricsService } from '@leyyo/app-infra';
 import {
   BaseScheduler,
@@ -28,7 +29,7 @@ afterEach(() => {
 
 describe('[6.1] metrics', () => {
   it('[6.1.1] runs are counted by status, executed runs measured, errors counted by name', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    config.load({ sources: [testTool.source()] });
     const service = new MetricsService();
     schedulerMetrics.attach(service);
     schedulerMetrics.attach(service);

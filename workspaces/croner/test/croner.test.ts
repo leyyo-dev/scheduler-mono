@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BaseScheduler, Scheduler, scheduler } from '@leyyo/scheduler';
 import { schedulerSuite, schedulerTesting } from '@leyyo/scheduler/testing';
 import { CronerProvider } from '@leyyo/scheduler-croner';
+import { testTool } from '@leyyo/core/testing';
 
 schedulerSuite(2, (options) => CronerProvider.create().scheduler(options).attach());
 
@@ -21,7 +22,7 @@ describe('[3.1] croner with the scheduler', () => {
     CronerProvider.create().attach();
     scheduler.mount({ jobs: [TickScheduler] });
     await scheduler.start();
-    await new Promise((resolve) => setTimeout(resolve, 2_300));
+    await testTool.settle(2_300);
     await scheduler.drain();
     const { items } = await scheduler.history(TickScheduler);
     expect(items.length).toBeGreaterThanOrEqual(2);

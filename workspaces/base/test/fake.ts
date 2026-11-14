@@ -1,11 +1,5 @@
 import { BadRequestError, type HookConsumeOptions, type HookTransport } from '@leyyo/core';
 
-/** Waits for the promises the scheduler started on its own. */
-export const settle = (ms = 20): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-
 /** A transport the tests drive by hand: what was sent, and commands delivered with `deliver`. */
 export class FakeTransport implements HookTransport {
   readonly sent: { readonly channel: string; readonly data: object }[] = [];

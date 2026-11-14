@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { systemInfo } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   InvalidChangeError,
@@ -17,12 +18,7 @@ import {
   type SchedulerStore,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeTransport, settle } from './fake.ts';
-
-const wait = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
+import { FakeTransport } from './fake.ts';
 
 @Scheduler({ pattern: '0 3 * * *' })
 class NightlyScheduler extends BaseScheduler {
@@ -67,7 +63,7 @@ const tick = async (fake: ManualSchedulerProvider): Promise<RunRecord | undefine
   day++;
   const at = new Date(Date.UTC(2026, 10, day, 0, 0, 0));
   fake.tick('NightlyScheduler', at);
-  await settle();
+  await testTool.settle(20);
   const { items } = await scheduler.history(NightlyScheduler, { limit: 100 });
   return items.find((r) => r.scheduledAt.getTime() === at.getTime());
 };
@@ -90,7 +86,7 @@ describe('[9.1] commands from a transport', () => {
     expect(await transport.deliver(ch.triggerJob, { job: 'NightlyScheduler', by: 'alice' })).toBe(
       true,
     );
-    await settle();
+    await testTool.settle(20);
     const manual = (await scheduler.history(NightlyScheduler)).items[0];
     expect(manual).toMatchObject({ trigger: 'manual', status: 'success', triggeredBy: 'alice' });
 
@@ -120,7 +116,7 @@ describe('[9.1] commands from a transport', () => {
     expect((await scheduler.state(NightlyScheduler)).changes).toEqual([]);
 
     const { runId } = await scheduler.commands.trigger('WaitingScheduler');
-    await settle();
+    await testTool.settle(20);
     await transport.deliver(ch.cancelRun, { runId, by: 'ops' });
     const cancelled = await scheduler.commands.state('WaitingScheduler');
     expect(cancelled.last).toMatchObject({ runId, status: 'cancelled', cancelledBy: 'ops' });
@@ -151,7 +147,7 @@ describe('[9.1] commands from a transport', () => {
     expect(early.handlers.size).toBe(11);
     const late = new FakeTransport();
     scheduler.hook(late);
-    await settle();
+    await testTool.settle(20);
     expect(late.handlers.size).toBe(11);
     await scheduler.drain();
     expect(early.handlers.size).toBe(0);
@@ -211,13 +207,13 @@ describe('[9.1] commands from a transport', () => {
     });
     expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(false);
     await transport.deliver(ch.triggerJob, { service: 'billing-service', job: 'NightlyScheduler' });
-    await settle();
+    await testTool.settle(20);
     expect((await scheduler.history(NightlyScheduler)).items.map((r) => r.trigger)).toEqual([
       'schedule',
     ]);
 
     const { runId } = await scheduler.commands.trigger('WaitingScheduler');
-    await settle();
+    await testTool.settle(20);
     await transport.deliver(ch.cancelRun, { service: 'billing-service', runId });
     expect((await scheduler.state(WaitingScheduler)).last?.status).toBe('running');
     await transport.deliver(ch.cancelRun, { service, runId });
@@ -271,12 +267,12 @@ describe('[9.2] timed changes', () => {
       at: new Date(now + 160).toISOString(),
     });
     expect(outcome(await tick(fake))).toBe('success:');
-    await wait(80);
+    await testTool.settle(80);
     expect(outcome(await tick(fake))).toBe('skipped:paused');
     const paused = await scheduler.state(NightlyScheduler);
     expect(paused.pause).toMatchObject({ reason: 'night window', by: 'panel' });
     expect(paused.changes.map((c) => c.id)).toEqual(['on']);
-    await wait(100);
+    await testTool.settle(100);
     expect(outcome(await tick(fake))).toBe('success:');
     expect((await scheduler.state(NightlyScheduler)).changes).toEqual([]);
     expect(changed.filter((e) => e.action === 'applied').map((e) => e.changeId)).toEqual([
@@ -293,7 +289,7 @@ describe('[9.2] timed changes', () => {
     });
     expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(false);
     expect(outcome(await tick(fake))).toBe('success:');
-    await wait(80);
+    await testTool.settle(80);
     expect(outcome(await tick(fake))).toBe('skipped:paused');
   });
 
@@ -346,9 +342,9 @@ describe('[9.2] timed changes', () => {
       action: 'deactivate',
       at: new Date(Date.now() + 30).toISOString(),
     });
-    await wait(50);
+    await testTool.settle(50);
     expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(true);
-    await settle();
+    await testTool.settle(20);
     expect(changed.map((e) => e.action)).toEqual(['scheduled']);
     const kept = await memory.findControl('NightlyScheduler');
     expect(kept?.pause).toBeUndefined();
@@ -360,7 +356,7 @@ describe('[9.3] cancel', () => {
   it('[9.3.1] cancel aborts the signal and the run ends cancelled', async () => {
     await start();
     const run = scheduler.trigger(WaitingScheduler, { by: 'alice' });
-    await settle();
+    await testTool.settle(20);
     await scheduler.commands.cancel(run.runId, { reason: 'too slow', by: 'ops' });
     const record = await run.finished;
     expect(record).toMatchObject({
@@ -368,7 +364,7 @@ describe('[9.3] cancel', () => {
       triggeredBy: 'alice',
       cancelledBy: 'ops',
     });
-    await settle();
+    await testTool.settle(20);
     expect(reason).toBeInstanceOf(RunCancelledError);
     expect((await scheduler.state(WaitingScheduler)).last?.status).toBe('cancelled');
   });

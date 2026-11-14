@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { asl, systemInfo } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 import { BaseScheduler, cronCall, Scheduler, scheduler } from '@leyyo/scheduler';
@@ -21,11 +22,6 @@ class ReportScheduler extends BaseScheduler<{ runs: number }, { note?: string }>
     return Promise.resolve({ runs });
   }
 }
-
-const settle = (ms = 20): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 
 const memory = async (): Promise<BrokerMemory> => {
   const broker = BrokerMemory.create('events').configure({}).attach();
@@ -60,7 +56,7 @@ describe('[2.2] the commands', () => {
       data: { job: 'ReportScheduler', payload: { note: 'by hand' } },
     });
     await broker.drain();
-    await settle();
+    await testTool.settle(20);
     const { items } = await scheduler.history(ReportScheduler);
     expect(items).toHaveLength(1);
     expect(items[0]?.trigger).toBe('manual');
@@ -100,7 +96,7 @@ describe('[2.2] the commands', () => {
     await scheduler.drain();
     await broker.publish(SCHEDULER_TOPICS.triggerJob, { data: { job: 'ReportScheduler' } });
     await broker.drain();
-    await settle();
+    await testTool.settle(20);
     expect(runs).toBe(0);
   });
 

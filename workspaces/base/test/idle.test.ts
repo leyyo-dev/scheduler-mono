@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { lifecycle } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { BaseScheduler, Scheduler, scheduler } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeTransport, settle } from './fake.ts';
+import { FakeTransport } from './fake.ts';
 
 // No `@Scheduler` class at the top of this file: the process only imports the package, like a
 // server that reads `SCHEDULER_COMMAND_CHANNELS` and the command types.
@@ -22,7 +23,7 @@ describe('[10.1] importing the package', () => {
     scheduler.hook(transport);
     const timers = vi.spyOn(globalThis, 'setInterval');
     await lifecycle.start();
-    await settle();
+    await testTool.settle(20);
     expect(scheduler.isConfigured).toBe(false);
     expect(scheduler.jobs).toEqual([]);
     expect(transport.channels, 'no announced event').toEqual([]);
@@ -40,7 +41,7 @@ describe('[10.1] importing the package', () => {
     scheduler.hook(transport);
     const fake = ManualSchedulerProvider.create().attach();
     await lifecycle.start();
-    await settle();
+    await testTool.settle(20);
     expect(scheduler.isConfigured).toBe(true);
     expect(fake.isStarted).toBe(true);
     expect(transport.channels).toEqual(['scheduler.announced']);
@@ -60,7 +61,7 @@ describe('[10.1] importing the package', () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     await lifecycle.start();
-    await settle();
+    await testTool.settle(20);
     expect(scheduler.jobs).toEqual(['ManualScheduler']);
     expect(transport.channels).toEqual(['scheduler.announced']);
     expect((await schedulerTesting.run(ManualScheduler)).status).toBe('success');

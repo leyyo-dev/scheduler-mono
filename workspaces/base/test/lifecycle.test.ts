@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getFqn } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   memorySchedulerStore,
@@ -25,7 +26,6 @@ import {
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
 import en from '../src/assets/i18n/en.json' with { type: 'json' };
-import { settle } from './fake.ts';
 
 let running = 0;
 let most = 0;
@@ -35,7 +35,7 @@ class BusyScheduler extends BaseScheduler {
   override async run(): Promise<{ ok: boolean }> {
     running++;
     most = Math.max(most, running);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await testTool.settle(30);
     running--;
     return { ok: true };
   }
@@ -63,7 +63,7 @@ class EndlessScheduler extends BaseScheduler {
 @Scheduler()
 class DeafScheduler extends BaseScheduler {
   override async run(): Promise<{ ok: boolean }> {
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await testTool.settle(200);
     return { ok: true };
   }
 }
@@ -116,7 +116,7 @@ describe('[2.1] limits and the lifecycle', () => {
     ManualSchedulerProvider.create().attach();
     scheduler.mount({ jobs: [WarmScheduler] });
     await scheduler.start();
-    await settle();
+    await testTool.settle(20);
     const { items } = await scheduler.history(WarmScheduler);
     expect(items.map((r) => r.result)).toEqual([{ trigger: 'start' }]);
   });
@@ -124,7 +124,7 @@ describe('[2.1] limits and the lifecycle', () => {
   it('[2.1.3] a drain aborts the runs; one that listens ends interrupted', async () => {
     ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
     const run = scheduler.trigger(EndlessScheduler);
-    await settle();
+    await testTool.settle(20);
     await scheduler.drain();
     expect((await run.finished).status).toBe('interrupted');
     expect(() => scheduler.trigger(EndlessScheduler)).toThrow(/shutting down/);
@@ -133,10 +133,10 @@ describe('[2.1] limits and the lifecycle', () => {
   it('[2.1.4] a run that does not end within shutdownWaitMs is recorded interrupted', async () => {
     ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 20 }).attach();
     const run = scheduler.trigger(DeafScheduler);
-    await settle(5);
+    await testTool.settle(5);
     await scheduler.drain();
     expect((await run.finished).status).toBe('interrupted');
-    await settle(250);
+    await testTool.settle(250);
     expect((await scheduler.history(DeafScheduler)).items[0]?.status).toBe('interrupted');
   });
 
@@ -155,9 +155,9 @@ describe('[2.1] limits and the lifecycle', () => {
     ManualSchedulerProvider.create().scheduler({ maxConcurrency: 1, store }).attach();
     lateRuns = 0;
     const first = scheduler.trigger(StubbornScheduler);
-    await settle(60);
+    await testTool.settle(60);
     const second = scheduler.trigger(LateScheduler);
-    await settle(20);
+    await testTool.settle(20);
     expect(lateRuns).toBe(0);
     expect((await store.findRun(first.runId))?.status).toBe('running');
     releaseDeaf();
@@ -174,14 +174,14 @@ describe('[2.1] limits and the lifecycle', () => {
       .attach();
     lateRuns = 0;
     const first = scheduler.trigger(EndlessScheduler);
-    await settle();
+    await testTool.settle(20);
     const second = scheduler.trigger(LateScheduler);
-    const refused = second.finished.catch((e: unknown) => e);
-    await settle();
+    const refused = testTool.rejectionOf(second.finished);
+    await testTool.settle(20);
     await scheduler.drain();
     expect((await first.finished).status).toBe('interrupted');
     expect(await refused).toMatchObject({ name: 'ServiceUnavailableError' });
-    await settle();
+    await testTool.settle(20);
     expect(lateRuns).toBe(0);
   });
 

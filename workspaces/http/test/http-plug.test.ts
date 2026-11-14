@@ -1,15 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asl, AUTH_CLAIMS, provider } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { httpClients, Remote } from '@leyyo/http';
 import { AxiosProvider } from '@leyyo/http-axios';
 import { httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import { BaseScheduler, Scheduler, scheduler, type SchedulerContext } from '@leyyo/scheduler';
-
-const wait = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 
 /** Waits until its signal is aborted. */
 @Scheduler()
@@ -63,11 +59,6 @@ const post = (path: string, body?: unknown): Promise<Response> =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body ?? {}),
   });
-const settle = (ms = 50): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-
 beforeAll(async () => {
   AxiosProvider.create().client({ timeoutMs: 5_000 }).attach();
   const server = NodeHttpProvider.create()
@@ -119,7 +110,7 @@ describe('[2.1] the endpoints', () => {
     const response = await post('/jobs/InvoiceScheduler/trigger', { payload: { upTo: 4 } });
     expect(response.status).toBe(202);
     const { runId } = (await response.json()) as { runId: string };
-    await settle();
+    await testTool.settle(50);
     const runs = (await (await call('/jobs/InvoiceScheduler/runs?limit=1')).json()) as {
       items: { runId: string; result: unknown }[];
       pagination: { limit: number; offset: number; total: number };
@@ -158,7 +149,7 @@ describe('[2.1] the endpoints', () => {
         isDryRun: true,
       }),
     );
-    await settle();
+    await testTool.settle(50);
     const page = await scheduler.history(InvoiceScheduler, { limit: 1 });
     expect(page.items[0]?.runId).toBe(runId);
     expect(page.items[0]?.result).toEqual({ sent: 1, isDryRun: true });
@@ -196,9 +187,9 @@ describe('[2.3] the remote control under /leyyo/scheduler', () => {
     const { runId } = (await (await post('/jobs/WaitingScheduler/trigger', {})).json()) as {
       runId: string;
     };
-    await wait(30);
+    await testTool.settle(30);
     expect((await post(`/runs/${runId}/cancel`, {})).status).toBe(204);
-    await wait(30);
+    await testTool.settle(30);
     const last = (await scheduler.state(WaitingScheduler)).last;
     expect(last).toMatchObject({ runId, status: 'cancelled' });
     expect((await post(`/runs/${runId}/cancel`, {})).status).toBe(409);
@@ -237,11 +228,11 @@ describe('[2.4] the event stream', () => {
     const reading = until(events, (got) =>
       got.some((e) => e.type === 'finished' && e.run.status === 'cancelled'),
     );
-    await wait(60);
+    await testTool.settle(60);
     const { runId } = await api.trigger(
       Object.assign(new TriggerJobInput(), { job: 'WaitingScheduler' }),
     );
-    await wait(80);
+    await testTool.settle(80);
     await api.cancel({ runId });
     const got = await reading;
     expect(got.every((e) => e.run.job === 'WaitingScheduler')).toBe(true);
@@ -257,7 +248,7 @@ describe('[2.4] the event stream', () => {
     const first = await until(api.events({}), (got) => got.length > 0);
     const last = first.at(-1)?.id ?? '';
     await api.trigger(Object.assign(new TriggerJobInput(), { job: 'ReportScheduler' }));
-    await wait(100);
+    await testTool.settle(100);
     const missed = await until(api.events({ lastEventId: last }), (got) =>
       got.some((e) => e.type === 'finished' && e.run.job === 'ReportScheduler'),
     );
@@ -316,7 +307,7 @@ describe('[2.5] callers and streams', () => {
       await events.next();
       for (let index = 0; index < 3; index++) {
         await api.trigger(Object.assign(new TriggerJobInput(), { job: 'ReportScheduler' }));
-        await wait(30);
+        await testTool.settle(30);
       }
       expect(await Promise.race([events.next(), pending(200)])).toEqual({
         done: true,
@@ -330,7 +321,7 @@ describe('[2.5] callers and streams', () => {
   it('[2.5.4] closing the feed (the drain) ends every stream', async () => {
     const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
     const next = events.next();
-    await wait(10);
+    await testTool.settle(10);
     schedulerRunFeed.close();
     expect(await Promise.race([next, pending(200)])).toEqual({ done: true, value: undefined });
   });
