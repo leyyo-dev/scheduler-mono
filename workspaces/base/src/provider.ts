@@ -13,6 +13,12 @@ export interface SchedulerOptions {
   /** How long a drain waits for the running runs; 30 000 by default, at most 2 147 483 647. */
   readonly shutdownWaitMs?: number;
   /**
+   * How long a drain waits for each command channel and extension to stop (a broker consumer, the
+   * remote control), while the runs end; 10 000 by default, at most 2 147 483 647. One that takes
+   * longer is logged and left behind.
+   */
+  readonly closeTimeoutMs?: number;
+  /**
    * How often a running run writes its heartbeat and progress; 10 000 by default, at most
    * 2 147 483 647 (a Node.js timer).
    */
@@ -69,6 +75,7 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
   readonly extensions: readonly SchedulerExtension[];
   readonly maxConcurrency: number | undefined;
   readonly shutdownWaitMs: number;
+  readonly closeTimeoutMs: number;
   readonly heartbeatMs: number;
 
   /**
@@ -77,7 +84,12 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
    */
   protected constructor(tech: string, name: string | undefined, options: SchedulerOptions = {}) {
     super(tech, name);
-    for (const option of ['maxConcurrency', 'shutdownWaitMs', 'heartbeatMs'] as const) {
+    for (const option of [
+      'maxConcurrency',
+      'shutdownWaitMs',
+      'closeTimeoutMs',
+      'heartbeatMs',
+    ] as const) {
       const max = option === 'maxConcurrency' ? Number.MAX_SAFE_INTEGER : MAX_TIMER_MS;
       if (!isPositiveInteger(options[option], max)) {
         throw new DeveloperError(
@@ -97,6 +109,7 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
     this.extensions = options.extensions ?? [];
     this.maxConcurrency = options.maxConcurrency;
     this.shutdownWaitMs = options.shutdownWaitMs ?? 30_000;
+    this.closeTimeoutMs = options.closeTimeoutMs ?? 10_000;
     this.heartbeatMs = options.heartbeatMs ?? 10_000;
   }
 

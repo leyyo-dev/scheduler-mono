@@ -150,6 +150,7 @@ interface Settings {
   readonly extensions: readonly SchedulerExtension[];
   readonly maxConcurrency: number | undefined;
   readonly shutdownWaitMs: number;
+  readonly closeTimeoutMs: number;
   readonly heartbeatMs: number;
 }
 
@@ -194,6 +195,8 @@ const MESSAGE_LENGTH = 200;
  * `running` would be taken over by another pod (`at-least-once`) and its job run again.
  */
 const FINAL_WRITE_DELAYS_MS = [2_000, 4_000, 8_000, 16_000];
+/** How long a drain waits for each command channel and extension to stop by default. */
+const DEFAULT_CLOSE_TIMEOUT_MS = 10_000;
 
 /** Waits for a free place when `maxConcurrency` is set. */
 class Slots {
@@ -327,7 +330,8 @@ export class SchedulerEngine {
   private readonly _hooks = new HookSet<SchedulerHook>('scheduler', '@leyyo/scheduler');
   private readonly _commands: SchedulerCommands = new SchedulerCommandsImpl(this);
   private readonly _consumed = new Set<HookTransport>();
-  private _stoppers: (() => Promise<void>)[] = [];
+  /** What stops each consumed command channel, by channel, for the drain's logs. */
+  private _stoppers: { readonly channel: string; readonly stop: () => Promise<void> }[] = [];
   private _beat: NodeJS.Timeout | undefined;
   private _isKeepingHistory = false;
   private _isStarted = false;
@@ -516,7 +520,9 @@ export class SchedulerEngine {
 
   /**
    * Stops timing, aborts the running runs and waits for them up to `shutdownWaitMs`; a run still
-   * going is recorded `interrupted`.
+   * going is recorded `interrupted`. Meanwhile the command channels and the extensions stop, each
+   * within `closeTimeoutMs`; one that takes longer is logged and left behind, so a broker that
+   * does not answer never keeps the runs going or holds the drain.
    */
   async drain(): Promise<void> {
     this._isDraining = true;
@@ -526,33 +532,40 @@ export class SchedulerEngine {
     }
     this._provider?.stop();
     clearInterval(this._beat);
-    const stoppers = this._stoppers.splice(0);
-    this._consumed.clear();
-    for (const result of await Promise.allSettled(stoppers.map((stop) => stop()))) {
-      if (result.status === 'rejected') {
-        log.warn('a command channel not stopped', result.reason);
-      }
-    }
-    if (this._opened !== undefined) {
-      for (const extension of this._getSettings().extensions) {
-        try {
-          await extension.close?.();
-        } catch (e) {
-          log.warn('extension not closed', e, { extension: extension.name });
-        }
-      }
-    }
+    // The runs are aborted first: they end while the channels and the extensions stop.
     const active = [...this._active];
     for (const run of active) {
       run.controller.abort();
     }
-    const waitMs = this._getSettings().shutdownWaitMs;
+    const settings = this._getSettings();
+    const stoppers = this._stoppers.splice(0);
+    this._consumed.clear();
+    const closing = [
+      ...stoppers.map(({ channel, stop }) =>
+        this._closeWithin(stop, settings.closeTimeoutMs, 'a command channel not stopped', {
+          channel,
+        }),
+      ),
+      ...(this._opened === undefined
+        ? []
+        : settings.extensions.map((extension) =>
+            this._closeWithin(
+              () => extension.close?.() ?? Promise.resolve(),
+              settings.closeTimeoutMs,
+              'extension not closed',
+              { extension: extension.name },
+            ),
+          )),
+    ];
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      Promise.allSettled(active.map((r) => r.done)),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, waitMs);
-      }),
+    await Promise.all([
+      Promise.all(closing),
+      Promise.race([
+        Promise.allSettled(active.map((r) => r.done)),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, settings.shutdownWaitMs);
+        }),
+      ]),
     ]);
     clearTimeout(timer);
     const interrupted = [...this._active].map((r) => r.record.runId);
@@ -567,6 +580,17 @@ export class SchedulerEngine {
       interruptedRunIds: interrupted,
       at: new Date().toISOString(),
     }));
+  }
+
+  /**
+   * The longest time a drain may take with the settings of the process: the wait for the runs (or
+   * for the channels and extensions, when longer) and the tries of the runs' final writes. What a
+   * shutdown deadline (`INFRA_FORCE_EXIT_AFTER_MS` of `@leyyo/app-infra`) must cover.
+   */
+  get drainBudgetMs(): number {
+    const settings = this._getSettings();
+    const finalWritesMs = FINAL_WRITE_DELAYS_MS.reduce((sum, ms) => sum + ms, 0);
+    return Math.max(settings.shutdownWaitMs, settings.closeTimeoutMs) + finalWritesMs;
   }
 
   /**
@@ -943,6 +967,7 @@ export class SchedulerEngine {
         extensions: timing?.extensions ?? [],
         maxConcurrency: timing?.maxConcurrency,
         shutdownWaitMs: timing?.shutdownWaitMs ?? 30_000,
+        closeTimeoutMs: timing?.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,
         heartbeatMs: timing?.heartbeatMs ?? 10_000,
       };
       this._slots = new Slots(this._settings.maxConcurrency);
@@ -950,25 +975,97 @@ export class SchedulerEngine {
     return this._settings;
   }
 
+  /**
+   * Stops a command channel or an extension within `timeoutMs`; a failure or a timeout is logged
+   * with `message` and `fields` and never thrown. A stop that ends later is left to itself.
+   */
+  private async _closeWithin(
+    close: () => Promise<void>,
+    timeoutMs: number,
+    message: string,
+    fields: Readonly<Record<string, string>>,
+  ): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const result = await Promise.race([
+        Promise.resolve()
+          .then(close)
+          .then(() => 'done' as const),
+        new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => {
+            resolve('timeout');
+          }, timeoutMs);
+          timer.unref();
+        }),
+      ]);
+      if (result === 'timeout') {
+        log.warn(`${message}: timed out`, { ...fields, timeoutMs });
+      }
+    } catch (e) {
+      log.warn(message, e, fields);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Opens the store and the extensions once; concurrent callers share the opening. A failed
+   * opening is forgotten (the extensions it opened are closed again), so the next call tries
+   * again: a database that is down for a moment at start fails only the calls of that moment.
+   */
   private _open(): Promise<void> {
-    this._opened ??= (async () => {
+    if (this._opened !== undefined) {
+      return this._opened;
+    }
+    const opening = (async () => {
       const settings = this._getSettings();
       await this._openStore();
-      for (const extension of settings.extensions) {
-        await extension.open();
+      const opened: SchedulerExtension[] = [];
+      try {
+        for (const extension of settings.extensions) {
+          await extension.open();
+          opened.push(extension);
+        }
+      } catch (e) {
+        await Promise.all(
+          opened.map((extension) =>
+            this._closeWithin(
+              () => extension.close?.() ?? Promise.resolve(),
+              settings.closeTimeoutMs,
+              'extension not closed',
+              { extension: extension.name },
+            ),
+          ),
+        );
+        throw e;
       }
       log.info('scheduler opened', {
         store: settings.store.name,
         extensions: settings.extensions.map((e) => e.name),
       });
     })();
-    return this._opened;
+    this._opened = opening;
+    opening.catch(() => {
+      if (this._opened === opening) {
+        this._opened = undefined;
+      }
+    });
+    return opening;
   }
 
-  /** Opens the store only: a run of `runDue` opens no extension. */
+  /** Opens the store only, once; a failed opening is forgotten so the next call tries again. */
   private _openStore(): Promise<void> {
-    this._storeOpened ??= this._getSettings().store.open();
-    return this._storeOpened;
+    if (this._storeOpened !== undefined) {
+      return this._storeOpened;
+    }
+    const opening = Promise.resolve().then(() => this._getSettings().store.open());
+    this._storeOpened = opening;
+    opening.catch(() => {
+      if (this._storeOpened === opening) {
+        this._storeOpened = undefined;
+      }
+    });
+    return opening;
   }
 
   /** The id of a start run: one per version with a shared store, one per process without a version. */
@@ -1130,11 +1227,10 @@ export class SchedulerEngine {
     this._consumed.add(transport);
     for (const channel of Object.values(SCHEDULER_COMMAND_CHANNELS)) {
       try {
-        this._stoppers.push(
-          await transport.consume(channel, (data) => this.runCommand(channel, data), {
-            mode: SHARED_COMMANDS.has(channel) ? 'shared' : 'broadcast',
-          }),
-        );
+        const stop = await transport.consume(channel, (data) => this.runCommand(channel, data), {
+          mode: SHARED_COMMANDS.has(channel) ? 'shared' : 'broadcast',
+        });
+        this._stoppers.push({ channel, stop });
       } catch (e) {
         log.warn('a command channel not consumed', e, { channel });
       }

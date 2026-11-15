@@ -10,8 +10,10 @@ Postponed on 2026-11-06 while designing (see `design.md`).
   `K8sCronJobProvider` (schedule, `timeZone`, `LEYYO_TASK=scheduler.run-job`, `LEYYO_TASK_ARGS`
   with the job's FQN, `concurrencyPolicy: Forbid`, `startingDeadlineSeconds`, `backoffLimit`), in
   leyyo/cli-mono. Depends on the devops topic (the Helm chart).
-- [9][low] **Kubernetes `terminationGracePeriodSeconds`**: longer than the scheduler's
-  `shutdownWaitMs` (30 s by default); a to-do of the devops topic.
+- [9][hot] **Kubernetes `terminationGracePeriodSeconds`**: above `INFRA_DRAIN_DELAY_MS` +
+  `INFRA_FORCE_EXIT_AFTER_MS` and `LIFECYCLE_STOP_TIMEOUT_MS` of `@leyyo/core`, which cover
+  `scheduler.drainBudgetMs` (60 s by default; infra
+  warns at start when it does not); a to-do of the devops topic.
 - [10][low] **Hooks: `request` of a transport** (2026-11-08, `design.md` sections 7 and 8): the
   commands come only through `consume`; `request` is not used (no command needs an answer back
   yet).

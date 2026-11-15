@@ -7,6 +7,7 @@ import {
   logger,
   ServiceUnavailableError,
   type AnyClass,
+  type HookTransport,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
@@ -780,5 +781,100 @@ describe('[1.9] closing a run safely', () => {
     const ended = store.writes.slice(0, final).filter((w) => w === 'beat:end').length;
     assert.ok(started > 0);
     assert.equal(ended, started);
+  });
+});
+
+/** A job that ends as soon as its signal is aborted. */
+@Scheduler()
+class AbortableScheduler extends BaseScheduler {
+  override async run(ctx: SchedulerContext): Promise<{ aborted: boolean }> {
+    await new Promise<void>((resolve) => {
+      ctx.signal.addEventListener('abort', () => {
+        resolve();
+      });
+    });
+    return { aborted: ctx.signal.aborted };
+  }
+}
+
+describe('[1.10] draining and opening', () => {
+  afterEach(() => {
+    logger.$testReset();
+  });
+
+  test('[1.10.1] a drain aborts the runs first; a channel or an extension that never stops is given up', async () => {
+    const lines = logger.$testCapture();
+    const never = (): Promise<void> => new Promise<void>(() => undefined);
+    const transport: HookTransport = {
+      send: () => Promise.resolve(),
+      request: () => Promise.reject(new ServiceUnavailableError('No answers here')),
+      consume: () => Promise.resolve(never),
+    };
+    scheduler.hook(transport);
+    ManualSchedulerProvider.create()
+      .scheduler({
+        extensions: [{ name: 'stuck-extension', open: () => Promise.resolve(), close: never }],
+        closeTimeoutMs: 30,
+        shutdownWaitMs: 1_000,
+      })
+      .attach();
+    scheduler.mount({ jobs: [AbortableScheduler] });
+    await scheduler.start();
+    const { finished } = scheduler.trigger(AbortableScheduler);
+    await testTool.settle(20);
+    const started = performance.now();
+    await scheduler.drain();
+    assert.ok(performance.now() - started < 500);
+    testMatch.like((await finished).result, { aborted: true });
+    testMatch.like(lines.find((l) => l.message === 'extension not closed: timed out')?.fields, {
+      extension: 'stuck-extension',
+      timeoutMs: 30,
+    });
+    assert.ok(
+      lines.some(
+        (l) =>
+          l.message === 'a command channel not stopped: timed out' &&
+          typeof l.fields?.['channel'] === 'string',
+      ),
+    );
+  });
+
+  test('[1.10.2] a failed opening of the store is forgotten; concurrent callers share one try', async () => {
+    let opens = 0;
+    const store: SchedulerStore = {
+      ...sharedStore(),
+      open: async () => {
+        opens++;
+        await testTool.settle(5);
+        if (opens === 1) {
+          throw new ServiceUnavailableError('Store down');
+        }
+      },
+    };
+    ManualSchedulerProvider.create().scheduler({ store }).attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    const first = await Promise.allSettled([
+      scheduler.history(CountScheduler),
+      scheduler.history(CountScheduler),
+    ]);
+    testMatch.same(
+      first.map((r) => r.status),
+      ['rejected', 'rejected'],
+    );
+    assert.equal(opens, 1);
+    // The database is back: the next call opens again, and once.
+    testMatch.like(await scheduler.history(CountScheduler), { items: [] });
+    await scheduler.history(CountScheduler);
+    assert.equal(opens, 2);
+  });
+
+  test('[1.10.3] the drain budget covers the wait for the runs and the final writes', () => {
+    ManualSchedulerProvider.create().attach();
+    assert.equal(scheduler.drainBudgetMs, 60_000);
+    schedulerTesting.reset();
+    ManualSchedulerProvider.create()
+      .scheduler({ shutdownWaitMs: 5_000, closeTimeoutMs: 8_000 })
+      .attach();
+    assert.equal(scheduler.drainBudgetMs, 38_000);
   });
 });

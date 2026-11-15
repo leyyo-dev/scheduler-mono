@@ -73,6 +73,7 @@ CronerProvider.create()
     store: sqlSchedulerStore('billing'),
     maxConcurrency: 4,
     shutdownWaitMs: 30_000,
+    closeTimeoutMs: 10_000, // each command channel and extension at a drain
     heartbeatMs: 10_000, // a run is stuck after three missed heartbeats
   })
   .attach();
@@ -306,10 +307,26 @@ interface SchedulerProgress {
   when `scheduler.isConfigured` is false (no job, no timing provider) it attaches no metrics and
   does not start; `scheduler.start()` checks it too, and `drain()` of a scheduler never started,
   opened or run does nothing. A hook alone does not set a scheduler up.
-- `@OnDrain`: stops new runs, aborts `ctx.signal` of the running ones, waits for them up to
+- `@OnDrain`: stops new runs, aborts `ctx.signal` of the running ones first, waits for them up to
   `shutdownWaitMs` (setup option, 30 000 by default); a run still going is recorded
-  `interrupted`. Pods of Kubernetes need a
-  `terminationGracePeriodSeconds` longer than that wait (a to-do of the devops topic).
+  `interrupted`. Meanwhile the command channels and the extensions stop, each within
+  `closeTimeoutMs` (setup option, 10 000 by default); one that takes longer (a broker that does
+  not answer) is logged (`extension not closed: timed out`, `a command channel not stopped: timed
+out`) and left behind, so it never keeps the runs going (2026-11-15).
+- The whole drain takes at most `scheduler.drainBudgetMs`: the larger of `shutdownWaitMs` and
+  `closeTimeoutMs`, plus the tries of the final writes (30 s); 60 s with the defaults. The host
+  tells it to `shutdown.need` of `@leyyo/app-infra` (when that version has it), which warns at
+  start when `INFRA_FORCE_EXIT_AFTER_MS` is shorter: the process would exit with 1 in the middle
+  of the drain, leaving runs `running` and locks held. Set `INFRA_FORCE_EXIT_AFTER_MS` above the
+  budget and the Kubernetes `terminationGracePeriodSeconds` above `INFRA_DRAIN_DELAY_MS` +
+  `INFRA_FORCE_EXIT_AFTER_MS` (with the defaults `65000` and at least 75 s), or shorten
+  `shutdownWaitMs`. The lifecycle of `@leyyo/core` ends the whole stop at
+  `LIFECYCLE_STOP_TIMEOUT_MS` (30 s by default), so it is raised with the force exit
+  (`65000` with the defaults).
+- The store and the extensions open once, shared by concurrent callers; a failed opening is
+  forgotten (the extensions it opened are closed again), so the next call (a run, `history`,
+  `trigger`) tries again: a database down for a moment at start fails only the calls of that
+  moment, not every run until a restart (2026-11-15).
 
 ### 5.2 Checks at start
 
@@ -344,7 +361,7 @@ its pattern and time zone; disabled jobs are listed as such.
   one job mode of `@leyyo/scheduler-k8s` records `timeout` at once and fails its task, so the
   process exits and the job with it. A drain that began during the start of a run (opening, the
   control, the wait for a place, the claim) stops it before its job starts; a run claimed already
-  is recorded `interrupted`. `timeoutMs`, `heartbeatMs` and `shutdownWaitMs` are at most
+  is recorded `interrupted`. `timeoutMs`, `heartbeatMs`, `shutdownWaitMs` and `closeTimeoutMs` are at most
   2 147 483 647, the longest Node.js timer.
 
 ## 6. Store (db)
