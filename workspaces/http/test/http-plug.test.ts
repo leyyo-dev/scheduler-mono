@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { asl, AUTH_CLAIMS, provider } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { httpClients, Remote } from '@leyyo/http';
@@ -25,6 +25,7 @@ import {
   PauseJobInput,
   SchedulerApi,
   TriggerJobInput,
+  type SchedulerHttpCall,
   type SchedulerRunEvent,
 } from '@leyyo/scheduler-http';
 import { schedulerRunFeed } from '../src/run-feed.ts';
@@ -50,6 +51,13 @@ class ReportScheduler extends BaseScheduler {
 
 let base = '';
 let api: SchedulerApi;
+/** What `authorize` answers, and the calls it saw. */
+let isAllowed = true;
+const asked: SchedulerHttpCall[] = [];
+const authorize = (call: SchedulerHttpCall): boolean => {
+  asked.push(call);
+  return isAllowed;
+};
 
 const call = (path: string, init?: RequestInit): Promise<Response> =>
   fetch(`${base}/billing/leyyo/scheduler${path}`, init);
@@ -64,7 +72,7 @@ beforeAll(async () => {
   const server = NodeHttpProvider.create()
     .http({ port: 0, host: '127.0.0.1', contextPath: 'billing' })
     .attach();
-  const extension = httpSchedulerApi({ eventPollMs: 20 });
+  const extension = httpSchedulerApi({ eventPollMs: 20, authorize });
   httpServer.mount({ controllers: [extension.controller] });
   const address = await server.listen();
   base = `http://127.0.0.1:${String(address.port)}`;
@@ -270,7 +278,7 @@ describe('[2.5] callers and streams', () => {
     });
 
   it('[2.5.1] who did a command is the authenticated caller, never a field of the body', async () => {
-    const extension = httpSchedulerApi();
+    const extension = httpSchedulerApi({ authorize });
     const controller = new (extension.controller as new () => SchedulerApi)();
     await asl.$test({}, async () => {
       asl.set(AUTH_CLAIMS, { sub: 'ops' });
@@ -324,5 +332,41 @@ describe('[2.5] callers and streams', () => {
     await testTool.settle(10);
     schedulerRunFeed.close();
     expect(await Promise.race([next, pending(200)])).toEqual({ done: true, value: undefined });
+  });
+});
+
+describe('[2.6] authorization', () => {
+  afterEach(() => {
+    isAllowed = true;
+    asked.length = 0;
+  });
+
+  it('[2.6.1] without authorize the endpoints are never made', () => {
+    expect(() => httpSchedulerApi({} as Parameters<typeof httpSchedulerApi>[0])).toThrow(
+      expect.objectContaining({ code: 'leyyo.scheduler.http.no-authorize' }),
+    );
+  });
+
+  it('[2.6.2] a refused caller gets 403 on every route and changes nothing', async () => {
+    isAllowed = false;
+    expect((await post('/stop-all', { reason: 'mallory' })).status).toBe(403);
+    expect((await scheduler.state(InvoiceScheduler)).isStopped).toBe(false);
+    expect((await post('/start-all', {})).status).toBe(403);
+    expect((await post('/jobs/InvoiceScheduler/trigger', {})).status).toBe(403);
+    expect((await post('/jobs/ReportScheduler/pause', { reason: 'x' })).status).toBe(403);
+    expect((await scheduler.state(ReportScheduler)).isPaused).toBe(false);
+    expect((await call('/jobs')).status).toBe(403);
+    expect((await call('/events')).status).toBe(403);
+  });
+
+  it('[2.6.3] authorize sees the action and the job of the call', async () => {
+    const before = (await scheduler.history(ReportScheduler, { limit: 100 })).pagination.total;
+    isAllowed = false;
+    expect((await post('/jobs/ReportScheduler/trigger', {})).status).toBe(403);
+    expect(asked).toEqual([{ action: 'trigger', job: 'ReportScheduler', runId: undefined }]);
+    await testTool.settle(30);
+    expect((await scheduler.history(ReportScheduler, { limit: 100 })).pagination.total).toBe(
+      before,
+    );
   });
 });

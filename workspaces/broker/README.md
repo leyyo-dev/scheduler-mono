@@ -63,8 +63,18 @@ CronerProvider.create()
 
 Every command may also carry `service`, the service that runs it; a service runs a command only
 when `service` is missing or equals its own name (`systemInfo.serviceName`), and skips any other.
-Name it for `scheduler.stop-all`, `scheduler.start-all`, `scheduler.cancel-run` and
-`scheduler.clear-run`, or every service on the topic runs them.
+`scheduler.stop-all`, `scheduler.start-all` and `scheduler.trigger-job` must name it: without it
+they are dropped with a warning (`scheduler command without its service dropped`), never retried;
+a `stop-all` with `{}` would otherwise stop the jobs of every service on the topic until a
+`start-all`. Name it for `scheduler.cancel-run` and `scheduler.clear-run` too, or every service on
+the topic runs them.
+
+Whoever can publish on these topics is trusted: a broker carries no caller, so keep the writers of
+the topics to the services that control the scheduler. A trigger's `payload` reaches the job as it
+is (`ctx.payload`): a job declares no runtime type for it (`P` of `BaseScheduler` is only a
+TypeScript type), so a job that takes one checks it. These commands should go through a signed
+channel of `@leyyo/core` once it exists (it is being designed); until then the broker's own access
+rules are the only guard.
 
 A command names a job by its FQN; a service that does not have the job (or a pod the run), skips
 it, and a malformed command is dropped with a warning, never retried.

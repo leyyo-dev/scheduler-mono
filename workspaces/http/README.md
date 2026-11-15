@@ -38,12 +38,27 @@ only when the setup asks for them, and a hook that sends every run to a service 
 
 ```ts
 import { CronerProvider } from '@leyyo/scheduler-croner';
+import { AUTH_SCHEME } from '@leyyo/core';
 import { httpSchedulerApi } from '@leyyo/scheduler-http';
 
 CronerProvider.create()
-  .scheduler({ extensions: [httpSchedulerApi()] }) // opens /{service}/leyyo/scheduler/...
+  .scheduler({
+    // opens /{service}/leyyo/scheduler/...; authorize runs before every route
+    extensions: [httpSchedulerApi({ authorize: (call, ctx) => ctx.find(AUTH_SCHEME) === 'jwt' })],
+  })
   .attach();
 ```
+
+`authorize` is required (breaking change: `httpSchedulerApi()` without it throws the developer
+error `leyyo.scheduler.http.no-authorize`). The routes stop, start and trigger the jobs of the
+service, so they are never served open. It runs before every route, the reading ones and the event
+stream too, after the application's middleware wrote the caller into the context:
+`authorize({ action, job, runId }, ctx)`, where `action` is the method of `SchedulerApi`
+(`trigger`, `stopAll`, `events`, ...). `false` answers 403 `ForbiddenError`; throwing
+`UnauthorizedError` answers 401. A service that trusts every caller that reaches it writes
+`authorize: () => true`; that is dangerous: whoever reaches a pod can then stop every job of the
+service. Calling `httpSchedulerApi` again gives the same controller, with the `authorize` of the
+last call.
 
 Every endpoint runs through `scheduler.commands` (`SchedulerCommands`), the same path as the
 command channels of a transport and the broker plug.
@@ -73,7 +88,7 @@ anyone can write it. Without a security layer it stays empty.
 `/events` is the live view of a panel (`@EventStream` of `@leyyo/common-http`): first the newest
 run of every job (`state`), then each change of the newest runs (`started`, `progressed`,
 `finished`), `SchedulerRunEvent { id, type, run }`. The changes are read from the store every
-`eventPollMs` while a client listens (`httpSchedulerApi({ eventPollMs: 2000 })`), so the runs of
+`eventPollMs` while a client listens (`httpSchedulerApi({ authorize, eventPollMs: 2000 })`), so the runs of
 every pod come, with the progress of their last heartbeat. A client that connects again gets what
 it missed when it lands on the same pod (the last 200 events), the state again otherwise; the
 remote of `@leyyo/http` does that on its own (`for await (const e of api.events({ job }))`). A

@@ -23,15 +23,13 @@ import {
   SchedulerCommandsImpl,
   type SchedulerCommands,
 } from './commands.ts';
-import {
-  DryRunRefusedError,
-  JobNotFoundError,
-  RunCancelledError,
-  RunNotActiveError,
-  RunNotFoundError,
-  RunNotStuckError,
-  RunTimeoutError,
-} from './errors.ts';
+import { DryRunRefusedError } from './dry-run-refused.error.ts';
+import { JobNotFoundError } from './job-not-found.error.ts';
+import { RunCancelledError } from './run-cancelled.error.ts';
+import { RunNotActiveError } from './run-not-active.error.ts';
+import { RunNotFoundError } from './run-not-found.error.ts';
+import { RunNotStuckError } from './run-not-stuck.error.ts';
+import { RunTimeoutError } from './run-timeout.error.ts';
 import { cronCall } from './cron-call.ctx.ts';
 import {
   BaseScheduler,
@@ -170,8 +168,20 @@ interface ActiveRun {
    */
   ending?: { readonly status: RunStatus; readonly error?: RunError };
   /** Closes the record at a timeout or a cancel without waiting: the one job mode (`runDue`). */
-  readonly closesAtEnding: boolean;
+  readonly shouldCloseAtEnding: boolean;
   readonly done: Promise<RunRecord>;
+  /** Writes the heartbeat while the run goes on and while its final record is being written. */
+  heartbeat?: NodeJS.Timeout;
+  /** The heartbeat on its way to the store; the next beat is skipped until it is written. */
+  beat?: Promise<void> | undefined;
+  /** The writes of the run's record, one after the other: a heartbeat never crosses the end. */
+  writes: Promise<void>;
+  /** How many writes of `writes` are not done yet. */
+  inFlight: number;
+  /** The last `running` record: what the heartbeat writes while the final record is retried. */
+  alive?: RunRecord;
+  /** Closes the run when its job ignores the aborted signal (`_end`). */
+  grace?: NodeJS.Timeout;
 }
 
 const DAY_MS = 86_400_000;
@@ -179,6 +189,11 @@ const DAY_MS = 86_400_000;
 const TIMED_REASON = 'timed change';
 const KEEP_DAYS = 30;
 const MESSAGE_LENGTH = 200;
+/**
+ * The waits between the tries of a run's final write: 5 tries over about 30 seconds. A record left
+ * `running` would be taken over by another pod (`at-least-once`) and its job run again.
+ */
+const FINAL_WRITE_DELAYS_MS = [2_000, 4_000, 8_000, 16_000];
 
 /** Waits for a free place when `maxConcurrency` is set. */
 class Slots {
@@ -314,7 +329,7 @@ export class SchedulerEngine {
   private readonly _consumed = new Set<HookTransport>();
   private _stoppers: (() => Promise<void>)[] = [];
   private _beat: NodeJS.Timeout | undefined;
-  private _keepsHistory = false;
+  private _isKeepingHistory = false;
   private _isStarted = false;
   private _settings: Settings | undefined;
   private _slots: Slots | undefined;
@@ -339,7 +354,7 @@ export class SchedulerEngine {
   hook(value: SchedulerHook | HookTransport, options: SchedulerHookOptions = {}): void {
     this._hooks.add(value, options.digestKey === undefined ? {} : { digestKey: options.digestKey });
     if (options.keepsHistory === true) {
-      this._keepsHistory = true;
+      this._isKeepingHistory = true;
     }
     if (this._isStarted && isHookTransport(value)) {
       void this._consume(value);
@@ -541,9 +556,11 @@ export class SchedulerEngine {
     ]);
     clearTimeout(timer);
     const interrupted = [...this._active].map((r) => r.record.runId);
-    for (const run of [...this._active]) {
-      await this._close(run, run.ending ?? { status: 'interrupted' }, run.ctx);
-    }
+    await Promise.all(
+      [...this._active].map((run) =>
+        this._close(run, run.ending ?? { status: 'interrupted' }, run.ctx),
+      ),
+    );
     this._emit('drained', () => ({
       service: systemInfo.serviceName ?? '',
       pod: systemInfo.hostname,
@@ -702,7 +719,7 @@ export class SchedulerEngine {
    * Cancels a run of this process: its `ctx.signal` is aborted with a `RunCancelledError`, and the
    * run ends `cancelled` when its job returns. Until then it keeps its place (`maxConcurrency`)
    * and its `running` record, so no other run of the job starts beside it; a job that ignores the
-   * signal holds them until it ends (or the application drains).
+   * signal holds them for one heartbeat more, then its run is closed without it (`_end`).
    * @throws {RunNotFoundError}
    * @throws {RunNotActiveError} for a run that is not running in this process.
    */
@@ -738,7 +755,9 @@ export class SchedulerEngine {
   /**
    * Ends a run from outside its job (a timeout, a cancel): aborts its signal and sets how it ends.
    * The record is closed when the job returns, so its place and its `running` record stay while
-   * the job still works; the one job mode closes it at once, since its process exits.
+   * the job still works; the one job mode closes it at once, since its process exits. A job that
+   * has not returned one heartbeat after the abort ignores its signal: its run is closed anyway
+   * (its heartbeat stops, its place and the lock of its job are freed), logged as an error.
    */
   private async _end(
     run: ActiveRun,
@@ -750,9 +769,27 @@ export class SchedulerEngine {
     }
     run.ending = ending;
     run.controller.abort(reason);
-    if (run.closesAtEnding) {
+    if (run.shouldCloseAtEnding) {
       await this._close(run, ending, run.ctx);
+      return;
     }
+    // A job that ignores its signal would keep its place, its heartbeat and the lock of its job
+    // for the life of the pod: after one beat of grace the run is closed without it.
+    const graceMs = this._getSettings().heartbeatMs;
+    run.grace = setTimeout(() => {
+      if (run.isClosed) {
+        return;
+      }
+      log.error('job ignored its signal; its run is closed while the job may still be working', {
+        job: run.record.job,
+        runId: run.record.runId,
+        status: ending.status,
+        graceMs,
+        fix: 'Pass ctx.signal to the calls of the job, or check ctx.signal.aborted between its steps, and return when it is aborted.',
+      });
+      void this._close(run, ending, run.ctx);
+    }, graceMs);
+    run.grace.unref();
   }
 
   /**
@@ -851,7 +888,7 @@ export class SchedulerEngine {
     this._stoppers = [];
     clearInterval(this._beat);
     this._beat = undefined;
-    this._keepsHistory = false;
+    this._isKeepingHistory = false;
     this._isStarted = false;
   }
 
@@ -1470,7 +1507,7 @@ export class SchedulerEngine {
     job: MountedJob,
     base: RunRecord,
     previous: PreviousRun | undefined,
-    closesAtEnding: boolean,
+    shouldCloseAtEnding: boolean,
   ): Promise<RunRecord> {
     const settings = this._getSettings();
     const controller = new AbortController();
@@ -1481,29 +1518,18 @@ export class SchedulerEngine {
       ctx,
       controller,
       isClosed: false,
-      closesAtEnding,
+      shouldCloseAtEnding,
       done: new Promise<RunRecord>((resolve) => {
         resolveDone = resolve;
       }),
+      writes: Promise.resolve(),
+      inFlight: 0,
     };
     this._active.add(run);
-    const heartbeat = setInterval(() => {
-      run.record = {
-        ...run.record,
-        heartbeatAt: new Date(),
-        ...(ctx.progress === undefined ? {} : { progress: ctx.progress }),
-      };
-      settings.store.update(run.record).catch((e: unknown) => {
-        log.warn('heartbeat not written', e, { job: job.id, runId: base.runId });
-      });
-      const progress = ctx.progress === undefined ? undefined : JSON.stringify(ctx.progress);
-      if (progress !== undefined && progress !== run.lastProgress) {
-        run.lastProgress = progress;
-        const record = run.record;
-        this._emit('progressed', () => record);
-      }
+    run.heartbeat = setInterval(() => {
+      this._heartbeat(run);
     }, settings.heartbeatMs);
-    heartbeat.unref();
+    run.heartbeat.unref();
     let timeout: NodeJS.Timeout | undefined;
     const timeoutMs = job.options.timeoutMs;
     if (timeoutMs !== undefined) {
@@ -1516,7 +1542,7 @@ export class SchedulerEngine {
         });
         void this._end(run, { status: 'timeout', error: runErrorOf(error, undefined) }, error).then(
           () => {
-            if (closesAtEnding) {
+            if (shouldCloseAtEnding) {
               // The process of one job exits now: its record is final, the job dies with it.
               resolveDone(run.record);
             }
@@ -1539,8 +1565,8 @@ export class SchedulerEngine {
         }
       })
       .then(async (result) => {
-        clearInterval(heartbeat);
         clearTimeout(timeout);
+        clearTimeout(run.grace);
         if (run.isClosed) {
           log.info('run ended after its record was closed', {
             job: job.id,
@@ -1607,6 +1633,8 @@ export class SchedulerEngine {
       return;
     }
     run.isClosed = true;
+    clearTimeout(run.grace);
+    run.alive = run.record;
     this._active.delete(run);
     this._slots?.give();
     const finishedAt = new Date();
@@ -1621,7 +1649,8 @@ export class SchedulerEngine {
       ...(end.error === undefined ? {} : { error: end.error }),
       ...(progress === undefined ? {} : { progress }),
     };
-    await this._write(run.record);
+    await this._writeFinal(run);
+    clearInterval(run.heartbeat);
     this._warnNoKey(run.record, ctx);
     const errorNames = [
       ...(ctx?.errors ?? []),
@@ -1678,6 +1707,95 @@ export class SchedulerEngine {
     });
   }
 
+  /**
+   * Writes the heartbeat of a run: its `running` record with a fresh `heartbeatAt` and its
+   * progress, or, while its final record is retried, the last `running` record (a store keeps an
+   * ended record as it is, so a late beat never undoes the end). A beat still on its way skips
+   * this one; every write of the run waits for the one before (`_inTurn`).
+   */
+  private _heartbeat(run: ActiveRun): void {
+    if (run.beat !== undefined) {
+      return;
+    }
+    const now = new Date();
+    let record: RunRecord;
+    if (run.isClosed) {
+      record = { ...(run.alive ?? run.record), status: 'running', heartbeatAt: now };
+    } else {
+      const progress = run.ctx.progress;
+      run.record = {
+        ...run.record,
+        heartbeatAt: now,
+        ...(progress === undefined ? {} : { progress }),
+      };
+      record = run.record;
+      const shown = progress === undefined ? undefined : JSON.stringify(progress);
+      if (shown !== undefined && shown !== run.lastProgress) {
+        run.lastProgress = shown;
+        this._emit('progressed', () => record);
+      }
+    }
+    const store = this._getSettings().store;
+    run.beat = this._inTurn(run, () => store.update(record))
+      .catch((e: unknown) => {
+        log.warn('heartbeat not written', e, { job: record.job, runId: record.runId });
+      })
+      .finally(() => {
+        run.beat = undefined;
+      });
+  }
+
+  /**
+   * Runs a write of a run's record after the writes before it, failed or not; at once when none is
+   * on its way.
+   */
+  private _inTurn(run: ActiveRun, write: () => Promise<void>): Promise<void> {
+    const result = run.inFlight === 0 ? (async () => write())() : run.writes.then(write);
+    run.inFlight++;
+    run.writes = result
+      .catch(() => undefined)
+      .finally(() => {
+        run.inFlight--;
+      });
+    return result;
+  }
+
+  /**
+   * Writes the final record of a run, after a heartbeat on its way; a failure is tried again, 5
+   * times over about 30 seconds (`FINAL_WRITE_DELAYS_MS`), while the heartbeat keeps the record
+   * fresh, so no other pod takes over a run that ended. After the last try the record stays
+   * `running`: logged as an error, since another pod may run the job again.
+   */
+  private async _writeFinal(run: ActiveRun): Promise<void> {
+    const store = this._getSettings().store;
+    const { job, runId } = run.record;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this._inTurn(run, () => store.update(run.record));
+        if (attempt > 1) {
+          log.info('run record written after a retry', { job, runId, attempt });
+        }
+        return;
+      } catch (e) {
+        const delayMs = FINAL_WRITE_DELAYS_MS[attempt - 1];
+        if (delayMs === undefined) {
+          log.error('run record not written', e, {
+            job,
+            runId,
+            attempts: attempt,
+            status: run.record.status,
+            hint: 'The record stays running; with at-least-once delivery another pod takes the run over and runs the job again.',
+          });
+          return;
+        }
+        log.warn('run record not written; trying again', e, { job, runId, attempt, delayMs });
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, delayMs).unref();
+        });
+      }
+    }
+  }
+
   private async _write(record: RunRecord): Promise<void> {
     try {
       await this._getSettings().store.update(record);
@@ -1706,7 +1824,7 @@ export class SchedulerEngine {
   private async _purge(): Promise<void> {
     const settings = this._getSettings();
     const now = Date.now();
-    if (this._keepsHistory || now - this._lastPurgeAt < DAY_MS) {
+    if (this._isKeepingHistory || now - this._lastPurgeAt < DAY_MS) {
       return;
     }
     this._lastPurgeAt = now;

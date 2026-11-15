@@ -162,27 +162,36 @@ class DocumentSchedulerStore implements SchedulerStore {
   /**
    * Writes the record unless the stored one has ended already: a late heartbeat never turns a
    * finished run back to `running`. A `running` record refreshes its job's running run document;
-   * an ended one removes it.
+   * an ended one removes it. A CAS conflict is read again once: when the document still belongs
+   * to the run (a heartbeat of the same run landed between the read and the write), the write is
+   * tried again; when another pod took it over, it is left.
    */
   async update(record: RunRecord): Promise<void> {
     const { runs, controls } = await this._ready();
     await this._write(runs, record);
     const key = `${LOCK_PREFIX}${record.job}`;
-    const held = await controls.get(key);
-    if (held === undefined || (held.value as unknown as StoredLock).runId !== record.runId) {
-      return;
-    }
-    const options = held.cas === undefined ? {} : { cas: held.cas };
-    try {
-      if (record.status === 'running') {
-        await controls.replace(key, this._lockOf(record), options);
-      } else {
-        await controls.remove(key, options);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const held = await controls.get(key);
+      if (held === undefined || (held.value as unknown as StoredLock).runId !== record.runId) {
+        return;
       }
-    } catch (e) {
-      // Another pod took a stale document over, or it is gone: it is not this run's any more.
-      if (!(e instanceof DocumentChangedError || e instanceof DocumentMissingError)) {
-        throw e;
+      const options = held.cas === undefined ? {} : { cas: held.cas };
+      try {
+        if (record.status === 'running') {
+          await controls.replace(key, this._lockOf(record), options);
+        } else {
+          await controls.remove(key, options);
+        }
+        return;
+      } catch (e) {
+        if (e instanceof DocumentMissingError) {
+          // Gone: it is not this run's any more.
+          return;
+        }
+        if (!(e instanceof DocumentChangedError)) {
+          throw e;
+        }
+        // Changed between the read and the write: read again, once.
       }
     }
   }

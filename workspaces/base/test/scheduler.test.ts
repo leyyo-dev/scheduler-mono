@@ -1,5 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { BadRequestError, DeveloperError, Fqn, type AnyClass } from '@leyyo/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  BadRequestError,
+  DeveloperError,
+  Fqn,
+  logger,
+  ServiceUnavailableError,
+  type AnyClass,
+} from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
@@ -613,5 +620,139 @@ describe('[1.8] missed times and outside triggers', () => {
       status: 'skipped',
       skipReason: 'disabled',
     });
+  });
+});
+
+/** A job that never looks at its signal: it returns only when the test lets it. */
+let letDeafGo: () => void = () => undefined;
+
+@Scheduler({ timeoutMs: 30 })
+class DeafScheduler extends BaseScheduler {
+  override async run(): Promise<{ done: boolean }> {
+    await new Promise<void>((resolve) => {
+      letDeafGo = resolve;
+    });
+    return { done: true };
+  }
+}
+
+/** A job that takes a while, so a heartbeat is written while it runs. */
+@Scheduler()
+class QuickScheduler extends BaseScheduler {
+  override async run(): Promise<{ ok: boolean }> {
+    await testTool.settle(50);
+    return { ok: true };
+  }
+}
+
+/** A shared store that records its writes and can fail the final ones or slow the heartbeats. */
+const watchedStore = (
+  options: { failFinal?: number; beatMs?: number } = {},
+): SchedulerStore & { writes: string[] } => {
+  const store = sharedStore();
+  const writes: string[] = [];
+  let failFinal = options.failFinal ?? 0;
+  return {
+    ...store,
+    writes,
+    update: async (r) => {
+      if (r.status === 'running') {
+        writes.push('beat:start');
+        if (options.beatMs !== undefined) {
+          await testTool.settle(options.beatMs);
+        }
+        await store.update(r);
+        writes.push('beat:end');
+        return;
+      }
+      writes.push(`final:${r.status}`);
+      if (failFinal > 0) {
+        failFinal--;
+        throw new ServiceUnavailableError('Store down');
+      }
+      await store.update(r);
+    },
+  };
+};
+
+describe('[1.9] closing a run safely', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    letDeafGo();
+    logger.$testReset();
+  });
+
+  it('[1.9.1] a failed final write is retried while the heartbeat goes on; no takeover', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const store = watchedStore({ failFinal: 2 });
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    const { runId, finished } = scheduler.trigger(CountScheduler);
+    // Tries at 0 s (fails), 2 s (fails), 6 s (written).
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect((await finished).status).toBe('success');
+    expect((await store.findRun(runId))?.status).toBe('success');
+    const finals = store.writes.filter((w) => w.startsWith('final:'));
+    expect(finals).toHaveLength(3);
+    // The heartbeat kept the record fresh between the tries.
+    const first = store.writes.indexOf('final:success');
+    expect(store.writes.slice(first).filter((w) => w === 'beat:end').length).toBeGreaterThan(0);
+    // Written: the heartbeat stops.
+    const count = store.writes.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.writes).toHaveLength(count);
+  });
+
+  it('[1.9.2] after the last try the failure is logged as an error and the heartbeat stops', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const lines = logger.$testCapture();
+    const store = watchedStore({ failFinal: 99 });
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    const { finished } = scheduler.trigger(CountScheduler);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await finished;
+    expect(store.writes.filter((w) => w.startsWith('final:'))).toHaveLength(5);
+    expect(
+      lines.filter((l) => l.level === 'error' && l.message === 'run record not written'),
+    ).toHaveLength(1);
+    const count = store.writes.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.writes).toHaveLength(count);
+  });
+
+  it('[1.9.3] a job that ignores its signal loses its place after a grace period', async () => {
+    const lines = logger.$testCapture();
+    const store = watchedStore();
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [DeafScheduler] });
+    const first = scheduler.trigger(DeafScheduler);
+    // The timeout (30 ms), then one beat of grace.
+    await testTool.settle(120);
+    expect((await store.findRun(first.runId))?.status).toBe('timeout');
+    expect(lines.some((l) => l.level === 'error' && l.message.includes('ignored its signal'))).toBe(
+      true,
+    );
+    // The heartbeat stopped, so the record is not kept fresh and the next run is no overlap.
+    const count = store.writes.length;
+    await testTool.settle(60);
+    expect(store.writes).toHaveLength(count);
+    const second = scheduler.trigger(DeafScheduler);
+    await testTool.settle(10);
+    expect((await store.findRun(second.runId))?.status).toBe('running');
+    letDeafGo();
+  });
+
+  it('[1.9.4] the final write waits for a heartbeat still on its way', async () => {
+    const store = watchedStore({ beatMs: 60 });
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [QuickScheduler] });
+    const record = await scheduler.trigger(QuickScheduler).finished;
+    expect(record.status).toBe('success');
+    const final = store.writes.indexOf('final:success');
+    const started = store.writes.slice(0, final).filter((w) => w === 'beat:start').length;
+    const ended = store.writes.slice(0, final).filter((w) => w === 'beat:end').length;
+    expect(started).toBeGreaterThan(0);
+    expect(ended).toBe(started);
   });
 });

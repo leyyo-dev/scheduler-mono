@@ -151,3 +151,34 @@ describe('[2.4] a function in place of the connection', () => {
     );
   });
 });
+
+describe('[2.5] claiming a run', () => {
+  it('[2.5.1] a lock that cannot be taken leaves no running row behind', async () => {
+    const db = await sqlite();
+    const store = sqlSchedulerStore(db, { shouldCreateTables: true });
+    await store.open();
+    // The lock statement fails: its table is gone.
+    await db.execute('DROP TABLE scheduler_controls');
+    const now = new Date();
+    await expect(
+      store.claim(
+        {
+          job: 'LockedJob',
+          runId: 'run-1',
+          trigger: 'manual',
+          scheduledAt: now,
+          startedAt: now,
+          heartbeatAt: now,
+          pod: 'pod-a',
+          status: 'running',
+          errorCount: 0,
+          correlationId: 'run-1',
+          isDryRun: false,
+          timezone: 'UTC',
+        },
+        { canOverlap: false, staleBefore: new Date(now.getTime() - 60_000), staleMs: 60_000 },
+      ),
+    ).rejects.toThrow();
+    expect(await store.findRun('run-1')).toBeUndefined();
+  });
+});

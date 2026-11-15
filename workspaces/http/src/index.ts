@@ -17,7 +17,12 @@ export {
   TriggerJobInput,
   type TriggeredJob,
 } from './api.ts';
-export { httpSchedulerApi } from './controller.ts';
+export {
+  httpSchedulerApi,
+  type HttpSchedulerApiOptions,
+  type SchedulerHttpAuthorize,
+  type SchedulerHttpCall,
+} from './controller.ts';
 export type { SchedulerRunEvent, SchedulerRunFeedOptions } from './run-feed.ts';
 export {
   SchedulerRunEventTypeItems,

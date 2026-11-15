@@ -36,7 +36,7 @@ interface Dialect {
   /** A value to write into a time column. */
   toTime(value: Date | undefined): unknown;
   /** A value to write into a boolean column. */
-  toBool(value: boolean): unknown;
+  toBool(isTrue: boolean): unknown;
   /**
    * A placeholder in a SELECT list, typed for its column: PostgreSQL does not take the types of
    * `INSERT ... SELECT` parameters from the target columns.
@@ -70,7 +70,7 @@ const DIALECTS: Readonly<Record<string, Dialect>> = {
     json: 'JSONB',
     bool: 'BOOLEAN',
     toTime: (value) => value ?? null,
-    toBool: (value) => value,
+    toBool: (isTrue) => isTrue,
     typed: (n, column) => {
       const type = PG_TYPES[column];
       return type === undefined ? `$${String(n)}` : `$${String(n)}::${type}`;
@@ -86,7 +86,7 @@ const DIALECTS: Readonly<Record<string, Dialect>> = {
     json: 'TEXT',
     bool: 'INTEGER',
     toTime: (value) => value?.toISOString() ?? null,
-    toBool: (value) => (value ? 1 : 0),
+    toBool: (isTrue) => (isTrue ? 1 : 0),
     typed: (n) => `?${String(n)}`,
     // The form of toISOString, so times compare as text.
     now: "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
@@ -282,36 +282,39 @@ class SqlSchedulerStore implements SchedulerStore {
    * Inserts the run; a taken id inserts nothing (`taken`). A job that cannot overlap then takes the
    * row `running:<job>` of `scheduler_controls` in one conditional upsert: free, or held by a run
    * whose heartbeat is older than `staleMs` by the database's clock. Of two pods with different run
-   * ids, one gets it; the other's run becomes `skipped` (`overlap`).
+   * ids, one gets it; the other's run becomes `skipped` (`overlap`). The run and the lock are
+   * written in one transaction: a lock that fails leaves no `running` row behind.
    */
   async claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome> {
     const { db, dialect } = await this._ready();
-    const { affected } = await db.execute(
-      `INSERT INTO scheduler_runs (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
-        'ON CONFLICT (run_id) DO NOTHING',
-      this._values(record, dialect),
-    );
-    if (affected === 0) {
-      return 'taken';
-    }
-    if (options.canOverlap) {
-      return 'claimed';
-    }
-    const locked = await db.execute(
-      `INSERT INTO scheduler_controls (job, run_id, updated_at) VALUES (${dialect.param(1)}, ${dialect.param(2)}, ${dialect.now}) ` +
-        'ON CONFLICT (job) DO UPDATE SET run_id = excluded.run_id, updated_at = excluded.updated_at ' +
-        `WHERE scheduler_controls.run_id IS NULL OR scheduler_controls.updated_at < ${dialect.nowLess(3)}`,
-      [`${LOCK_PREFIX}${record.job}`, record.runId, options.staleMs],
-    );
-    if (locked.affected === 1) {
-      return 'claimed';
-    }
-    await db.execute(
-      "UPDATE scheduler_runs SET status = 'skipped', skip_reason = 'overlap', " +
-        `finished_at = started_at, duration_ms = 0 WHERE run_id = ${dialect.param(1)} AND status = 'running'`,
-      [record.runId],
-    );
-    return 'overlap';
+    return db.transaction(async (tx): Promise<ClaimOutcome> => {
+      const { affected } = await tx.execute(
+        `INSERT INTO scheduler_runs (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
+          'ON CONFLICT (run_id) DO NOTHING',
+        this._values(record, dialect),
+      );
+      if (affected === 0) {
+        return 'taken';
+      }
+      if (options.canOverlap) {
+        return 'claimed';
+      }
+      const locked = await tx.execute(
+        `INSERT INTO scheduler_controls (job, run_id, updated_at) VALUES (${dialect.param(1)}, ${dialect.param(2)}, ${dialect.now}) ` +
+          'ON CONFLICT (job) DO UPDATE SET run_id = excluded.run_id, updated_at = excluded.updated_at ' +
+          `WHERE scheduler_controls.run_id IS NULL OR scheduler_controls.updated_at < ${dialect.nowLess(3)}`,
+        [`${LOCK_PREFIX}${record.job}`, record.runId, options.staleMs],
+      );
+      if (locked.affected === 1) {
+        return 'claimed';
+      }
+      await tx.execute(
+        "UPDATE scheduler_runs SET status = 'skipped', skip_reason = 'overlap', " +
+          `finished_at = started_at, duration_ms = 0 WHERE run_id = ${dialect.param(1)} AND status = 'running'`,
+        [record.runId],
+      );
+      return 'overlap';
+    });
   }
 
   /**

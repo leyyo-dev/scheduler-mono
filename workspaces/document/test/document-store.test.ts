@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { documents } from '@leyyo/document';
 import { DocumentMemory } from '@leyyo/document/testing';
+import type { RunRecord } from '@leyyo/scheduler';
 import { schedulerStoreSuite } from '@leyyo/scheduler/testing';
 import { documentSchedulerStore } from '@leyyo/scheduler-document';
 
@@ -54,5 +55,61 @@ describe('[4.1] opening', () => {
     expect(await store.findControl('Job')).toBeDefined();
     tenant = 'tenant-b';
     expect(await store.findControl('Job')).toBeUndefined();
+  });
+});
+
+/** A running run of a job that cannot overlap. */
+const runOf = (runId: string): RunRecord => ({
+  job: 'LockedJob',
+  runId,
+  trigger: 'manual',
+  scheduledAt: new Date(),
+  startedAt: new Date(),
+  heartbeatAt: new Date(),
+  pod: 'pod-a',
+  status: 'running',
+  errorCount: 0,
+  correlationId: runId,
+  isDryRun: false,
+  timezone: 'UTC',
+});
+
+describe('[4.2] closing a run', () => {
+  it('[4.2.1] the lock is freed also when a heartbeat changed it between the read and the remove', async () => {
+    const db = await memory();
+    let shouldInterfere = false;
+    const original = db.collection.bind(db);
+    // A heartbeat of the same run lands right after the end reads the lock: its CAS changes.
+    db.collection = (name: string) => {
+      const collection = original(name);
+      return new Proxy(collection, {
+        get(target, prop) {
+          if (prop === 'get' && name === 'scheduler_controls') {
+            return async (key: string) => {
+              const found = await target.get(key);
+              if (shouldInterfere && found !== undefined) {
+                shouldInterfere = false;
+                await target.replace(key, found.value);
+              }
+              return found;
+            };
+          }
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === 'function'
+            ? (value as (...args: unknown[]) => unknown).bind(target)
+            : value;
+        },
+      });
+    };
+    const store = documentSchedulerStore(db, { shouldCreateCollections: true });
+    await store.open();
+    const staleBefore = new Date(Date.now() - 60_000);
+    const options = { canOverlap: false, staleBefore, staleMs: 60_000 };
+    const first = runOf('run-1');
+    expect(await store.claim(first, options)).toBe('claimed');
+    shouldInterfere = true;
+    await store.update({ ...first, status: 'success', finishedAt: new Date(), durationMs: 1 });
+    // The lock went with the run: the next run of the job is no overlap.
+    expect(await store.claim(runOf('run-2'), options)).toBe('claimed');
   });
 });

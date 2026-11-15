@@ -1,3 +1,4 @@
+import { logger } from '@leyyo/core';
 import { BrokerBase, brokers, type BrokerMessage, type Subscription } from '@leyyo/broker';
 import {
   plugs,
@@ -32,6 +33,19 @@ const brokerKind = {
 const nameOf = (ref: PlugRef<BrokerBase>): string =>
   typeof ref === 'string' ? ref : ref instanceof BrokerBase ? ref.name : '?';
 
+const log = logger.named('leyyo.scheduler.broker.BrokerCommands');
+
+/**
+ * The commands that must name their service (`service`): without it every service that consumes
+ * the topic would stop, start or run its jobs (a `stop-all` with `{}` stops the jobs of every
+ * service until a `start-all`).
+ */
+const TARGETED_TOPICS: ReadonlySet<string> = new Set([
+  SCHEDULER_TOPICS.stopAll,
+  SCHEDULER_TOPICS.startAll,
+  SCHEDULER_TOPICS.triggerJob,
+]);
+
 /** The commands every pod must hear: the controls (also with a store in memory) and the cancel. */
 const BROADCAST_TOPICS = [
   SCHEDULER_TOPICS.pauseJob,
@@ -50,7 +64,10 @@ const BROADCAST_TOPICS = [
  * (`scheduler.runCommand`). A trigger and a clear go to one pod of the service (its group); the
  * controls and a cancel go to every pod (a broadcast): the controls hold also with a store in
  * memory, and only the pod of the run can cancel it. A command of a job or a run this pod does
- * not have, and a malformed one, is skipped.
+ * not have, and a malformed one, is skipped. `stop-all`, `start-all` and `trigger-job` must name
+ * their service (`service`); without it they are dropped with a warning. Whoever can publish on
+ * the topics is trusted: the broker carries no caller, and a trigger's payload reaches the job as
+ * it is (a job declares no type for it; `run` reads it as its `P` and must check it).
  */
 class BrokerCommands implements SchedulerExtension {
   readonly name: string;
@@ -85,6 +102,18 @@ class BrokerCommands implements SchedulerExtension {
   }
 
   private _handle(message: BrokerMessage): Promise<void> {
+    if (TARGETED_TOPICS.has(message.topic)) {
+      const data = message.data as { readonly service?: unknown } | null | undefined;
+      const service = typeof data === 'object' && data !== null ? data.service : undefined;
+      if (typeof service !== 'string' || service === '') {
+        // Dropped, never redelivered: it would be refused the same way every time.
+        log.warn('scheduler command without its service dropped', {
+          topic: message.topic,
+          fix: "Name the service that runs it: { service: 'billing-service', ... }.",
+        });
+        return Promise.resolve();
+      }
+    }
     return scheduler.runCommand(message.topic, message.data);
   }
 }

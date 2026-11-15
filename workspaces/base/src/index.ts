@@ -17,17 +17,15 @@ export {
   type UnscheduleChangeCommand,
 } from './commands.ts';
 export { cronCall, type CronCallFields } from './cron-call.ctx.ts';
-export {
-  DryRunRefusedError,
-  InvalidChangeError,
-  InvalidTimeError,
-  JobNotFoundError,
-  RunCancelledError,
-  RunNotActiveError,
-  RunNotFoundError,
-  RunNotStuckError,
-  RunTimeoutError,
-} from './errors.ts';
+export { DryRunRefusedError } from './dry-run-refused.error.ts';
+export { InvalidChangeError } from './invalid-change.error.ts';
+export { InvalidTimeError } from './invalid-time.error.ts';
+export { JobNotFoundError } from './job-not-found.error.ts';
+export { RunCancelledError } from './run-cancelled.error.ts';
+export { RunNotActiveError } from './run-not-active.error.ts';
+export { RunNotFoundError } from './run-not-found.error.ts';
+export { RunNotStuckError } from './run-not-stuck.error.ts';
+export { RunTimeoutError } from './run-timeout.error.ts';
 export { ErrorModeItems, type ErrorMode } from './error-mode.ts';
 export type { SchedulerExtension } from './extension.ts';
 export type {

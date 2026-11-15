@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-document",
-  "version": "4.1.26",
+  "version": "4.1.27",
   "description": "The document store of the Leyyo scheduler: one run per scheduled time, the run history and the control, on a store of @leyyo/document",
   "keywords": [
     "leyyo",

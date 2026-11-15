@@ -336,7 +336,11 @@ its pattern and time zone; disabled jobs are listed as such.
   `timeoutMs` the scheduler aborts `ctx.signal`; the run keeps its place of `maxConcurrency`, its
   `running` record and its heartbeats until its job returns, then it is recorded `timeout`, so no
   other run of the job starts beside a job that is still working (changed 2026-11-14; before, the
-  place was freed at once). Listening to the signal is the job's duty, and the guide says so. The
+  place was freed at once). Listening to the signal is the job's duty, and the guide says so. A
+  job that has not returned one heartbeat after the abort ignores its signal (2026-11-15): its run
+  is closed anyway (`timeout`, or `cancelled` after a cancel), its heartbeat stops, its place and
+  the lock of its job are freed, and it is logged as an error; otherwise the heartbeat would keep
+  the record fresh and every later run would be an overlap for the life of the pod. The
   one job mode of `@leyyo/scheduler-k8s` records `timeout` at once and fails its task, so the
   process exits and the job with it. A drain that began during the start of a run (opening, the
   control, the wait for a place, the claim) stops it before its job starts; a run claimed already
@@ -459,6 +463,13 @@ Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with 
 - The running pod writes `heartbeatAt` (and the progress) every few seconds. A `running` record
   whose heartbeat stopped is stuck; it can be cleared by hand to `abandoned` (the "reset" of the
   remote control).
+- The writes of a run's record go one after the other (2026-11-15): the final write waits for a
+  heartbeat still on its way, so a heartbeat never lands between the end's read and its write
+  (the document store also reads its lock again once on a CAS conflict). A final write that fails
+  is tried again, 5 times over about 30 seconds, while the heartbeat keeps the record fresh, so a
+  blip of the store at the end of a run does not let another pod take over a run that succeeded;
+  after the last try it is logged as an error. The SQL store inserts a run and takes its job's
+  lock in one transaction.
 - How long records are kept (user's decision, 2026-11-06): with a hook that keeps the history
   (`scheduler.hook(h, { keepsHistory: true })`, a service that receives the records, section 7),
   that service or the database decides and removes them. Without one, the store removes records older than 30 days itself (a purge after the runs,
@@ -543,8 +554,10 @@ Every way in goes through it:
   a store in memory and only the pod of the run cancels it.
 - **The HTTP endpoints** of `@leyyo/scheduler-http` (`SchedulerApi`, under Leyyo's reserved prefix
   `/leyyo/scheduler/...`, which another service can also call with `@Remote`). They are opened only
-  when the setup asks for them (`.scheduler({ extensions: [httpSchedulerApi()] })`), never by
-  importing the package (user's decision, 2026-11-06; `prv.7.7`).
+  when the setup asks for them (`.scheduler({ extensions: [httpSchedulerApi({ authorize })] })`),
+  never by importing the package (user's decision, 2026-11-06; `prv.7.7`). `authorize` is required
+  and runs before every route (`false` is 403), as `cqrsHttpReceiver.serve` of leyyo/cqrs-mono
+  (2026-11-15).
 
 Both the transport and the broker plug hand the data to `scheduler.runCommand(channel, data)`: a
 command of a job or a run this process does not have (`JobNotFoundError`, `RunNotFoundError`,
@@ -556,7 +569,11 @@ Commands name their target service (2026-11-08): every command type extends
 (a process without a service name runs only commands without one). A job command's FQN is usually
 enough, but without `service` a `stop-all`, `start-all`, `cancel-run` or `clear-run` is run by
 every service that consumes the channel. The HTTP endpoints take no target: they are the service's
-own.
+own. The broker plug drops a `stop-all`, `start-all` or `trigger-job` without `service`
+(2026-11-15); the hook transports still take them, since the hub's channels are the service's own.
+The broker carries no caller: whoever can publish on the topics is trusted, and a trigger's
+payload reaches the job unchecked (a job declares no runtime type for it). These commands should
+go through the signed channel of `@leyyo/core` once it exists (being designed, todo [11]).
 
 Without a store, a control holds only in the pod that received it and only until restart; with a
 broker it reaches every pod but is still lost on restart. Durable control needs a store.
