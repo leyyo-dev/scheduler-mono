@@ -81,6 +81,22 @@ CronerProvider.create()
 scheduler.hook(brokerHookTransport(brokers.get('events'))); // section 7
 ```
 
+The numbers are settings of the deployment too (audit 3, `y:env.1.2`, 2026-11-16): the section
+`SchedulerConfig` (`leyyo.scheduler.SchedulerConfig`, prefix `SCHEDULER`) reads them from the
+environment and the config files. What `.scheduler({ ... })` gives wins; what it leaves out comes
+from the section, whose defaults are the ones above. Read when the scheduler starts; a change needs
+a restart. Without a loaded config (a test, a script without the lifecycle) the defaults apply.
+
+| Key                          | Default | Option           |
+| ---------------------------- | ------- | ---------------- |
+| `SCHEDULER_MAX_CONCURRENCY`  | none    | `maxConcurrency` |
+| `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | `shutdownWaitMs` |
+| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | `closeTimeoutMs` |
+| `SCHEDULER_HEARTBEAT_MS`     | `10000` | `heartbeatMs`    |
+
+A value that is not a positive integer (a time at most 2 147 483 647) fails the load
+(`ConfigLoadError`). `openRetry`, the store and the extensions are objects and stay in code.
+
 ### 3.1 Plugs are given by name, token or object
 
 Everywhere the scheduler takes something it is plugged into (a SQL connection, a broker, an HTTP
@@ -206,20 +222,20 @@ export class InvoiceScheduler extends BaseScheduler<InvoiceRunInfo, InvoicePaylo
 
 ### 4.1 Options of `@Scheduler`
 
-| Option             | Type                                | Default              | Meaning                                                                                                                                       |
-| ------------------ | ----------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pattern`          | `string \| (() => string)`          | none                 | the cron pattern; a function is read at start, after the config is loaded. Without one the job runs only on start or by hand                  |
-| `timezone`         | `string`                            | env `TZ`, else `UTC` | the time zone of the pattern; `TZ` is read once at start                                                                                      |
-| `shouldRunOnStart` | `boolean`                           | `false`              | runs once when the application is ready: once per deploy with a store (section 6.1), once per process without                                 |
-| `isEnabled`        | `boolean \| (() => boolean)`        | `true`               | the code's switch; a function allows a switch per environment                                                                                 |
-| `canOverlap`       | `boolean`                           | `false`              | a run due while the previous one is still going, on any pod when a store is plugged in, is skipped (`overlap`) and logged                     |
-| `timeoutMs`        | `number`                            | none                 | `ctx.signal` is aborted when it passes; the run ends `timeout` (section 5.3)                                                                  |
-| `onError`          | `'stop' \| 'continue'`              | `'stop'`             | what `ctx.addError` does: end the run `failed`, or collect and go on (`partial`)                                                              |
-| `misfirePolicy`    | `'skip' \| 'run-once'`              | `'skip'`             | a time missed while every pod was down is skipped, or run once at start (`'run-once'`, section 6.1.4; needs a shared store)                   |
-| `delivery`         | `'at-most-once' \| 'at-least-once'` | `'at-most-once'`     | `'at-least-once'`: a run whose pod died is taken over by another pod (section 6.1.2); only for an idempotent job, needs a store               |
-| `canResume`        | `boolean`                           | `false`              | a run gets the last progress of the previous unfinished run in `ctx.previous` (section 4.4.1); without it every run starts from the beginning |
-| `canDryRun`        | `boolean`                           | `false`              | the job honours `ctx.isDryRun`; a dry-run trigger of a job without it is refused                                                              |
-| `description`      | `string`                            | none                 | for people only (logs, reports, the panel); nothing depends on it                                                                             |
+| Option             | Type                                | Default          | Meaning                                                                                                                                       |
+| ------------------ | ----------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pattern`          | `string \| (() => string)`          | none             | the cron pattern; a function is read at start, after the config is loaded. Without one the job runs only on start or by hand                  |
+| `timezone`         | `string`                            | `TZ`, else `UTC` | the time zone of the pattern; `TZ` of `CommonConfig` (`@leyyo/core`) when the job is mounted; UTC when mounted before the config is loaded    |
+| `shouldRunOnStart` | `boolean`                           | `false`          | runs once when the application is ready: once per deploy with a store (section 6.1), once per process without                                 |
+| `isEnabled`        | `boolean \| (() => boolean)`        | `true`           | the code's switch; a function allows a switch per environment                                                                                 |
+| `canOverlap`       | `boolean`                           | `false`          | a run due while the previous one is still going, on any pod when a store is plugged in, is skipped (`overlap`) and logged                     |
+| `timeoutMs`        | `number`                            | none             | `ctx.signal` is aborted when it passes; the run ends `timeout` (section 5.3)                                                                  |
+| `onError`          | `'stop' \| 'continue'`              | `'stop'`         | what `ctx.addError` does: end the run `failed`, or collect and go on (`partial`)                                                              |
+| `misfirePolicy`    | `'skip' \| 'run-once'`              | `'skip'`         | a time missed while every pod was down is skipped, or run once at start (`'run-once'`, section 6.1.4; needs a shared store)                   |
+| `delivery`         | `'at-most-once' \| 'at-least-once'` | `'at-most-once'` | `'at-least-once'`: a run whose pod died is taken over by another pod (section 6.1.2); only for an idempotent job, needs a store               |
+| `canResume`        | `boolean`                           | `false`          | a run gets the last progress of the previous unfinished run in `ctx.previous` (section 4.4.1); without it every run starts from the beginning |
+| `canDryRun`        | `boolean`                           | `false`          | the job honours `ctx.isDryRun`; a dry-run trigger of a job without it is refused                                                              |
+| `description`      | `string`                            | none             | for people only (logs, reports, the panel); nothing depends on it                                                                             |
 
 Values given in code are the job's declaration; nothing remote changes them (section 8). A value
 that differs per environment comes from config through a function.

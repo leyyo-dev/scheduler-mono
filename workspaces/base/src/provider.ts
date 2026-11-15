@@ -3,7 +3,11 @@ import { retryTool, type RetryOptions } from '@leyyo/util-retry';
 import type { SchedulerExtension } from './extension.ts';
 import type { SchedulerStore } from './store.ts';
 
-/** Leyyo options of every timing provider (`.scheduler(...)`). */
+/**
+ * Leyyo options of every timing provider (`.scheduler(...)`). `maxConcurrency`, `shutdownWaitMs`,
+ * `closeTimeoutMs` and `heartbeatMs` given here win over `SchedulerConfig` (`SCHEDULER_*`); left
+ * out, the scheduler takes them from there.
+ */
 export interface SchedulerOptions {
   /** Where runs and controls are kept; in memory by default (one process, lost on restart). */
   readonly store?: SchedulerStore;
@@ -93,6 +97,12 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
   readonly closeTimeoutMs: number;
   readonly heartbeatMs: number;
   readonly openRetry: RetryOptions;
+  /**
+   * The options as the setup gave them, without defaults: what is left out here the scheduler
+   * takes from `SchedulerConfig` (`SCHEDULER_*`). The fields above hold the defaults of the code
+   * for what is left out.
+   */
+  readonly options: SchedulerOptions;
 
   /**
    * Takes the library, the name and the options every timing provider shares.
@@ -122,6 +132,7 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
         );
       }
     }
+    this.options = options;
     this.store = options.store;
     this.extensions = options.extensions ?? [];
     this.maxConcurrency = options.maxConcurrency;

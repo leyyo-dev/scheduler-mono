@@ -22,7 +22,8 @@ planned. The developer tools (version, commit, publish, banner) come from the gl
 - A plugged instance is taken by name, token or object (`prv.6.3`), resolved at start, or by a
   function (`PlugFactory`) resolved at every use; a plug checks `plugs.isFactory(ref, kind)` and
   prepares each object a function gives the first time (tables, collections).
-- No package reads environment variables, except the time zone (`TZ`) read once at start. The one
+- No package reads `process.env`: the settings come from `SchedulerConfig` (`SCHEDULER_*`, options
+  in code win) and the time zone from `TZ` of `CommonConfig` of `@leyyo/core`. The one
   job mode of `@leyyo/scheduler-k8s` takes its job from the task arguments of `@leyyo/core`
   (`LEYYO_TASK_ARGS`), which the core reads.
 - There is no `scheduler-contracts` and no `scheduler-types`.

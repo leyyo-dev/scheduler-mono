@@ -2,6 +2,8 @@ import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   BadRequestError,
+  config,
+  ConfigLoadError,
   DeveloperError,
   Fqn,
   logger,
@@ -22,6 +24,7 @@ import {
   type SchedulerContext,
   type SchedulerHook,
   type SchedulerStore,
+  SchedulerConfig,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
 
@@ -936,5 +939,46 @@ describe('[1.10] draining and opening', () => {
           .attach(),
       testMatch.error({ code: 'leyyo.util.retry.invalid-options' }),
     );
+  });
+  test('[1.10.6] SCHEDULER_* sets what the code leaves out; the code wins; TZ of CommonConfig times the jobs', () => {
+    config.load({
+      sources: [
+        testTool.source({
+          SCHEDULER_SHUTDOWN_WAIT_MS: '7000',
+          SCHEDULER_CLOSE_TIMEOUT_MS: '3000',
+          TZ: 'Europe/Istanbul',
+        }),
+      ],
+    });
+    try {
+      testMatch.like(config.get(SchedulerConfig), {
+        shutdownWaitMs: 7_000,
+        closeTimeoutMs: 3_000,
+        heartbeatMs: 10_000,
+        maxConcurrency: undefined,
+      });
+      ManualSchedulerProvider.create().attach();
+      assert.equal(scheduler.drainBudgetMs, 37_000);
+      schedulerTesting.reset();
+      ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
+      assert.equal(scheduler.drainBudgetMs, 33_000);
+      @Scheduler({ pattern: '0 4 * * *' })
+      class ZonedScheduler extends BaseScheduler<{ counted: number }> {
+        override run(): Promise<{ counted: number }> {
+          return Promise.resolve({ counted: 0 });
+        }
+      }
+      const lines = logger.$testCapture();
+      scheduler.mount({ jobs: [ZonedScheduler] });
+      testMatch.like(lines.find((l) => l.message === 'jobs')?.fields, {
+        jobs: [{ job: 'ZonedScheduler', timezone: 'Europe/Istanbul' }],
+      });
+      config.$testReset();
+      assert.throws(() => {
+        config.load({ sources: [testTool.source({ SCHEDULER_HEARTBEAT_MS: '0' })] });
+      }, ConfigLoadError);
+    } finally {
+      config.$testReset();
+    }
   });
 });

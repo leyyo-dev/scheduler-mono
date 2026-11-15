@@ -1,7 +1,9 @@
 import {
   asl,
   BaseError,
+  CommonConfig,
   compileHandler,
+  config,
   DeveloperError,
   HookSet,
   isHookTransport,
@@ -43,6 +45,7 @@ import type { SchedulerExtension } from './extension.ts';
 import type { JobDeclaration, SchedulerHook, SchedulerHookOptions } from './hook.ts';
 import type { JobControlAction } from './job-control-action.ts';
 import { DEFAULT_SCHEDULER_OPEN_RETRY, SchedulerProvider } from './provider.ts';
+import { SchedulerConfig } from './config/scheduler.config.ts';
 import type {
   JobChange,
   JobControl,
@@ -193,12 +196,17 @@ const TIMED_REASON = 'timed change';
 const KEEP_DAYS = 30;
 const MESSAGE_LENGTH = 200;
 /**
- * The waits between the tries of a run's final write: 5 tries over about 30 seconds. A record left
- * `running` would be taken over by another pod (`at-least-once`) and its job run again.
+ * The tries of a run's final write (`retryTool` of `@leyyo/util-retry`): 5 tries over about 30
+ * seconds, waiting 2, 4, 8 and 16 seconds. A record left `running` would be taken over by another
+ * pod (`at-least-once`) and its job run again. Without jitter: the heartbeat keeps the record
+ * fresh between the tries, and `drainBudgetMs` counts the waits as they are.
  */
-const FINAL_WRITE_DELAYS_MS = [2_000, 4_000, 8_000, 16_000];
-/** How long a drain waits for each command channel and extension to stop by default. */
-const DEFAULT_CLOSE_TIMEOUT_MS = 10_000;
+const FINAL_WRITE_RETRY: RetryOptions = {
+  times: 4,
+  delayMs: 2_000,
+  maxDelayMs: 16_000,
+  jitter: 'none',
+};
 
 /** Waits for a free place when `maxConcurrency` is set. */
 class Slots {
@@ -597,7 +605,10 @@ export class SchedulerEngine {
    */
   get drainBudgetMs(): number {
     const settings = this._getSettings();
-    const finalWritesMs = FINAL_WRITE_DELAYS_MS.reduce((sum, ms) => sum + ms, 0);
+    let finalWritesMs = 0;
+    for (let attempt = 1; attempt <= FINAL_WRITE_RETRY.times; attempt++) {
+      finalWritesMs += retryTool.delayOf(FINAL_WRITE_RETRY, attempt);
+    }
     return Math.max(settings.shutdownWaitMs, settings.closeTimeoutMs) + finalWritesMs;
   }
 
@@ -936,7 +947,10 @@ export class SchedulerEngine {
     }
     const [host] = registry.decoratorsOf(cls, { def: schedulerDef });
     const options = (host?.options as JobOptions | undefined) ?? {};
-    const timezone = options.timezone ?? process.env['TZ'] ?? 'UTC';
+    // `TZ` of `CommonConfig` (UTC by default); a job mounted before the config is loaded (a test,
+    // a script without the lifecycle) takes UTC.
+    const timezone =
+      options.timezone ?? (config.isLoaded ? config.get(CommonConfig).tz : undefined) ?? 'UTC';
     try {
       new Intl.DateTimeFormat('en', { timeZone: timezone });
     } catch (e) {
@@ -972,13 +986,17 @@ export class SchedulerEngine {
   private _getSettings(): Settings {
     if (this._settings === undefined) {
       const timing = provider.find(SchedulerProvider);
+      // The options in code win over `SCHEDULER_*`; without a loaded config (a test, a script
+      // without the lifecycle) the defaults of the section apply.
+      const given = timing?.options;
+      const loaded = config.isLoaded ? config.get(SchedulerConfig) : new SchedulerConfig();
       this._settings = {
         store: timing?.store ?? memorySchedulerStore(),
         extensions: timing?.extensions ?? [],
-        maxConcurrency: timing?.maxConcurrency,
-        shutdownWaitMs: timing?.shutdownWaitMs ?? 30_000,
-        closeTimeoutMs: timing?.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,
-        heartbeatMs: timing?.heartbeatMs ?? 10_000,
+        maxConcurrency: given?.maxConcurrency ?? loaded.maxConcurrency,
+        shutdownWaitMs: given?.shutdownWaitMs ?? loaded.shutdownWaitMs,
+        closeTimeoutMs: given?.closeTimeoutMs ?? loaded.closeTimeoutMs,
+        heartbeatMs: given?.heartbeatMs ?? loaded.heartbeatMs,
         openRetry: timing?.openRetry ?? DEFAULT_SCHEDULER_OPEN_RETRY,
       };
       this._slots = new Slots(this._settings.maxConcurrency);
@@ -1886,37 +1904,41 @@ export class SchedulerEngine {
 
   /**
    * Writes the final record of a run, after a heartbeat on its way; a failure is tried again, 5
-   * times over about 30 seconds (`FINAL_WRITE_DELAYS_MS`), while the heartbeat keeps the record
+   * times over about 30 seconds (`FINAL_WRITE_RETRY`), while the heartbeat keeps the record
    * fresh, so no other pod takes over a run that ended. After the last try the record stays
    * `running`: logged as an error, since another pod may run the job again.
    */
   private async _writeFinal(run: ActiveRun): Promise<void> {
     const store = this._getSettings().store;
     const { job, runId } = run.record;
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await this._inTurn(run, () => store.update(run.record));
-        if (attempt > 1) {
-          log.info('run record written after a retry', { job, runId, attempt });
-        }
-        return;
-      } catch (e) {
-        const delayMs = FINAL_WRITE_DELAYS_MS[attempt - 1];
-        if (delayMs === undefined) {
-          log.error('run record not written', e, {
-            job,
-            runId,
-            attempts: attempt,
-            status: run.record.status,
-            hint: 'The record stays running; with at-least-once delivery another pod takes the run over and runs the job again.',
-          });
-          return;
-        }
-        log.warn('run record not written; trying again', e, { job, runId, attempt, delayMs });
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, delayMs).unref();
-        });
-      }
+    try {
+      await retryTool.run(
+        async (attempt) => {
+          await this._inTurn(run, () => store.update(run.record));
+          if (attempt > 1) {
+            log.info('run record written after a retry', { job, runId, attempt });
+          }
+        },
+        {
+          ...FINAL_WRITE_RETRY,
+          onRetry: ({ attempt, error, delayMs }) => {
+            log.warn('run record not written; trying again', error, {
+              job,
+              runId,
+              attempt,
+              delayMs,
+            });
+          },
+        },
+      );
+    } catch (e) {
+      log.error('run record not written', e, {
+        job,
+        runId,
+        attempts: FINAL_WRITE_RETRY.times + 1,
+        status: run.record.status,
+        hint: 'The record stays running; with at-least-once delivery another pod takes the run over and runs the job again.',
+      });
     }
   }
 

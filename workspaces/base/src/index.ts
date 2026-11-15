@@ -51,6 +51,7 @@ export {
 export { schedulerMetrics, type MetricFactory, type SchedulerMetrics } from './metrics.ts';
 export { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
 export { plugs, type PlugFactory, type PlugKind, type PlugRef } from './plug.ts';
+export { SchedulerConfig } from './config/scheduler.config.ts';
 export {
   DEFAULT_SCHEDULER_OPEN_RETRY,
   SchedulerProvider,

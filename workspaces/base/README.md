@@ -109,6 +109,19 @@ heartbeat, no event, no command channel (`scheduler.isConfigured`). `@leyyo/sche
 every timing provider passes, and `ManualSchedulerProvider`, a timing provider that times nothing
 and makes a job due when a test calls `tick(id, at)`. The design is in `docs/design.md` of the monorepo.
 
+## Settings
+
+`SchedulerConfig` reads the numbers of the setup from the environment and the config files; what
+`.scheduler({ ... })` gives in code wins. Read when the scheduler starts. A job's time zone is its
+`timezone`, else `TZ` of `CommonConfig` of `@leyyo/core`, else UTC.
+
+| Variable                     | Default | Meaning                                                    |
+| ---------------------------- | ------- | ---------------------------------------------------------- |
+| `SCHEDULER_MAX_CONCURRENCY`  | none    | the most runs of the process at once                       |
+| `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | how long a drain waits for the running runs                |
+| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | how long a drain waits for each command channel, extension |
+| `SCHEDULER_HEARTBEAT_MS`     | `10000` | how often a running run writes its heartbeat               |
+
 ## Hooks
 
 `scheduler.hook(...)` attaches a `SchedulerHook` or a transport (`HookTransport` of `@leyyo/core`),
