@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import {
   BadRequestError,
   DeveloperError,
@@ -7,7 +8,7 @@ import {
   ServiceUnavailableError,
   type AnyClass,
 } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   DryRunRefusedError,
@@ -137,86 +138,86 @@ afterEach(() => {
 });
 
 describe('[1.1] a manual run', () => {
-  it('[1.1.1] runs the job and records its result, progress and ids', async () => {
+  test('[1.1.1] runs the job and records its result, progress and ids', async () => {
     const record = await schedulerTesting.run(CountScheduler, { payload: { upTo: 5 } });
-    expect(record.status).toBe('success');
-    expect(record.result).toEqual({ counted: 5 });
-    expect(record.progress).toEqual({ current: 5, total: 5, key: 'item-4' });
-    expect(record.job).toBe('CountScheduler');
-    expect(record.trigger).toBe('manual');
-    expect(record.runId).toMatch(UUID_V7);
-    expect(record.correlationId).toBe(record.runId);
-    expect(record.errorCount).toBe(0);
+    assert.equal(record.status, 'success');
+    testMatch.same(record.result, { counted: 5 });
+    testMatch.same(record.progress, { current: 5, total: 5, key: 'item-4' });
+    assert.equal(record.job, 'CountScheduler');
+    assert.equal(record.trigger, 'manual');
+    assert.match(record.runId, UUID_V7);
+    assert.equal(record.correlationId, record.runId);
+    assert.equal(record.errorCount, 0);
   });
 
-  it('[1.1.2] takes the correlation id of the call that triggered it', async () => {
+  test('[1.1.2] takes the correlation id of the call that triggered it', async () => {
     const record = await schedulerTesting.run(CountScheduler, { correlationId: 'panel-click-1' });
-    expect(record.correlationId).toBe('panel-click-1');
+    assert.equal(record.correlationId, 'panel-click-1');
   });
 
-  it('[1.1.3] gives the run id at once', async () => {
+  test('[1.1.3] gives the run id at once', async () => {
     const run = scheduler.trigger(CountScheduler);
-    expect(run.runId).toMatch(UUID_V7);
-    expect((await run.finished).runId).toBe(run.runId);
+    assert.match(run.runId, UUID_V7);
+    assert.equal((await run.finished).runId, run.runId);
   });
 
-  it('[1.1.4] an unknown job is refused', () => {
-    expect(() => scheduler.trigger('NoSuchScheduler')).toThrow(JobNotFoundError);
+  test('[1.1.4] an unknown job is refused', () => {
+    assert.throws(() => scheduler.trigger('NoSuchScheduler'), JobNotFoundError);
   });
 
-  it('[1.1.5] a job that does not write run fails', async () => {
+  test('[1.1.5] a job that does not write run fails', async () => {
     const record = await schedulerTesting.run(NoRunScheduler);
-    expect(record.status).toBe('failed');
-    expect(record.errorCount).toBe(1);
+    assert.equal(record.status, 'failed');
+    assert.equal(record.errorCount, 1);
   });
 });
 
 describe('[1.2] errors', () => {
-  it('[1.2.1] with continue, errors are collected and the run is partial', async () => {
+  test('[1.2.1] with continue, errors are collected and the run is partial', async () => {
     const record = await schedulerTesting.run(LenientScheduler);
-    expect(record.status).toBe('partial');
-    expect(record.result).toEqual({ sent: 1 });
-    expect(record.errorCount).toBe(2);
-    expect(record.error).toEqual({ name: 'BadRequestError', message: 'Bad item', ref: 'a' });
+    assert.equal(record.status, 'partial');
+    testMatch.same(record.result, { sent: 1 });
+    assert.equal(record.errorCount, 2);
+    testMatch.same(record.error, { name: 'BadRequestError', message: 'Bad item', ref: 'a' });
   });
 
-  it('[1.2.2] with stop, the first error ends the run', async () => {
+  test('[1.2.2] with stop, the first error ends the run', async () => {
     const record = await schedulerTesting.run(StrictScheduler);
-    expect(record.status).toBe('failed');
-    expect(record.errorCount).toBe(1);
-    expect(record.error).toEqual({
+    assert.equal(record.status, 'failed');
+    assert.equal(record.errorCount, 1);
+    testMatch.same(record.error, {
       name: 'BadRequestError',
       message: 'First item is bad',
       ref: 'first',
     });
   });
 
-  it('[1.2.3] a thrown error fails the run', async () => {
+  test('[1.2.3] a thrown error fails the run', async () => {
     const record = await schedulerTesting.run(ThrowingScheduler);
-    expect(record.status).toBe('failed');
-    expect(record.errorCount).toBe(1);
-    expect(record.error?.name).toBe('BadRequestError');
+    assert.equal(record.status, 'failed');
+    assert.equal(record.errorCount, 1);
+    assert.equal(record.error?.name, 'BadRequestError');
   });
 });
 
 describe('[1.3] dry runs and time limits', () => {
-  it('[1.3.1] a dry run of a job without canDryRun is refused', () => {
-    expect(() => scheduler.trigger(CountScheduler, { isDryRun: true })).toThrow(DryRunRefusedError);
+  test('[1.3.1] a dry run of a job without canDryRun is refused', () => {
+    assert.throws(() => scheduler.trigger(CountScheduler, { isDryRun: true }), DryRunRefusedError);
   });
 
-  it('[1.3.2] a job with canDryRun gets isDryRun', async () => {
+  test('[1.3.2] a job with canDryRun gets isDryRun', async () => {
     const record = await schedulerTesting.run(DryScheduler, { isDryRun: true });
-    expect(record.result).toEqual({ isDryRun: true });
-    expect(record.isDryRun).toBe(true);
+    testMatch.same(record.result, { isDryRun: true });
+    assert.equal(record.isDryRun, true);
   });
 
-  it('[1.3.3] a run past timeoutMs ends timeout and its late end changes nothing', async () => {
+  test('[1.3.3] a run past timeoutMs ends timeout and its late end changes nothing', async () => {
     const record = await schedulerTesting.run(SlowScheduler);
-    expect(record.status).toBe('timeout');
-    expect(record.error?.name).toBe('RunTimeoutError');
+    assert.equal(record.status, 'timeout');
+    assert.equal(record.error?.name, 'RunTimeoutError');
     await testTool.settle(100);
     const { items } = await scheduler.history(SlowScheduler);
-    expect(items[0]?.status).toBe('timeout');
+    assert.equal(items[0]?.status, 'timeout');
   });
 });
 
@@ -232,26 +233,26 @@ describe('[1.4] scheduled runs', () => {
     return fake;
   };
 
-  it('[1.4.1] jobs with a pattern are handed to the provider with their time zone', async () => {
+  test('[1.4.1] jobs with a pattern are handed to the provider with their time zone', async () => {
     const fake = await start();
-    expect(fake.isStarted).toBe(true);
-    expect(fake.jobs.get('NightlyScheduler')?.timezone).toBe('Europe/Istanbul');
-    expect(fake.jobs.get('NightlyScheduler')?.pattern).toBe('0 3 * * *');
+    assert.equal(fake.isStarted, true);
+    assert.equal(fake.jobs.get('NightlyScheduler')?.timezone, 'Europe/Istanbul');
+    assert.equal(fake.jobs.get('NightlyScheduler')?.pattern, '0 3 * * *');
   });
 
-  it('[1.4.2] one tick runs once, also when it comes twice (one claim per time)', async () => {
+  test('[1.4.2] one tick runs once, also when it comes twice (one claim per time)', async () => {
     const fake = await start();
     const at = new Date('2026-11-07T00:00:00.400Z');
     fake.tick('NightlyScheduler', at);
     fake.tick('NightlyScheduler', at);
     await testTool.settle(20);
     const { items } = await scheduler.history(NightlyScheduler);
-    expect(items).toHaveLength(1);
-    expect(items[0]?.scheduledAt.toISOString()).toBe('2026-11-07T00:00:00.000Z');
-    expect(items[0]?.trigger).toBe('schedule');
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.scheduledAt.toISOString(), '2026-11-07T00:00:00.000Z');
+    assert.equal(items[0].trigger, 'schedule');
   });
 
-  it('[1.4.3] a run due while the previous one goes on is skipped (overlap)', async () => {
+  test('[1.4.3] a run due while the previous one goes on is skipped (overlap)', async () => {
     const fake = await start();
     fake.tick('LongScheduler', new Date('2026-11-07T00:00:00Z'));
     await testTool.settle(20);
@@ -260,35 +261,35 @@ describe('[1.4] scheduled runs', () => {
     release();
     await testTool.settle(20);
     const { items } = await scheduler.history(LongScheduler);
-    expect(items.map((r) => r.status).sort()).toEqual(['skipped', 'success']);
-    expect(items.find((r) => r.status === 'skipped')?.skipReason).toBe('overlap');
+    testMatch.same(items.map((r) => r.status).sort(), ['skipped', 'success']);
+    assert.equal(items.find((r) => r.status === 'skipped')?.skipReason, 'overlap');
   });
 
-  it('[1.4.4] a paused job is skipped until resumed', async () => {
+  test('[1.4.4] a paused job is skipped until resumed', async () => {
     const fake = await start();
     await scheduler.pause(NightlyScheduler, { reason: 'maintenance', by: 'ops' });
-    expect((await scheduler.state(NightlyScheduler)).isPaused).toBe(true);
+    assert.equal((await scheduler.state(NightlyScheduler)).isPaused, true);
     fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
     await testTool.settle(20);
     await scheduler.resume(NightlyScheduler);
     fake.tick('NightlyScheduler', new Date('2026-11-08T00:00:00Z'));
     await testTool.settle(20);
     const { items } = await scheduler.history(NightlyScheduler);
-    expect(items.map((r) => `${r.status}:${r.skipReason ?? ''}`).sort()).toEqual([
+    testMatch.same(items.map((r) => `${r.status}:${r.skipReason ?? ''}`).sort(), [
       'skipped:paused',
       'success:',
     ]);
   });
 
-  it('[1.4.5] a pause with a passed until does not hold', async () => {
+  test('[1.4.5] a pause with a passed until does not hold', async () => {
     const fake = await start();
     await scheduler.pause(NightlyScheduler, { reason: 'short', until: new Date(Date.now() - 1) });
     fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
     await testTool.settle(20);
-    expect((await scheduler.history(NightlyScheduler)).items[0]?.status).toBe('success');
+    assert.equal((await scheduler.history(NightlyScheduler)).items[0]?.status, 'success');
   });
 
-  it('[1.4.6] a store that cannot be reached skips the run (store-down)', async () => {
+  test('[1.4.6] a store that cannot be reached skips the run (store-down)', async () => {
     const store = memorySchedulerStore();
     store.claim = () => Promise.reject(new BadRequestError('down'));
     const notifier = recording();
@@ -299,27 +300,27 @@ describe('[1.4] scheduled runs', () => {
     const fake = (await import('@leyyo/core')).provider.get(ManualSchedulerProvider);
     fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
     await testTool.settle(20);
-    expect(notifier.events).toEqual(['finished:skipped']);
+    testMatch.same(notifier.events, ['finished:skipped']);
   });
 
-  it('[1.4.7] state and history answer as lists do', async () => {
+  test('[1.4.7] state and history answer as lists do', async () => {
     const fake = await start();
     for (const day of ['07', '08', '09']) {
       fake.tick('NightlyScheduler', new Date(`2026-11-${day}T00:00:00Z`));
       await testTool.settle(20);
     }
     const page = await scheduler.history(NightlyScheduler, { limit: 2, offset: 1 });
-    expect(page.pagination).toEqual({ limit: 2, offset: 1, total: 3 });
-    expect(page.items).toHaveLength(2);
+    testMatch.same(page.pagination, { limit: 2, offset: 1, total: 3 });
+    assert.equal(page.items.length, 2);
     const state = await scheduler.state(NightlyScheduler);
-    expect(state.last?.status).toBe('success');
-    expect(state.pattern).toBe('0 3 * * *');
-    expect(state.isEnabled).toBe(true);
+    assert.equal(state.last?.status, 'success');
+    assert.equal(state.pattern, '0 3 * * *');
+    assert.equal(state.isEnabled, true);
   });
 });
 
 describe('[1.5] notifiers and clearing', () => {
-  it('[1.5.1] notifiers hear the start and the end; a failing one changes nothing', async () => {
+  test('[1.5.1] notifiers hear the start and the end; a failing one changes nothing', async () => {
     const notifier = recording();
     const broken: SchedulerHook = {
       finished: () => Promise.reject(new BadRequestError('down')),
@@ -328,11 +329,11 @@ describe('[1.5] notifiers and clearing', () => {
     scheduler.hook(notifier);
     scheduler.hook(broken);
     const record = await schedulerTesting.run(CountScheduler);
-    expect(record.status).toBe('success');
-    expect(notifier.events).toEqual(['started:CountScheduler', 'finished:success']);
+    assert.equal(record.status, 'success');
+    testMatch.same(notifier.events, ['started:CountScheduler', 'finished:success']);
   });
 
-  it('[1.5.2] a stuck run is cleared to abandoned; a finished one is not', async () => {
+  test('[1.5.2] a stuck run is cleared to abandoned; a finished one is not', async () => {
     const store = memorySchedulerStore();
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
     const stuck: RunRecord = {
@@ -350,32 +351,41 @@ describe('[1.5] notifiers and clearing', () => {
       timezone: 'UTC',
     };
     await store.update(stuck);
-    expect((await scheduler.clear('stuck-1')).status).toBe('abandoned');
-    await expect(scheduler.clear('stuck-1')).rejects.toThrow(RunNotStuckError);
+    assert.equal((await scheduler.clear('stuck-1')).status, 'abandoned');
+    await assert.rejects(scheduler.clear('stuck-1'), RunNotStuckError);
   });
 });
 
 describe('[1.6] checks at start', () => {
-  it('[1.6.1] a job with a pattern needs a provider', () => {
-    expect(() => {
-      scheduler.mount({ jobs: [NightlyScheduler] });
-    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.no-provider' }));
+  test('[1.6.1] a job with a pattern needs a provider', () => {
+    assert.throws(
+      () => {
+        scheduler.mount({ jobs: [NightlyScheduler] });
+      },
+      testMatch.error({ code: 'leyyo.scheduler.no-provider' }),
+    );
   });
 
-  it('[1.6.2] the provider checks the patterns', () => {
+  test('[1.6.2] the provider checks the patterns', () => {
     ManualSchedulerProvider.create().attach();
-    expect(() => {
-      scheduler.mount({ jobs: [BadPatternScheduler] });
-    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-pattern' }));
+    assert.throws(
+      () => {
+        scheduler.mount({ jobs: [BadPatternScheduler] });
+      },
+      testMatch.error({ code: 'leyyo.scheduler.invalid-pattern' }),
+    );
   });
 
-  it('[1.6.3] an unknown time zone fails', () => {
-    expect(() => {
-      scheduler.mount({ jobs: [BadZoneScheduler] });
-    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-timezone' }));
+  test('[1.6.3] an unknown time zone fails', () => {
+    assert.throws(
+      () => {
+        scheduler.mount({ jobs: [BadZoneScheduler] });
+      },
+      testMatch.error({ code: 'leyyo.scheduler.invalid-timezone' }),
+    );
   });
 
-  it('[1.6.4] two jobs with one identity fail', () => {
+  test('[1.6.4] two jobs with one identity fail', () => {
     const make = (): AnyClass => {
       @Fqn('test.SameJob')
       @Scheduler()
@@ -383,18 +393,21 @@ describe('[1.6] checks at start', () => {
       return Same;
     };
     const first = make();
-    expect(() => make()).toThrow(DeveloperError);
-    expect(scheduler.jobs).toEqual([]);
+    assert.throws(() => make(), DeveloperError);
+    testMatch.same(scheduler.jobs, []);
     scheduler.mount({ jobs: [first] });
-    expect(scheduler.jobs).toEqual(['test.SameJob']);
+    testMatch.same(scheduler.jobs, ['test.SameJob']);
   });
 
-  it('[1.6.5] invalid options of @Scheduler fail when declared', () => {
-    expect(() => {
-      @Scheduler({ timeoutMs: -1 })
-      class Negative extends BaseScheduler {}
-      return Negative;
-    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-job' }));
+  test('[1.6.5] invalid options of @Scheduler fail when declared', () => {
+    assert.throws(
+      () => {
+        @Scheduler({ timeoutMs: -1 })
+        class Negative extends BaseScheduler {}
+        return Negative;
+      },
+      testMatch.error({ code: 'leyyo.scheduler.invalid-job' }),
+    );
   });
 });
 
@@ -472,27 +485,33 @@ describe('[1.7] at least once and resuming', () => {
     shouldFail = false;
   });
 
-  it('[1.7.1] at least once needs a store the pods share', async () => {
+  test('[1.7.1] at least once needs a store the pods share', async () => {
     ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [TakeoverScheduler] });
-    await expect(scheduler.start()).rejects.toMatchObject({
-      code: 'leyyo.scheduler.at-least-once-without-store',
-    });
+    await assert.rejects(
+      scheduler.start(),
+      testMatch.error({
+        code: 'leyyo.scheduler.at-least-once-without-store',
+      }),
+    );
   });
 
-  it('[1.7.2] a run of a dead pod is taken over and goes on from its progress', async () => {
+  test('[1.7.2] a run of a dead pod is taken over and goes on from its progress', async () => {
     const store = sharedStore();
     await store.update(deadRun('TakeoverScheduler', 'dead-1'));
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [TakeoverScheduler] });
     await scheduler.start();
     await testTool.settle(150);
-    expect((await store.findRun('dead-1'))?.status).toBe('taken-over');
+    assert.equal((await store.findRun('dead-1'))?.status, 'taken-over');
     const { items } = await scheduler.history(TakeoverScheduler);
     const takeover = items.filter((r) => r.trigger === 'takeover');
     // One takeover, however many beats saw the dead run.
-    expect(takeover.map((r) => r.status)).toEqual(['success']);
-    expect(seen).toEqual([
+    testMatch.same(
+      takeover.map((r) => r.status),
+      ['success'],
+    );
+    testMatch.same(seen, [
       {
         trigger: 'takeover',
         previous: {
@@ -505,29 +524,28 @@ describe('[1.7] at least once and resuming', () => {
     ]);
   });
 
-  it('[1.7.3] at most once (the default) leaves a dead run stuck and gives no previous run', async () => {
+  test('[1.7.3] at most once (the default) leaves a dead run stuck and gives no previous run', async () => {
     const store = sharedStore();
     await store.update(deadRun('OnceScheduler', 'dead-2'));
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [OnceScheduler] });
     await scheduler.start();
     await testTool.settle(150);
-    expect((await store.findRun('dead-2'))?.status).toBe('running');
+    assert.equal((await store.findRun('dead-2'))?.status, 'running');
     await scheduler.trigger(OnceScheduler).finished;
-    expect(seen).toEqual([{ trigger: 'manual', previous: undefined }]);
+    testMatch.same(seen, [{ trigger: 'manual', previous: undefined }]);
   });
 
-  it('[1.7.4] canResume gives the previous run that did not finish; after a finished one, none', async () => {
+  test('[1.7.4] canResume gives the previous run that did not finish; after a finished one, none', async () => {
     shouldFail = true;
-    expect((await scheduler.trigger(ResumeScheduler).finished).status).toBe('failed');
+    assert.equal((await scheduler.trigger(ResumeScheduler).finished).status, 'failed');
     shouldFail = false;
     await scheduler.trigger(ResumeScheduler).finished;
     await scheduler.trigger(ResumeScheduler).finished;
-    expect(seen.map((s) => s.previous)).toEqual([
-      undefined,
-      expect.objectContaining({ status: 'failed', progress: { current: 2, key: 'INV-2' } }),
-      undefined,
-    ]);
+    testMatch.like(
+      seen.map((s) => s.previous),
+      [undefined, { status: 'failed', progress: { current: 2, key: 'INV-2' } }, undefined],
+    );
   });
 });
 
@@ -561,22 +579,28 @@ describe('[1.8] missed times and outside triggers', () => {
     ran.length = 0;
   });
 
-  it('[1.8.1] run-once needs a shared store and a provider that knows the times', async () => {
+  test('[1.8.1] run-once needs a shared store and a provider that knows the times', async () => {
     ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [MissedScheduler] });
-    await expect(scheduler.start()).rejects.toMatchObject({
-      code: 'leyyo.scheduler.run-once-without-store',
-    });
+    await assert.rejects(
+      scheduler.start(),
+      testMatch.error({
+        code: 'leyyo.scheduler.run-once-without-store',
+      }),
+    );
     schedulerTesting.reset();
     const fake = ManualSchedulerProvider.create().scheduler({ store: sharedStore() }).attach();
     (fake as { lastDue?: unknown }).lastDue = undefined;
     scheduler.mount({ jobs: [MissedScheduler] });
-    await expect(scheduler.start()).rejects.toMatchObject({
-      code: 'leyyo.scheduler.run-once-not-supported',
-    });
+    await assert.rejects(
+      scheduler.start(),
+      testMatch.error({
+        code: 'leyyo.scheduler.run-once-not-supported',
+      }),
+    );
   });
 
-  it('[1.8.2] the latest missed time runs once at start, as that time', async () => {
+  test('[1.8.2] the latest missed time runs once at start, as that time', async () => {
     const store = sharedStore();
     await store.update(plannedRun('planned-1', '2026-11-10T06:00:00Z'));
     const fake = ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
@@ -584,19 +608,19 @@ describe('[1.8] missed times and outside triggers', () => {
     scheduler.mount({ jobs: [MissedScheduler] });
     await scheduler.start();
     await testTool.settle(50);
-    expect(ran).toEqual(['misfire@2026-11-12T06:00:00.000Z']);
+    testMatch.same(ran, ['misfire@2026-11-12T06:00:00.000Z']);
     // The time sent again by the pattern is the same run: claimed already.
     fake.tick('MissedScheduler', new Date('2026-11-12T06:00:00Z'));
     await testTool.settle(50);
-    expect(ran).toHaveLength(1);
+    assert.equal(ran.length, 1);
     const { items } = await scheduler.history(MissedScheduler);
-    expect(items.map((r) => `${r.trigger}:${r.status}`)).toEqual([
-      'misfire:success',
-      'schedule:success',
-    ]);
+    testMatch.same(
+      items.map((r) => `${r.trigger}:${r.status}`),
+      ['misfire:success', 'schedule:success'],
+    );
   });
 
-  it('[1.8.3] a job without planned runs has missed nothing', async () => {
+  test('[1.8.3] a job without planned runs has missed nothing', async () => {
     const fake = ManualSchedulerProvider.create()
       .scheduler({ store: sharedStore(), heartbeatMs: 1_000 })
       .attach();
@@ -604,19 +628,19 @@ describe('[1.8] missed times and outside triggers', () => {
     scheduler.mount({ jobs: [MissedScheduler] });
     await scheduler.start();
     await testTool.settle(50);
-    expect(ran).toEqual([]);
+    testMatch.same(ran, []);
   });
 
-  it('[1.8.4] runDue runs a job as its scheduled run once and gives its record', async () => {
+  test('[1.8.4] runDue runs a job as its scheduled run once and gives its record', async () => {
     ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [MissedScheduler, SwitchedOffScheduler] });
     const at = new Date('2026-11-13T06:00:00.400Z');
     const record = await scheduler.runDue('MissedScheduler', at);
-    expect(record).toMatchObject({ status: 'success', trigger: 'schedule' });
-    expect(record?.scheduledAt).toEqual(new Date('2026-11-13T06:00:00Z'));
-    expect(await scheduler.runDue(MissedScheduler, at)).toBeUndefined();
-    expect(ran).toEqual(['schedule@2026-11-13T06:00:00.000Z']);
-    expect(await scheduler.runDue(SwitchedOffScheduler, at)).toMatchObject({
+    testMatch.like(record, { status: 'success', trigger: 'schedule' });
+    testMatch.same(record?.scheduledAt, new Date('2026-11-13T06:00:00Z'));
+    assert.equal(await scheduler.runDue(MissedScheduler, at), undefined);
+    testMatch.same(ran, ['schedule@2026-11-13T06:00:00.000Z']);
+    testMatch.like(await scheduler.runDue(SwitchedOffScheduler, at), {
       status: 'skipped',
       skipReason: 'disabled',
     });
@@ -682,7 +706,7 @@ describe('[1.9] closing a run safely', () => {
     logger.$testReset();
   });
 
-  it('[1.9.1] a failed final write is retried while the heartbeat goes on; no takeover', async () => {
+  test('[1.9.1] a failed final write is retried while the heartbeat goes on; no takeover', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const store = watchedStore({ failFinal: 2 });
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
@@ -690,20 +714,20 @@ describe('[1.9] closing a run safely', () => {
     const { runId, finished } = scheduler.trigger(CountScheduler);
     // Tries at 0 s (fails), 2 s (fails), 6 s (written).
     await vi.advanceTimersByTimeAsync(6_000);
-    expect((await finished).status).toBe('success');
-    expect((await store.findRun(runId))?.status).toBe('success');
+    assert.equal((await finished).status, 'success');
+    assert.equal((await store.findRun(runId))?.status, 'success');
     const finals = store.writes.filter((w) => w.startsWith('final:'));
-    expect(finals).toHaveLength(3);
+    assert.equal(finals.length, 3);
     // The heartbeat kept the record fresh between the tries.
     const first = store.writes.indexOf('final:success');
-    expect(store.writes.slice(first).filter((w) => w === 'beat:end').length).toBeGreaterThan(0);
+    assert.ok(store.writes.slice(first).filter((w) => w === 'beat:end').length > 0);
     // Written: the heartbeat stops.
     const count = store.writes.length;
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(store.writes).toHaveLength(count);
+    assert.equal(store.writes.length, count);
   });
 
-  it('[1.9.2] after the last try the failure is logged as an error and the heartbeat stops', async () => {
+  test('[1.9.2] after the last try the failure is logged as an error and the heartbeat stops', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const lines = logger.$testCapture();
     const store = watchedStore({ failFinal: 99 });
@@ -712,16 +736,17 @@ describe('[1.9] closing a run safely', () => {
     const { finished } = scheduler.trigger(CountScheduler);
     await vi.advanceTimersByTimeAsync(31_000);
     await finished;
-    expect(store.writes.filter((w) => w.startsWith('final:'))).toHaveLength(5);
-    expect(
-      lines.filter((l) => l.level === 'error' && l.message === 'run record not written'),
-    ).toHaveLength(1);
+    assert.equal(store.writes.filter((w) => w.startsWith('final:')).length, 5);
+    assert.equal(
+      lines.filter((l) => l.level === 'error' && l.message === 'run record not written').length,
+      1,
+    );
     const count = store.writes.length;
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(store.writes).toHaveLength(count);
+    assert.equal(store.writes.length, count);
   });
 
-  it('[1.9.3] a job that ignores its signal loses its place after a grace period', async () => {
+  test('[1.9.3] a job that ignores its signal loses its place after a grace period', async () => {
     const lines = logger.$testCapture();
     const store = watchedStore();
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
@@ -729,30 +754,31 @@ describe('[1.9] closing a run safely', () => {
     const first = scheduler.trigger(DeafScheduler);
     // The timeout (30 ms), then one beat of grace.
     await testTool.settle(120);
-    expect((await store.findRun(first.runId))?.status).toBe('timeout');
-    expect(lines.some((l) => l.level === 'error' && l.message.includes('ignored its signal'))).toBe(
+    assert.equal((await store.findRun(first.runId))?.status, 'timeout');
+    assert.equal(
+      lines.some((l) => l.level === 'error' && l.message.includes('ignored its signal')),
       true,
     );
     // The heartbeat stopped, so the record is not kept fresh and the next run is no overlap.
     const count = store.writes.length;
     await testTool.settle(60);
-    expect(store.writes).toHaveLength(count);
+    assert.equal(store.writes.length, count);
     const second = scheduler.trigger(DeafScheduler);
     await testTool.settle(10);
-    expect((await store.findRun(second.runId))?.status).toBe('running');
+    assert.equal((await store.findRun(second.runId))?.status, 'running');
     letDeafGo();
   });
 
-  it('[1.9.4] the final write waits for a heartbeat still on its way', async () => {
+  test('[1.9.4] the final write waits for a heartbeat still on its way', async () => {
     const store = watchedStore({ beatMs: 60 });
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [QuickScheduler] });
     const record = await scheduler.trigger(QuickScheduler).finished;
-    expect(record.status).toBe('success');
+    assert.equal(record.status, 'success');
     const final = store.writes.indexOf('final:success');
     const started = store.writes.slice(0, final).filter((w) => w === 'beat:start').length;
     const ended = store.writes.slice(0, final).filter((w) => w === 'beat:end').length;
-    expect(started).toBeGreaterThan(0);
-    expect(ended).toBe(started);
+    assert.ok(started > 0);
+    assert.equal(ended, started);
   });
 });

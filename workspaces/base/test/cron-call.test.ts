@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { asl, callHandler } from '@leyyo/core';
 import { BaseScheduler, cronCall, Scheduler, scheduler } from '@leyyo/scheduler';
 import { schedulerTesting } from '@leyyo/scheduler/testing';
@@ -29,10 +31,10 @@ class FieldsScheduler extends BaseScheduler<{ seen: Seen }> {
 }
 
 describe('[5.1] call fields (ctx.9)', () => {
-  it('[5.1.1] a run writes job, runId, attempt and scheduledAt in its cron context', async () => {
+  test('[5.1.1] a run writes job, runId, attempt and scheduledAt in its cron context', async () => {
     const record = await schedulerTesting.run(FieldsScheduler);
     const seen = record.result?.['seen'] as Seen;
-    expect(seen).toEqual({
+    testMatch.same(seen, {
       kind: 'cron',
       job: 'FieldsScheduler',
       runId: record.runId,
@@ -43,14 +45,17 @@ describe('[5.1] call fields (ctx.9)', () => {
     schedulerTesting.reset();
   });
 
-  it('[5.1.2] the fields are cron only and never propagated', () => {
-    expect(cronCall.fields.map((f) => [f.name, f.rule.kinds, f.rule.propagate ?? false])).toEqual([
-      ['job', ['cron'], false],
-      ['runId', ['cron'], false],
-      ['attempt', ['cron'], false],
-      ['scheduledAt', ['cron'], false],
-    ]);
-    expect(cronCall.job).toBeUndefined();
-    expect(scheduler.jobs).toEqual([]);
+  test('[5.1.2] the fields are cron only and never propagated', () => {
+    testMatch.same(
+      cronCall.fields.map((f) => [f.name, f.rule.kinds, f.rule.propagate ?? false]),
+      [
+        ['job', ['cron'], false],
+        ['runId', ['cron'], false],
+        ['attempt', ['cron'], false],
+        ['scheduledAt', ['cron'], false],
+      ],
+    );
+    assert.equal(cronCall.job, undefined);
+    testMatch.same(scheduler.jobs, []);
   });
 });

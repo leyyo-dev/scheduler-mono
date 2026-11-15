@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { BadRequestError, config } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { MetricsService } from '@leyyo/app-infra';
@@ -28,20 +29,20 @@ afterEach(() => {
 });
 
 describe('[6.1] metrics', () => {
-  it('[6.1.1] runs are counted by status, executed runs measured, errors counted by name', async () => {
+  test('[6.1.1] runs are counted by status, executed runs measured, errors counted by name', async () => {
     config.load({ sources: [testTool.source()] });
     const service = new MetricsService();
     schedulerMetrics.attach(service);
     schedulerMetrics.attach(service);
-    expect((await schedulerTesting.run(MeteredScheduler)).status).toBe('success');
+    assert.equal((await schedulerTesting.run(MeteredScheduler)).status, 'success');
     const broken = await schedulerTesting.run(MeteredScheduler, { payload: { isBroken: true } });
-    expect(broken.status).toBe('failed');
-    expect(broken.errorCount).toBe(2);
+    assert.equal(broken.status, 'failed');
+    assert.equal(broken.errorCount, 2);
     const text = await service.render();
     const job = 'job="MeteredScheduler"';
-    expect(text).toContain(`scheduler_runs_total{${job},status="success"} 1`);
-    expect(text).toContain(`scheduler_runs_total{${job},status="failed"} 1`);
-    expect(text).toContain(`scheduler_run_duration_seconds_count{${job}} 2`);
-    expect(text).toContain(`scheduler_run_errors_total{${job},name="BadRequestError"} 2`);
+    assert.ok(text.includes(`scheduler_runs_total{${job},status="success"} 1`));
+    assert.ok(text.includes(`scheduler_runs_total{${job},status="failed"} 1`));
+    assert.ok(text.includes(`scheduler_run_duration_seconds_count{${job}} 2`));
+    assert.ok(text.includes(`scheduler_run_errors_total{${job},name="BadRequestError"} 2`));
   });
 });

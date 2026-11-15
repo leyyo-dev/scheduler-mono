@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { documents } from '@leyyo/document';
 import { DocumentMemory } from '@leyyo/document/testing';
 import type { RunRecord } from '@leyyo/scheduler';
@@ -30,31 +32,32 @@ schedulerStoreSuite(2, async () => {
 });
 
 describe('[4.1] opening', () => {
-  it('[4.1.1] the store is found by name', async () => {
+  test('[4.1.1] the store is found by name', async () => {
     await memory('billing');
     const store = documentSchedulerStore('billing');
     await store.open();
-    expect(store.name).toBe('document:billing');
+    assert.equal(store.name, 'document:billing');
   });
 
-  it('[4.1.2] an unknown store name is a developer error', async () => {
-    await expect(documentSchedulerStore('nope').open()).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
+  test('[4.1.2] an unknown store name is a developer error', async () => {
+    await assert.rejects(
+      documentSchedulerStore('nope').open(),
+      testMatch.error({ code: 'leyyo.scheduler.plug-not-found' }),
     );
   });
 
-  it('[4.1.3] a function in place of the store is resolved at every use', async () => {
+  test('[4.1.3] a function in place of the store is resolved at every use', async () => {
     let tenant = 'tenant-a';
     const store = documentSchedulerStore(() => tenant);
     // Nothing is resolved at start: the stores do not exist yet.
     await store.open();
-    expect(store.name).toBe('document:(function)');
+    assert.equal(store.name, 'document:(function)');
     await memory('tenant-a');
     await memory('tenant-b');
     await store.setControl('Job', { disabled: { at: new Date('2026-11-13T00:00:00.000Z') } });
-    expect(await store.findControl('Job')).toBeDefined();
+    assert.notEqual(await store.findControl('Job'), undefined);
     tenant = 'tenant-b';
-    expect(await store.findControl('Job')).toBeUndefined();
+    assert.equal(await store.findControl('Job'), undefined);
   });
 });
 
@@ -75,7 +78,7 @@ const runOf = (runId: string): RunRecord => ({
 });
 
 describe('[4.2] closing a run', () => {
-  it('[4.2.1] the lock is freed also when a heartbeat changed it between the read and the remove', async () => {
+  test('[4.2.1] the lock is freed also when a heartbeat changed it between the read and the remove', async () => {
     const db = await memory();
     let shouldInterfere = false;
     const original = db.collection.bind(db);
@@ -106,10 +109,10 @@ describe('[4.2] closing a run', () => {
     const staleBefore = new Date(Date.now() - 60_000);
     const options = { canOverlap: false, staleBefore, staleMs: 60_000 };
     const first = runOf('run-1');
-    expect(await store.claim(first, options)).toBe('claimed');
+    assert.equal(await store.claim(first, options), 'claimed');
     shouldInterfere = true;
     await store.update({ ...first, status: 'success', finishedAt: new Date(), durationMs: 1 });
     // The lock went with the run: the next run of the job is no overlap.
-    expect(await store.claim(runOf('run-2'), options)).toBe('claimed');
+    assert.equal(await store.claim(runOf('run-2'), options), 'claimed');
   });
 });

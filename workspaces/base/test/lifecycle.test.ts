@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { getFqn } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   memorySchedulerStore,
@@ -102,55 +103,62 @@ afterEach(() => {
 });
 
 describe('[2.1] limits and the lifecycle', () => {
-  it('[2.1.1] maxConcurrency makes runs wait for a place', async () => {
+  test('[2.1.1] maxConcurrency makes runs wait for a place', async () => {
     ManualSchedulerProvider.create().scheduler({ maxConcurrency: 2 }).attach();
     running = 0;
     most = 0;
     const runs = [1, 2, 3, 4].map(() => schedulerTesting.run(BusyScheduler));
     const records = await Promise.all(runs);
-    expect(records.every((r) => r.status === 'success')).toBe(true);
-    expect(most).toBe(2);
+    assert.equal(
+      records.every((r) => r.status === 'success'),
+      true,
+    );
+    assert.equal(most, 2);
   });
 
-  it('[2.1.2] a start job runs once when the scheduler starts', async () => {
+  test('[2.1.2] a start job runs once when the scheduler starts', async () => {
     ManualSchedulerProvider.create().attach();
     scheduler.mount({ jobs: [WarmScheduler] });
     await scheduler.start();
     await testTool.settle(20);
     const { items } = await scheduler.history(WarmScheduler);
-    expect(items.map((r) => r.result)).toEqual([{ trigger: 'start' }]);
+    testMatch.same(
+      items.map((r) => r.result),
+      [{ trigger: 'start' }],
+    );
   });
 
-  it('[2.1.3] a drain aborts the runs; one that listens ends interrupted', async () => {
+  test('[2.1.3] a drain aborts the runs; one that listens ends interrupted', async () => {
     ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
     const run = scheduler.trigger(EndlessScheduler);
     await testTool.settle(20);
     await scheduler.drain();
-    expect((await run.finished).status).toBe('interrupted');
-    expect(() => scheduler.trigger(EndlessScheduler)).toThrow(/shutting down/);
+    assert.equal((await run.finished).status, 'interrupted');
+    assert.throws(() => scheduler.trigger(EndlessScheduler), { message: /shutting down/ });
   });
 
-  it('[2.1.4] a run that does not end within shutdownWaitMs is recorded interrupted', async () => {
+  test('[2.1.4] a run that does not end within shutdownWaitMs is recorded interrupted', async () => {
     ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 20 }).attach();
     const run = scheduler.trigger(DeafScheduler);
     await testTool.settle(5);
     await scheduler.drain();
-    expect((await run.finished).status).toBe('interrupted');
+    assert.equal((await run.finished).status, 'interrupted');
     await testTool.settle(250);
-    expect((await scheduler.history(DeafScheduler)).items[0]?.status).toBe('interrupted');
+    assert.equal((await scheduler.history(DeafScheduler)).items[0]?.status, 'interrupted');
   });
 
-  it('[2.1.5] invalid setup options are developer errors', () => {
-    expect(() =>
-      ManualSchedulerProvider.create().scheduler({ maxConcurrency: 0 }).attach(),
-    ).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-options' }));
+  test('[2.1.5] invalid setup options are developer errors', () => {
+    assert.throws(
+      () => ManualSchedulerProvider.create().scheduler({ maxConcurrency: 0 }).attach(),
+      testMatch.error({ code: 'leyyo.scheduler.invalid-options' }),
+    );
   });
 
-  it('[2.1.6] clearing an unknown run is refused', async () => {
-    await expect(scheduler.clear('no-such-run')).rejects.toThrow(RunNotFoundError);
+  test('[2.1.6] clearing an unknown run is refused', async () => {
+    await assert.rejects(scheduler.clear('no-such-run'), RunNotFoundError);
   });
 
-  it('[2.1.7] a timed out run keeps its place and its running record until its job returns', async () => {
+  test('[2.1.7] a timed out run keeps its place and its running record until its job returns', async () => {
     const store = memorySchedulerStore();
     ManualSchedulerProvider.create().scheduler({ maxConcurrency: 1, store }).attach();
     lateRuns = 0;
@@ -158,17 +166,17 @@ describe('[2.1] limits and the lifecycle', () => {
     await testTool.settle(60);
     const second = scheduler.trigger(LateScheduler);
     await testTool.settle(20);
-    expect(lateRuns).toBe(0);
-    expect((await store.findRun(first.runId))?.status).toBe('running');
+    assert.equal(lateRuns, 0);
+    assert.equal((await store.findRun(first.runId))?.status, 'running');
     releaseDeaf();
     const record = await first.finished;
-    expect(record.status).toBe('timeout');
-    expect(record.error?.name).toBe('RunTimeoutError');
-    expect((await second.finished).status).toBe('success');
-    expect(lateRuns).toBe(1);
+    assert.equal(record.status, 'timeout');
+    assert.equal(record.error?.name, 'RunTimeoutError');
+    assert.equal((await second.finished).status, 'success');
+    assert.equal(lateRuns, 1);
   });
 
-  it('[2.1.8] a run waiting for a place when a drain begins never starts', async () => {
+  test('[2.1.8] a run waiting for a place when a drain begins never starts', async () => {
     ManualSchedulerProvider.create()
       .scheduler({ maxConcurrency: 1, shutdownWaitMs: 1_000 })
       .attach();
@@ -179,13 +187,13 @@ describe('[2.1] limits and the lifecycle', () => {
     const refused = testTool.rejectionOf(second.finished);
     await testTool.settle(20);
     await scheduler.drain();
-    expect((await first.finished).status).toBe('interrupted');
-    expect(await refused).toMatchObject({ name: 'ServiceUnavailableError' });
+    assert.equal((await first.finished).status, 'interrupted');
+    testMatch.like(await refused, { name: 'ServiceUnavailableError' });
     await testTool.settle(20);
-    expect(lateRuns).toBe(0);
+    assert.equal(lateRuns, 0);
   });
 
-  it('[2.1.9] the log of a finished run carries the shape of its result, never its values', async () => {
+  test('[2.1.9] the log of a finished run carries the shape of its result, never its values', async () => {
     const lines: string[] = [];
     const keep = (...args: unknown[]): void => {
       lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
@@ -200,7 +208,7 @@ describe('[2.1] limits and the lifecycle', () => {
     try {
       ManualSchedulerProvider.create().attach();
       const record = await schedulerTesting.run(SecretScheduler);
-      expect(record.result).toEqual({ note: 'private-value-123' });
+      testMatch.same(record.result, { note: 'private-value-123' });
     } finally {
       spies.forEach((s) => {
         s.mockRestore();
@@ -208,22 +216,27 @@ describe('[2.1] limits and the lifecycle', () => {
       out.mockRestore();
     }
     const finished = lines.filter((l) => l.includes('run finished'));
-    expect(finished.length).toBeGreaterThan(0);
-    expect(finished.join('\n')).not.toContain('private-value-123');
+    assert.ok(finished.length > 0);
+    assert.ok(!finished.join('\n').includes('private-value-123'));
   });
 
-  it('[2.1.10] timer options longer than a Node.js timer are refused', () => {
-    expect(() =>
-      ManualSchedulerProvider.create().scheduler({ heartbeatMs: 2_147_483_648 }).attach(),
-    ).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-options' }));
-    expect(() =>
-      ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 2_147_483_648 }).attach(),
-    ).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-options' }));
-    expect(() => {
-      @Scheduler({ timeoutMs: 2_147_483_648 })
-      class TooLongScheduler extends BaseScheduler {}
-      return TooLongScheduler;
-    }).toThrow(expect.objectContaining({ code: 'leyyo.scheduler.invalid-job' }));
+  test('[2.1.10] timer options longer than a Node.js timer are refused', () => {
+    assert.throws(
+      () => ManualSchedulerProvider.create().scheduler({ heartbeatMs: 2_147_483_648 }).attach(),
+      testMatch.error({ code: 'leyyo.scheduler.invalid-options' }),
+    );
+    assert.throws(
+      () => ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 2_147_483_648 }).attach(),
+      testMatch.error({ code: 'leyyo.scheduler.invalid-options' }),
+    );
+    assert.throws(
+      () => {
+        @Scheduler({ timeoutMs: 2_147_483_648 })
+        class TooLongScheduler extends BaseScheduler {}
+        return TooLongScheduler;
+      },
+      testMatch.error({ code: 'leyyo.scheduler.invalid-job' }),
+    );
   });
 });
 
@@ -231,10 +244,10 @@ describe('[2.1] limits and the lifecycle', () => {
 const texts = en as Record<string, Record<string, string> | undefined>;
 
 describe('[2.2] en texts', () => {
-  it('[2.2.1] every literal value has a text', () => {
+  test('[2.2.1] every literal value has a text', () => {
     const check = (fqn: string, items: readonly string[]): void => {
-      expect(getFqn(items), fqn).toBe(fqn);
-      expect(Object.keys(texts[fqn] ?? {}).sort(), fqn).toEqual([...items].sort());
+      assert.equal(getFqn(items), fqn, fqn);
+      testMatch.same(Object.keys(texts[fqn] ?? {}).sort(), [...items].sort(), fqn);
     };
     check('leyyo.scheduler.RunStatus', RunStatusItems);
     check('leyyo.scheduler.RunTrigger', RunTriggerItems);
@@ -245,7 +258,7 @@ describe('[2.2] en texts', () => {
     check('leyyo.scheduler.JobControlAction', JobControlActionItems);
   });
 
-  it('[2.2.2] every error class has a text', () => {
+  test('[2.2.2] every error class has a text', () => {
     const errors = texts['leyyo.scheduler.error'] ?? {};
     for (const cls of [
       DryRunRefusedError,
@@ -258,7 +271,7 @@ describe('[2.2] en texts', () => {
       InvalidTimeError,
       InvalidChangeError,
     ]) {
-      expect(errors[cls.name], cls.name).toBeTypeOf('string');
+      assert.equal(typeof errors[cls.name], 'string', cls.name);
     }
   });
 });

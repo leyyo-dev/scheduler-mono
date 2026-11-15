@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { BadRequestError } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   memorySchedulerStore,
@@ -68,7 +69,7 @@ afterEach(() => {
 });
 
 describe('[8.1] events', () => {
-  it('[8.1.1] every event reaches a hook object', async () => {
+  test('[8.1.1] every event reaches a hook object', async () => {
     const hook = recordingHook();
     scheduler.hook(hook);
     await start();
@@ -77,7 +78,7 @@ describe('[8.1] events', () => {
     await testTool.settle(50);
     await scheduler.drain();
     const names = new Set(hook.events.map(([name]) => name));
-    expect([...names].sort()).toEqual([
+    testMatch.same([...names].sort(), [
       'announced',
       'beat',
       'controlChanged',
@@ -86,34 +87,38 @@ describe('[8.1] events', () => {
       'started',
     ]);
     const announced = hook.events.find(([n]) => n === 'announced')?.[1] as SchedulerAnnounced;
-    expect(announced.jobs.find((j) => j.job === 'HourlyScheduler')).toMatchObject({
-      pattern: '0 * * * *',
-      description: 'Every hour',
-      isEnabled: true,
-      canDryRun: true,
-      onError: 'stop',
-      misfirePolicy: 'skip',
-    });
-    expect(announced.pod).toBeTypeOf('string');
+    testMatch.like(
+      announced.jobs.find((j) => j.job === 'HourlyScheduler'),
+      {
+        pattern: '0 * * * *',
+        description: 'Every hour',
+        isEnabled: true,
+        canDryRun: true,
+        onError: 'stop',
+        misfirePolicy: 'skip',
+      },
+    );
+    assert.equal(typeof announced.pod, 'string');
     const changed = hook.events.find(([n]) => n === 'controlChanged')?.[1] as JobControlChanged;
-    expect(changed).toMatchObject({ job: 'HourlyScheduler', action: 'paused', by: 'ops' });
-    expect(changed.control.pause?.reason).toBe('maintenance');
+    testMatch.like(changed, { job: 'HourlyScheduler', action: 'paused', by: 'ops' });
+    assert.equal(changed.control.pause?.reason, 'maintenance');
     const beat = hook.events.find(([n]) => n === 'beat')?.[1] as SchedulerBeat;
-    expect(beat.runIds).toEqual([]);
+    testMatch.same(beat.runIds, []);
     const drained = hook.events.find(([n]) => n === 'drained')?.[1] as SchedulerDrained;
-    expect(drained.interruptedRunIds).toEqual([]);
+    testMatch.same(drained.interruptedRunIds, []);
     const finished = hook.events.find(([n]) => n === 'finished')?.[1] as RunRecord;
-    expect(finished).toMatchObject({ job: 'HourlyScheduler', status: 'success' });
+    testMatch.like(finished, { job: 'HourlyScheduler', status: 'success' });
   });
 
-  it('[8.1.2] every event reaches a transport on scheduler.{event}, in kebab-case', async () => {
+  test('[8.1.2] every event reaches a transport on scheduler.{event}, in kebab-case', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     await start();
     const record = await schedulerTesting.run(StepScheduler);
     await scheduler.disable(HourlyScheduler, { reason: 'broken' });
     await scheduler.drain();
-    expect(new Set(transport.channels)).toEqual(
+    testMatch.same(
+      new Set(transport.channels),
       new Set([
         'scheduler.announced',
         'scheduler.started',
@@ -125,10 +130,10 @@ describe('[8.1] events', () => {
       ]),
     );
     const finished = transport.sent.find((s) => s.channel === 'scheduler.finished');
-    expect(finished?.data).toMatchObject({ runId: record.runId, status: 'success' });
+    testMatch.like(finished?.data, { runId: record.runId, status: 'success' });
   });
 
-  it('[8.1.3] progressed is sent on the heartbeat, only when the progress changed', async () => {
+  test('[8.1.3] progressed is sent on the heartbeat, only when the progress changed', async () => {
     const hook = recordingHook();
     scheduler.hook(hook);
     await start();
@@ -136,12 +141,15 @@ describe('[8.1] events', () => {
     const progressed = hook.events
       .filter(([n]) => n === 'progressed')
       .map(([, r]) => (r as RunRecord).progress?.current);
-    expect(progressed).toEqual([1, 2]);
+    testMatch.same(progressed, [1, 2]);
     const beats = hook.events.filter(([n]) => n === 'beat').map(([, b]) => b as SchedulerBeat);
-    expect(beats.some((b) => b.runIds.length === 1)).toBe(true);
+    assert.equal(
+      beats.some((b) => b.runIds.length === 1),
+      true,
+    );
   });
 
-  it('[8.1.4] a failing hook changes nothing; the others still hear', async () => {
+  test('[8.1.4] a failing hook changes nothing; the others still hear', async () => {
     const hook = recordingHook();
     scheduler.hook({
       started: () => Promise.reject(new BadRequestError('down')),
@@ -151,12 +159,15 @@ describe('[8.1] events', () => {
     });
     scheduler.hook(hook);
     const record = await schedulerTesting.run(HourlyScheduler);
-    expect(record.status).toBe('success');
+    assert.equal(record.status, 'success');
     await testTool.settle(20);
-    expect(hook.events.map(([n]) => n)).toEqual(['started', 'finished']);
+    testMatch.same(
+      hook.events.map(([n]) => n),
+      ['started', 'finished'],
+    );
   });
 
-  it('[8.1.5] a hook that keeps the history stops the purge of old runs', async () => {
+  test('[8.1.5] a hook that keeps the history stops the purge of old runs', async () => {
     const store = memorySchedulerStore();
     let purged = 0;
     store.purge = () => {
@@ -166,10 +177,10 @@ describe('[8.1] events', () => {
     ManualSchedulerProvider.create().scheduler({ store }).attach();
     scheduler.hook({}, { keepsHistory: true });
     await schedulerTesting.run(HourlyScheduler);
-    expect(purged).toBe(0);
+    assert.equal(purged, 0);
   });
 
-  it('[8.1.6] skipped runs are finished events too', async () => {
+  test('[8.1.6] skipped runs are finished events too', async () => {
     const hook = recordingHook();
     scheduler.hook(hook);
     const fake = await start(1_000);
@@ -177,6 +188,9 @@ describe('[8.1] events', () => {
     fake.tick('HourlyScheduler', new Date('2026-11-08T10:00:00Z'));
     await testTool.settle(20);
     const finished = hook.events.filter(([n]) => n === 'finished').map(([, r]) => r as RunRecord);
-    expect(finished.map((r) => `${r.status}:${r.skipReason ?? ''}`)).toEqual(['skipped:stopped']);
+    testMatch.same(
+      finished.map((r) => `${r.status}:${r.skipReason ?? ''}`),
+      ['skipped:stopped'],
+    );
   });
 });

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { BaseScheduler, Scheduler, scheduler } from '@leyyo/scheduler';
 import { schedulerSuite, schedulerTesting } from '@leyyo/scheduler/testing';
 import { CronerProvider } from '@leyyo/scheduler-croner';
@@ -18,29 +19,32 @@ afterEach(() => {
 });
 
 describe('[3.1] croner with the scheduler', () => {
-  it('[3.1.1] runs a job on its pattern, once per second', async () => {
+  test('[3.1.1] runs a job on its pattern, once per second', async () => {
     CronerProvider.create().attach();
     scheduler.mount({ jobs: [TickScheduler] });
     await scheduler.start();
     await testTool.settle(2_300);
     await scheduler.drain();
     const { items } = await scheduler.history(TickScheduler);
-    expect(items.length).toBeGreaterThanOrEqual(2);
-    expect(new Set(items.map((r) => r.scheduledAt.getTime())).size).toBe(items.length);
-    expect(items.every((r) => r.status === 'success' && r.trigger === 'schedule')).toBe(true);
+    assert.ok(items.length >= 2);
+    assert.equal(new Set(items.map((r) => r.scheduledAt.getTime())).size, items.length);
+    assert.equal(
+      items.every((r) => r.status === 'success' && r.trigger === 'schedule'),
+      true,
+    );
   });
 
-  it('[3.1.2] croner options Leyyo owns are left out; native holds the croner jobs', async () => {
+  test('[3.1.2] croner options Leyyo owns are left out; native holds the croner jobs', async () => {
     const timing = CronerProvider.create()
       .croner({ timezone: 'Asia/Tokyo', protect: true })
       .attach();
     scheduler.mount({ jobs: [TickScheduler] });
     await scheduler.start();
     const cron = timing.native.get('TickScheduler');
-    expect(cron?.getPattern()).toBe('* * * * * *');
-    expect(cron?.options.timezone).toBe('UTC');
-    expect(cron?.options.protect).toBe(false);
+    assert.equal(cron?.getPattern(), '* * * * * *');
+    assert.equal(cron.options.timezone, 'UTC');
+    assert.equal(cron.options.protect, false);
     await scheduler.drain();
-    expect(timing.native.size).toBe(0);
+    assert.equal(timing.native.size, 0);
   });
 });

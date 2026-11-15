@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { DeveloperError, provider, type AnyClass, type ProviderFactory } from '@leyyo/core';
 import {
   SchedulerProvider,
@@ -118,7 +120,7 @@ export function schedulerSuite(
       schedulerTesting.reset();
     });
 
-    it(`[${String(file)}.1.1] a job of every second is due at whole seconds`, async () => {
+    test(`[${String(file)}.1.1] a job of every second is due at whole seconds`, async () => {
       const timing = create({});
       const times: Date[] = [];
       timing.check('* * * * * *', 'UTC');
@@ -131,13 +133,13 @@ export function schedulerSuite(
       timing.start();
       await wait(2_300);
       timing.stop();
-      expect(times.length).toBeGreaterThanOrEqual(2);
+      assert.ok(times.length >= 2);
       for (const at of times) {
-        expect(at.getUTCMilliseconds(), 'the time of the pattern').toBe(0);
+        assert.equal(at.getUTCMilliseconds(), 0, 'the time of the pattern');
       }
     });
 
-    it(`[${String(file)}.1.2] nothing is due after stop`, async () => {
+    test(`[${String(file)}.1.2] nothing is due after stop`, async () => {
       const timing = create({});
       const times: Date[] = [];
       timing.addJob({
@@ -149,10 +151,10 @@ export function schedulerSuite(
       timing.start();
       timing.stop();
       await wait(1_300);
-      expect(times).toEqual([]);
+      testMatch.same(times, []);
     });
 
-    it(`[${String(file)}.1.3] an invalid pattern is a developer error`, () => {
+    test(`[${String(file)}.1.3] an invalid pattern is a developer error`, () => {
       const timing = create({});
       let error: unknown;
       try {
@@ -160,19 +162,19 @@ export function schedulerSuite(
       } catch (e) {
         error = e;
       }
-      expect(error).toBeInstanceOf(DeveloperError);
-      expect((error as DeveloperError).code).toBe('leyyo.scheduler.invalid-pattern');
+      assert.ok(error instanceof DeveloperError);
+      assert.equal(error.code, 'leyyo.scheduler.invalid-pattern');
     });
 
-    it(`[${String(file)}.1.4] the Leyyo options reach the provider`, () => {
+    test(`[${String(file)}.1.4] the Leyyo options reach the provider`, () => {
       const timing = create({ maxConcurrency: 2, shutdownWaitMs: 5_000, heartbeatMs: 1_000 });
-      expect(timing.area).toBe('scheduler');
-      expect(timing.maxConcurrency).toBe(2);
-      expect(timing.shutdownWaitMs).toBe(5_000);
-      expect(timing.heartbeatMs).toBe(1_000);
+      assert.equal(timing.area, 'scheduler');
+      assert.equal(timing.maxConcurrency, 2);
+      assert.equal(timing.shutdownWaitMs, 5_000);
+      assert.equal(timing.heartbeatMs, 1_000);
     });
 
-    it(`[${String(file)}.1.5] the latest time of a pattern in a span, for missed times`, () => {
+    test(`[${String(file)}.1.5] the latest time of a pattern in a span, for missed times`, () => {
       const timing = create({});
       if (timing.lastDue === undefined) {
         return;
@@ -181,21 +183,24 @@ export function schedulerSuite(
       // 03:00 in Istanbul is 00:00 UTC; `before` counts, `after` does not.
       const nightly = (after: string, before: string): Date | undefined =>
         timing.lastDue?.('0 3 * * *', 'Europe/Istanbul', at(after), at(before));
-      expect(nightly('2026-11-10T00:00:00Z', '2026-11-13T00:00:00Z')).toEqual(
+      testMatch.same(
+        nightly('2026-11-10T00:00:00Z', '2026-11-13T00:00:00Z'),
         at('2026-11-13T00:00:00Z'),
       );
-      expect(nightly('2026-11-10T00:00:00Z', '2026-11-12T23:59:59Z')).toEqual(
+      testMatch.same(
+        nightly('2026-11-10T00:00:00Z', '2026-11-12T23:59:59Z'),
         at('2026-11-12T00:00:00Z'),
       );
-      expect(nightly('2026-11-12T00:00:00Z', '2026-11-12T23:00:00Z')).toBeUndefined();
-      expect(
+      assert.equal(nightly('2026-11-12T00:00:00Z', '2026-11-12T23:00:00Z'), undefined);
+      testMatch.same(
         timing.lastDue(
           '*/10 * * * * *',
           'UTC',
           at('2026-11-13T00:00:00Z'),
           at('2026-11-13T00:00:25.500Z'),
         ),
-      ).toEqual(at('2026-11-13T00:00:20Z'));
+        at('2026-11-13T00:00:20Z'),
+      );
     });
   });
 }
@@ -224,30 +229,31 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
     `[${String(file)}.${String(suite)}${test === undefined ? '' : `.${String(test)}`}]`;
 
   describe(`${id(1)} store`, () => {
-    it(`${id(1, 1)} the first claim of a run id wins; a second one finds it taken`, async () => {
+    test(`${id(1, 1)} the first claim of a run id wins; a second one finds it taken`, async () => {
       const store = await create();
       const options = { canOverlap: true, staleBefore: new Date(0), staleMs: 30_000 };
-      expect(await store.claim(record({ runId: 'r-1' }), options)).toBe('claimed');
-      expect(await store.claim(record({ runId: 'r-1', pod: 'pod-b' }), options)).toBe('taken');
-      expect((await store.findRun('r-1'))?.pod).toBe('pod-a');
+      assert.equal(await store.claim(record({ runId: 'r-1' }), options), 'claimed');
+      assert.equal(await store.claim(record({ runId: 'r-1', pod: 'pod-b' }), options), 'taken');
+      assert.equal((await store.findRun('r-1'))?.pod, 'pod-a');
     });
 
-    it(`${id(1, 2)} a run of a job still going makes the next one an overlap`, async () => {
+    test(`${id(1, 2)} a run of a job still going makes the next one an overlap`, async () => {
       const store = await create();
       const staleBefore = new Date('2026-11-07T03:00:00.000Z');
       const fresh = { canOverlap: false, staleBefore, staleMs: 30_000 };
-      expect(await store.claim(record({ runId: 'r-1' }), fresh)).toBe('claimed');
+      assert.equal(await store.claim(record({ runId: 'r-1' }), fresh), 'claimed');
       const next = record({ runId: 'r-2', startedAt: new Date('2026-11-07T03:01:00.000Z') });
-      expect(await store.claim(next, fresh)).toBe('overlap');
+      assert.equal(await store.claim(next, fresh), 'overlap');
       const skipped = await store.findRun('r-2');
-      expect(skipped?.status).toBe('skipped');
-      expect(skipped?.skipReason).toBe('overlap');
-      expect(await store.claim(record({ runId: 'r-3' }), { ...fresh, canOverlap: true })).toBe(
+      assert.equal(skipped?.status, 'skipped');
+      assert.equal(skipped.skipReason, 'overlap');
+      assert.equal(
+        await store.claim(record({ runId: 'r-3' }), { ...fresh, canOverlap: true }),
         'claimed',
       );
     });
 
-    it(`${id(1, 3)} a running run without a fresh heartbeat does not count`, async () => {
+    test(`${id(1, 3)} a running run without a fresh heartbeat does not count`, async () => {
       const store = await create();
       await store.claim(record({ runId: 'r-1' }), {
         canOverlap: false,
@@ -257,16 +263,17 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       // Stale by the clock of the pods (the record's heartbeat) and by the store's own clock.
       await new Promise((resolve) => setTimeout(resolve, 10));
       const later = new Date('2026-11-07T04:00:00.000Z');
-      expect(
+      assert.equal(
         await store.claim(record({ runId: 'r-2' }), {
           canOverlap: false,
           staleBefore: later,
           staleMs: 1,
         }),
-      ).toBe('claimed');
+        'claimed',
+      );
     });
 
-    it(`${id(1, 4)} a record keeps every field`, async () => {
+    test(`${id(1, 4)} a record keeps every field`, async () => {
       const store = await create();
       const full = record({
         runId: 'r-1',
@@ -282,7 +289,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
         pattern: '0 3 * * *',
       });
       await store.update(full);
-      expect(await store.findRun('r-1')).toEqual(full);
+      testMatch.same(await store.findRun('r-1'), full);
       const bare = record({
         runId: 'r-2',
         trigger: 'manual',
@@ -290,11 +297,11 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
         skipReason: 'paused',
       });
       await store.update(bare);
-      expect(await store.findRun('r-2')).toEqual(bare);
-      expect(await store.findRun('r-3')).toBeUndefined();
+      testMatch.same(await store.findRun('r-2'), bare);
+      assert.equal(await store.findRun('r-3'), undefined);
     });
 
-    it(`${id(1, 5)} runs are listed newest first, a page at a time`, async () => {
+    test(`${id(1, 5)} runs are listed newest first, a page at a time`, async () => {
       const store = await create();
       for (const minute of [1, 3, 2]) {
         const at = new Date(`2026-11-07T03:0${String(minute)}:00.000Z`);
@@ -304,15 +311,21 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       }
       await store.update(record({ runId: 'other', job: 'suite.OtherJob' }));
       const page = await store.listRuns('suite.StoreJob', { limit: 2, offset: 0 });
-      expect(page.total).toBe(3);
-      expect(page.items.map((r) => r.runId)).toEqual(['r-3', 'r-2']);
+      assert.equal(page.total, 3);
+      testMatch.same(
+        page.items.map((r) => r.runId),
+        ['r-3', 'r-2'],
+      );
       const next = await store.listRuns('suite.StoreJob', { limit: 2, offset: 2 });
-      expect(next.items.map((r) => r.runId)).toEqual(['r-1']);
+      testMatch.same(
+        next.items.map((r) => r.runId),
+        ['r-1'],
+      );
     });
 
-    it(`${id(1, 6)} a control is set, read and replaced`, async () => {
+    test(`${id(1, 6)} a control is set, read and replaced`, async () => {
       const store = await create();
-      expect(await store.findControl('suite.StoreJob')).toBeUndefined();
+      assert.equal(await store.findControl('suite.StoreJob'), undefined);
       const pause = {
         reason: 'maintenance',
         by: 'ops',
@@ -320,21 +333,21 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
         until: new Date('2026-11-07T05:00:00.000Z'),
       };
       await store.setControl('suite.StoreJob', { pause });
-      expect(await store.findControl('suite.StoreJob')).toEqual({ pause });
+      testMatch.same(await store.findControl('suite.StoreJob'), { pause });
       await store.setControl('suite.StoreJob', {});
-      expect(await store.findControl('suite.StoreJob')).toEqual({});
+      testMatch.same(await store.findControl('suite.StoreJob'), {});
     });
 
-    it(`${id(1, 7)} purge removes the runs started before a time`, async () => {
+    test(`${id(1, 7)} purge removes the runs started before a time`, async () => {
       const store = await create();
       await store.update(record({ runId: 'old', startedAt: new Date('2026-09-01T00:00:00.000Z') }));
       await store.update(record({ runId: 'new' }));
-      expect(await store.purge(new Date('2026-10-01T00:00:00.000Z'))).toBe(1);
-      expect(await store.findRun('old')).toBeUndefined();
-      expect(await store.findRun('new')).toBeDefined();
+      assert.equal(await store.purge(new Date('2026-10-01T00:00:00.000Z')), 1);
+      assert.equal(await store.findRun('old'), undefined);
+      assert.notEqual(await store.findRun('new'), undefined);
     });
 
-    it(`${id(1, 8)} a control keeps its switches and timed changes`, async () => {
+    test(`${id(1, 8)} a control keeps its switches and timed changes`, async () => {
       const store = await create();
       const control = {
         pause: {
@@ -357,14 +370,14 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
         ],
       };
       await store.setControl('suite.StoreJob', control);
-      expect(await store.findControl('suite.StoreJob')).toEqual(control);
+      testMatch.same(await store.findControl('suite.StoreJob'), control);
       await store.setControl('suite.StoreJob', { disabled: { at: control.disabled.at } });
-      expect(await store.findControl('suite.StoreJob')).toEqual({
+      testMatch.same(await store.findControl('suite.StoreJob'), {
         disabled: { at: control.disabled.at },
       });
     });
 
-    it(`${id(1, 9)} a record keeps who triggered and who cancelled it`, async () => {
+    test(`${id(1, 9)} a record keeps who triggered and who cancelled it`, async () => {
       const store = await create();
       const cancelled = record({
         runId: 'r-1',
@@ -376,18 +389,18 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
         cancelledBy: 'bob',
       });
       await store.update(cancelled);
-      expect(await store.findRun('r-1')).toEqual(cancelled);
+      testMatch.same(await store.findRun('r-1'), cancelled);
       const stopped = record({ runId: 'r-2', status: 'skipped', skipReason: 'stopped' });
       await store.update(stopped);
-      expect(await store.findRun('r-2')).toEqual(stopped);
+      testMatch.same(await store.findRun('r-2'), stopped);
     });
 
-    it(`${id(1, 10)} the last planned time is the newest scheduled or missed run`, async () => {
+    test(`${id(1, 10)} the last planned time is the newest scheduled or missed run`, async () => {
       const store = await create();
       if (store.lastScheduled === undefined) {
         return;
       }
-      expect(await store.lastScheduled('suite.StoreJob')).toBeUndefined();
+      assert.equal(await store.lastScheduled('suite.StoreJob'), undefined);
       const at = (hour: number): Date => new Date(`2026-11-07T0${String(hour)}:00:00.000Z`);
       await store.update(record({ runId: 'r-1', scheduledAt: at(3), status: 'success' }));
       await store.update(
@@ -396,12 +409,12 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       await store.update(record({ runId: 'r-3', trigger: 'manual', scheduledAt: at(7) }));
       await store.update(record({ runId: 'r-4', trigger: 'start', scheduledAt: at(8) }));
       await store.update(record({ runId: 'r-5', job: 'suite.OtherJob', scheduledAt: at(9) }));
-      expect(await store.lastScheduled('suite.StoreJob')).toEqual(at(4));
+      testMatch.same(await store.lastScheduled('suite.StoreJob'), at(4));
       await store.update(record({ runId: 'r-6', trigger: 'misfire', scheduledAt: at(5) }));
-      expect(await store.lastScheduled('suite.StoreJob')).toEqual(at(5));
+      testMatch.same(await store.lastScheduled('suite.StoreJob'), at(5));
     });
 
-    it(`${id(1, 11)} a timed change is claimed once; purge forgets old claims`, async () => {
+    test(`${id(1, 11)} a timed change is claimed once; purge forgets old claims`, async () => {
       const store = await create();
       if (store.claimChange === undefined) {
         return;
@@ -412,16 +425,16 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
         changeId: 'night',
         at: new Date('2026-11-07T01:00:00.000Z'),
       };
-      expect(await store.claimChange(claim)).toBe(true);
-      expect(await store.claimChange(claim)).toBe(false);
-      expect(await store.claimChange({ ...claim, claimId: 'c-claim-2' })).toBe(true);
+      assert.equal(await store.claimChange(claim), true);
+      assert.equal(await store.claimChange(claim), false);
+      assert.equal(await store.claimChange({ ...claim, claimId: 'c-claim-2' }), true);
       // A claim is no control: the job's control is not touched.
-      expect(await store.findControl('suite.StoreJob')).toBeUndefined();
+      assert.equal(await store.findControl('suite.StoreJob'), undefined);
       await store.purge(new Date('2026-11-08T00:00:00.000Z'));
-      expect(await store.claimChange(claim)).toBe(true);
+      assert.equal(await store.claimChange(claim), true);
     });
 
-    it(`${id(1, 12)} two runs of a job that cannot overlap, claimed at once, give one claim`, async () => {
+    test(`${id(1, 12)} two runs of a job that cannot overlap, claimed at once, give one claim`, async () => {
       const store = await create();
       const options = {
         canOverlap: false,
@@ -431,15 +444,15 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       const outcomes = await Promise.all(
         ['r-1', 'r-2', 'r-3'].map((runId) => store.claim(record({ runId }), options)),
       );
-      expect(outcomes.filter((o) => o === 'claimed')).toHaveLength(1);
-      expect(outcomes.filter((o) => o === 'overlap')).toHaveLength(2);
+      assert.equal(outcomes.filter((o) => o === 'claimed').length, 1);
+      assert.equal(outcomes.filter((o) => o === 'overlap').length, 2);
       // The run that ends frees the job: the next one is claimed.
       const winner = ['r-1', 'r-2', 'r-3'][outcomes.indexOf('claimed')] ?? '';
       await store.update(record({ runId: winner, status: 'success' }));
-      expect(await store.claim(record({ runId: 'r-4' }), options)).toBe('claimed');
+      assert.equal(await store.claim(record({ runId: 'r-4' }), options), 'claimed');
     });
 
-    it(`${id(1, 13)} a late heartbeat never turns an ended run back to running`, async () => {
+    test(`${id(1, 13)} a late heartbeat never turns an ended run back to running`, async () => {
       const store = await create();
       const options = { canOverlap: false, staleBefore: new Date(0), staleMs: 30_000 };
       await store.claim(record({ runId: 'r-1' }), options);
@@ -447,9 +460,9 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       await store.update(
         record({ runId: 'r-1', heartbeatAt: new Date('2026-11-07T03:00:10.000Z') }),
       );
-      expect((await store.findRun('r-1'))?.status).toBe('timeout');
+      assert.equal((await store.findRun('r-1'))?.status, 'timeout');
       // Its end freed the job; the late heartbeat did not take it again.
-      expect(await store.claim(record({ runId: 'r-2' }), options)).toBe('claimed');
+      assert.equal(await store.claim(record({ runId: 'r-2' }), options), 'claimed');
     });
   });
 }

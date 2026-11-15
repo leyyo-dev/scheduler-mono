@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { sqls } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
 import { schedulerStoreSuite } from '@leyyo/scheduler/testing';
 import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 
 afterEach(async () => {
   for (const db of sqls.list()) {
@@ -56,29 +57,32 @@ if (postgresHost !== undefined) {
 }
 
 describe('[2.2] opening', () => {
-  it('[2.2.1] the connection is found by name', async () => {
+  test('[2.2.1] the connection is found by name', async () => {
     await sqlite();
     const store = sqlSchedulerStore('scheduler-' + String(count), { shouldCreateTables: true });
     await store.open();
-    expect(store.name).toBe(`sql:scheduler-${String(count)}`);
+    assert.equal(store.name, `sql:scheduler-${String(count)}`);
   });
 
-  it('[2.2.2] missing tables stop the start unless they may be created', async () => {
+  test('[2.2.2] missing tables stop the start unless they may be created', async () => {
     const store = sqlSchedulerStore(await sqlite());
-    await expect(store.open()).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.sql.missing-tables' }),
+    await assert.rejects(
+      store.open(),
+      testMatch.error({ code: 'leyyo.scheduler.sql.missing-tables' }),
     );
   });
 
-  it('[2.2.3] an unknown connection name is a developer error', async () => {
-    await expect(sqlSchedulerStore('nope').open()).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
+  test('[2.2.3] an unknown connection name is a developer error', async () => {
+    await assert.rejects(
+      sqlSchedulerStore('nope').open(),
+      testMatch.error({ code: 'leyyo.scheduler.plug-not-found' }),
     );
   });
 
-  it('[2.2.4] a store used before open is a developer error', async () => {
-    await expect(sqlSchedulerStore('nope').findRun('x')).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.sql.not-open' }),
+  test('[2.2.4] a store used before open is a developer error', async () => {
+    await assert.rejects(
+      sqlSchedulerStore('nope').findRun('x'),
+      testMatch.error({ code: 'leyyo.scheduler.sql.not-open' }),
     );
   });
 });
@@ -99,7 +103,7 @@ describe('[2.3] tables of an earlier version', () => {
     );
   };
 
-  it('[2.3.1] the missing columns are added when tables may be created', async () => {
+  test('[2.3.1] the missing columns are added when tables may be created', async () => {
     const db = await sqlite();
     await oldTables(db);
     const store = sqlSchedulerStore(db, { shouldCreateTables: true });
@@ -109,7 +113,7 @@ describe('[2.3] tables of an earlier version', () => {
       disabled: { at },
       changes: [{ id: 'c-1', action: 'activate', at }],
     });
-    expect(await store.findControl('Job')).toEqual({
+    testMatch.same(await store.findControl('Job'), {
       disabled: { at },
       changes: [{ id: 'c-1', action: 'activate', at }],
     });
@@ -117,50 +121,52 @@ describe('[2.3] tables of an earlier version', () => {
     await sqlSchedulerStore(db, { shouldCreateTables: true }).open();
   });
 
-  it('[2.3.2] without shouldCreateTables, a table that lacks a column stops the start', async () => {
+  test('[2.3.2] without shouldCreateTables, a table that lacks a column stops the start', async () => {
     const db = await sqlite();
     await oldTables(db);
-    await expect(sqlSchedulerStore(db).open()).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.sql.missing-tables' }),
+    await assert.rejects(
+      sqlSchedulerStore(db).open(),
+      testMatch.error({ code: 'leyyo.scheduler.sql.missing-tables' }),
     );
   });
 });
 
 describe('[2.4] a function in place of the connection', () => {
-  it('[2.4.1] is resolved at every use, so a connection attached after the start serves', async () => {
+  test('[2.4.1] is resolved at every use, so a connection attached after the start serves', async () => {
     let tenant = 'tenant-a';
     const store = sqlSchedulerStore(() => tenant, { shouldCreateTables: true });
     // Nothing is resolved at start: the connections do not exist yet.
     await store.open();
-    expect(store.name).toBe('sql:(function)');
+    assert.equal(store.name, 'sql:(function)');
     for (const name of ['tenant-a', 'tenant-b']) {
       await SqlSqlite.create(name).configure({ file: ':memory:' }).attach().connect();
     }
     await store.setControl('Job', { disabled: { at: new Date('2026-11-13T00:00:00.000Z') } });
-    expect(await store.findControl('Job')).toBeDefined();
+    assert.notEqual(await store.findControl('Job'), undefined);
     tenant = 'tenant-b';
     // Each connection is checked (here: its tables made) the first time it is given.
-    expect(await store.findControl('Job')).toBeUndefined();
+    assert.equal(await store.findControl('Job'), undefined);
   });
 
-  it('[2.4.2] a name it gives that is not attached fails at that use', async () => {
+  test('[2.4.2] a name it gives that is not attached fails at that use', async () => {
     const store = sqlSchedulerStore(() => 'nope');
     await store.open();
-    await expect(store.findRun('x')).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
+    await assert.rejects(
+      store.findRun('x'),
+      testMatch.error({ code: 'leyyo.scheduler.plug-not-found' }),
     );
   });
 });
 
 describe('[2.5] claiming a run', () => {
-  it('[2.5.1] a lock that cannot be taken leaves no running row behind', async () => {
+  test('[2.5.1] a lock that cannot be taken leaves no running row behind', async () => {
     const db = await sqlite();
     const store = sqlSchedulerStore(db, { shouldCreateTables: true });
     await store.open();
     // The lock statement fails: its table is gone.
     await db.execute('DROP TABLE scheduler_controls');
     const now = new Date();
-    await expect(
+    await assert.rejects(
       store.claim(
         {
           job: 'LockedJob',
@@ -178,7 +184,7 @@ describe('[2.5] claiming a run', () => {
         },
         { canOverlap: false, staleBefore: new Date(now.getTime() - 60_000), staleMs: 60_000 },
       ),
-    ).rejects.toThrow();
-    expect(await store.findRun('run-1')).toBeUndefined();
+    );
+    assert.equal(await store.findRun('run-1'), undefined);
   });
 });

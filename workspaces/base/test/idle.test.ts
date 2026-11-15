@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { lifecycle } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { BaseScheduler, Scheduler, scheduler } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
 import { FakeTransport } from './fake.ts';
@@ -18,39 +19,40 @@ afterEach(async () => {
 });
 
 describe('[10.1] importing the package', () => {
-  it('[10.1.1] without a job and a timing provider the lifecycle starts nothing', async () => {
+  test('[10.1.1] without a job and a timing provider the lifecycle starts nothing', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     const timers = vi.spyOn(globalThis, 'setInterval');
     await lifecycle.start();
     await testTool.settle(20);
-    expect(scheduler.isConfigured).toBe(false);
-    expect(scheduler.jobs).toEqual([]);
-    expect(transport.channels, 'no announced event').toEqual([]);
-    expect(transport.handlers.size, 'no command channel consumed').toBe(0);
-    expect(
+    assert.equal(scheduler.isConfigured, false);
+    testMatch.same(scheduler.jobs, []);
+    testMatch.same(transport.channels, [], 'no announced event');
+    assert.equal(transport.handlers.size, 0, 'no command channel consumed');
+    testMatch.same(
       timers.mock.calls.filter(([, ms]) => ms === 10_000),
+      [],
       'no heartbeat',
-    ).toEqual([]);
+    );
     await lifecycle.stop();
-    expect(transport.channels, 'no drained event').toEqual([]);
+    testMatch.same(transport.channels, [], 'no drained event');
   });
 
-  it('[10.1.2] with a timing provider and no job the scheduler starts', async () => {
+  test('[10.1.2] with a timing provider and no job the scheduler starts', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     const fake = ManualSchedulerProvider.create().attach();
     await lifecycle.start();
     await testTool.settle(20);
-    expect(scheduler.isConfigured).toBe(true);
-    expect(fake.isStarted).toBe(true);
-    expect(transport.channels).toEqual(['scheduler.announced']);
-    expect(transport.handlers.size).toBe(11);
+    assert.equal(scheduler.isConfigured, true);
+    assert.equal(fake.isStarted, true);
+    testMatch.same(transport.channels, ['scheduler.announced']);
+    assert.equal(transport.handlers.size, 11);
     await lifecycle.stop();
-    expect(transport.channels).toEqual(['scheduler.announced', 'scheduler.drained']);
+    testMatch.same(transport.channels, ['scheduler.announced', 'scheduler.drained']);
   });
 
-  it('[10.1.3] with a job and no timing provider the scheduler starts for manual runs', async () => {
+  test('[10.1.3] with a job and no timing provider the scheduler starts for manual runs', async () => {
     // Defined here, last: from now on the registry of this file knows a job.
     @Scheduler()
     class ManualScheduler extends BaseScheduler {
@@ -62,8 +64,8 @@ describe('[10.1] importing the package', () => {
     scheduler.hook(transport);
     await lifecycle.start();
     await testTool.settle(20);
-    expect(scheduler.jobs).toEqual(['ManualScheduler']);
-    expect(transport.channels).toEqual(['scheduler.announced']);
-    expect((await schedulerTesting.run(ManualScheduler)).status).toBe('success');
+    testMatch.same(scheduler.jobs, ['ManualScheduler']);
+    testMatch.same(transport.channels, ['scheduler.announced']);
+    assert.equal((await schedulerTesting.run(ManualScheduler)).status, 'success');
   });
 });

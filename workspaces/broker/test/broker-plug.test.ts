@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { asl, logger, systemInfo } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 import { BaseScheduler, cronCall, Scheduler, scheduler } from '@leyyo/scheduler';
@@ -51,7 +52,7 @@ describe('[2.2] the commands', () => {
     return broker;
   };
 
-  it('[2.2.1] a trigger runs the job with its payload', async () => {
+  test('[2.2.1] a trigger runs the job with its payload', async () => {
     const broker = await start();
     runs = 0;
     await broker.publish(SCHEDULER_TOPICS.triggerJob, {
@@ -60,39 +61,39 @@ describe('[2.2] the commands', () => {
     await broker.drain();
     await testTool.settle(20);
     const { items } = await scheduler.history(ReportScheduler);
-    expect(items).toHaveLength(1);
-    expect(items[0]?.trigger).toBe('manual');
-    expect(items[0]?.payload).toEqual({ note: 'by hand' });
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.trigger, 'manual');
+    testMatch.same(items[0].payload, { note: 'by hand' });
     // Taken from a broker, the run still is a cron call with its own fields (ctx.9).
-    expect(seen).toEqual({ kind: 'cron', job: 'ReportScheduler', runId: items[0]?.runId });
+    testMatch.same(seen, { kind: 'cron', job: 'ReportScheduler', runId: items[0].runId });
   });
 
-  it('[2.2.2] a pause and a resume reach the job', async () => {
+  test('[2.2.2] a pause and a resume reach the job', async () => {
     const broker = await start();
     await broker.publish(SCHEDULER_TOPICS.pauseJob, {
       data: { job: 'ReportScheduler', reason: 'maintenance', until: '2099-01-01T00:00:00Z' },
     });
     await broker.drain();
     const paused = await scheduler.state(ReportScheduler);
-    expect(paused.isPaused).toBe(true);
-    expect(paused.pause?.until?.toISOString()).toBe('2099-01-01T00:00:00.000Z');
+    assert.equal(paused.isPaused, true);
+    assert.equal(paused.pause?.until?.toISOString(), '2099-01-01T00:00:00.000Z');
     await broker.publish(SCHEDULER_TOPICS.resumeJob, { data: { job: 'ReportScheduler' } });
     await broker.drain();
-    expect((await scheduler.state(ReportScheduler)).isPaused).toBe(false);
+    assert.equal((await scheduler.state(ReportScheduler)).isPaused, false);
   });
 
-  it('[2.2.3] a command of another service and a malformed one are skipped, not retried', async () => {
+  test('[2.2.3] a command of another service and a malformed one are skipped, not retried', async () => {
     const broker = await start();
     await broker.publish(SCHEDULER_TOPICS.triggerJob, { data: { service, job: 'other.Job' } });
     await broker.publish(SCHEDULER_TOPICS.clearRun, { data: { runId: 'not-ours' } });
     await broker.publish(SCHEDULER_TOPICS.pauseJob, { data: { job: 'ReportScheduler' } });
     await broker.drain();
-    expect(broker.native.get(`${SCHEDULER_TOPICS.triggerJob}.dlq`) ?? []).toEqual([]);
-    expect(broker.native.get(`${SCHEDULER_TOPICS.clearRun}.dlq`) ?? []).toEqual([]);
-    expect((await scheduler.state(ReportScheduler)).isPaused).toBe(false);
+    testMatch.same(broker.native.get(`${SCHEDULER_TOPICS.triggerJob}.dlq`) ?? [], []);
+    testMatch.same(broker.native.get(`${SCHEDULER_TOPICS.clearRun}.dlq`) ?? [], []);
+    assert.equal((await scheduler.state(ReportScheduler)).isPaused, false);
   });
 
-  it('[2.2.4] after a drain no command is taken', async () => {
+  test('[2.2.4] after a drain no command is taken', async () => {
     const broker = await start();
     runs = 0;
     await scheduler.drain();
@@ -101,37 +102,38 @@ describe('[2.2] the commands', () => {
     });
     await broker.drain();
     await testTool.settle(20);
-    expect(runs).toBe(0);
+    assert.equal(runs, 0);
   });
 
-  it('[2.2.5] an unknown broker name stops the start', async () => {
+  test('[2.2.5] an unknown broker name stops the start', async () => {
     ManualSchedulerProvider.create()
       .scheduler({ extensions: [brokerSchedulerCommands('nope')] })
       .attach();
     scheduler.mount({ jobs: [ReportScheduler] });
-    await expect(scheduler.start()).rejects.toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.plug-not-found' }),
+    await assert.rejects(
+      scheduler.start(),
+      testMatch.error({ code: 'leyyo.scheduler.plug-not-found' }),
     );
   });
 
-  it('[2.2.6] a stop-all naming another service is skipped, one naming this service runs', async () => {
+  test('[2.2.6] a stop-all naming another service is skipped, one naming this service runs', async () => {
     const broker = await start();
     await broker.publish(SCHEDULER_TOPICS.stopAll, {
       data: { service: 'billing-service', reason: 'not ours' },
     });
     await broker.drain();
-    expect((await scheduler.state(ReportScheduler)).isStopped).toBe(false);
-    expect(broker.native.get(`${SCHEDULER_TOPICS.stopAll}.dlq`) ?? []).toEqual([]);
+    assert.equal((await scheduler.state(ReportScheduler)).isStopped, false);
+    testMatch.same(broker.native.get(`${SCHEDULER_TOPICS.stopAll}.dlq`) ?? [], []);
     await broker.publish(SCHEDULER_TOPICS.stopAll, {
       data: { service: systemInfo.serviceName, reason: 'ours' },
     });
     await broker.drain();
-    expect((await scheduler.state(ReportScheduler)).isStopped).toBe(true);
+    assert.equal((await scheduler.state(ReportScheduler)).isStopped, true);
   });
 });
 
 describe('[2.3] hooks and the new commands', () => {
-  it('[2.3.2] disable, stop-all and cancel go through the scheduler commands', async () => {
+  test('[2.3.2] disable, stop-all and cancel go through the scheduler commands', async () => {
     const broker = await memory();
     ManualSchedulerProvider.create()
       .scheduler({ extensions: [brokerSchedulerCommands('events')] })
@@ -145,15 +147,15 @@ describe('[2.3] hooks and the new commands', () => {
     await broker.publish(SCHEDULER_TOPICS.cancelRun, { data: { runId: 'not-here' } });
     await broker.drain();
     const state = await scheduler.state(ReportScheduler);
-    expect(state.isDisabled).toBe(true);
-    expect(state.disabled?.by).toBe('ops');
-    expect(state.isStopped).toBe(true);
-    expect(broker.native.get(`${SCHEDULER_TOPICS.cancelRun}.dlq`) ?? []).toEqual([]);
+    assert.equal(state.isDisabled, true);
+    assert.equal(state.disabled?.by, 'ops');
+    assert.equal(state.isStopped, true);
+    testMatch.same(broker.native.get(`${SCHEDULER_TOPICS.cancelRun}.dlq`) ?? [], []);
   });
 });
 
 describe('[2.4] commands that need their service', () => {
-  it('[2.4.1] stop-all, start-all and a trigger without a service are dropped, not retried', async () => {
+  test('[2.4.1] stop-all, start-all and a trigger without a service are dropped, not retried', async () => {
     const lines = logger.$testCapture();
     try {
       const broker = await memory();
@@ -167,17 +169,18 @@ describe('[2.4] commands that need their service', () => {
       await broker.publish(SCHEDULER_TOPICS.triggerJob, { data: { job: 'ReportScheduler' } });
       await broker.drain();
       await testTool.settle(20);
-      expect((await scheduler.state(ReportScheduler)).isStopped).toBe(false);
-      expect(runs).toBe(0);
-      expect(broker.native.get(`${SCHEDULER_TOPICS.stopAll}.dlq`) ?? []).toEqual([]);
+      assert.equal((await scheduler.state(ReportScheduler)).isStopped, false);
+      assert.equal(runs, 0);
+      testMatch.same(broker.native.get(`${SCHEDULER_TOPICS.stopAll}.dlq`) ?? [], []);
       await broker.publish(SCHEDULER_TOPICS.stopAll, { data: { service } });
       await broker.publish(SCHEDULER_TOPICS.startAll, { data: {} });
       await broker.drain();
       // The start-all without a service changed nothing: the stop holds.
-      expect((await scheduler.state(ReportScheduler)).isStopped).toBe(true);
-      expect(
-        lines.filter((l) => l.message === 'scheduler command without its service dropped'),
-      ).toHaveLength(3);
+      assert.equal((await scheduler.state(ReportScheduler)).isStopped, true);
+      assert.equal(
+        lines.filter((l) => l.message === 'scheduler command without its service dropped').length,
+        3,
+      );
     } finally {
       logger.$testReset();
     }

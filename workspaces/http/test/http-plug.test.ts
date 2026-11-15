@@ -1,6 +1,7 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { asl, AUTH_CLAIMS, provider } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { httpClients, Remote } from '@leyyo/http';
 import { AxiosProvider } from '@leyyo/http-axios';
 import { httpServer } from '@leyyo/server';
@@ -100,9 +101,9 @@ afterAll(async () => {
 });
 
 describe('[2.1] the endpoints', () => {
-  it('[2.1.1] list the jobs and give a job', async () => {
+  test('[2.1.1] list the jobs and give a job', async () => {
     const list = (await (await call('/jobs')).json()) as { items: { job: string }[] };
-    expect(list.items.map((j) => j.job).sort()).toEqual([
+    testMatch.same(list.items.map((j) => j.job).sort(), [
       'InvoiceScheduler',
       'ReportScheduler',
       'WaitingScheduler',
@@ -111,46 +112,46 @@ describe('[2.1] the endpoints', () => {
       description: string;
       isPaused: boolean;
     };
-    expect(job).toMatchObject({ description: 'Sends the invoices', isPaused: false });
+    testMatch.like(job, { description: 'Sends the invoices', isPaused: false });
   });
 
-  it('[2.1.2] a trigger answers 202 with the run id; the run is in the history', async () => {
+  test('[2.1.2] a trigger answers 202 with the run id; the run is in the history', async () => {
     const response = await post('/jobs/InvoiceScheduler/trigger', { payload: { upTo: 4 } });
-    expect(response.status).toBe(202);
+    assert.equal(response.status, 202);
     const { runId } = (await response.json()) as { runId: string };
     await testTool.settle(50);
     const runs = (await (await call('/jobs/InvoiceScheduler/runs?limit=1')).json()) as {
       items: { runId: string; result: unknown }[];
       pagination: { limit: number; offset: number; total: number };
     };
-    expect(runs.items[0]).toMatchObject({ runId, result: { sent: 4, isDryRun: false } });
-    expect(runs.pagination).toMatchObject({ limit: 1, offset: 0 });
+    testMatch.like(runs.items[0], { runId, result: { sent: 4, isDryRun: false } });
+    testMatch.like(runs.pagination, { limit: 1, offset: 0 });
   });
 
-  it('[2.1.3] a dry run of a job without canDryRun is 400, an unknown job 404', async () => {
-    expect((await post('/jobs/ReportScheduler/trigger', { isDryRun: true })).status).toBe(400);
-    expect((await post('/jobs/NoSuchJob/trigger')).status).toBe(404);
-    expect((await call('/jobs/NoSuchJob')).status).toBe(404);
+  test('[2.1.3] a dry run of a job without canDryRun is 400, an unknown job 404', async () => {
+    assert.equal((await post('/jobs/ReportScheduler/trigger', { isDryRun: true })).status, 400);
+    assert.equal((await post('/jobs/NoSuchJob/trigger')).status, 404);
+    assert.equal((await call('/jobs/NoSuchJob')).status, 404);
   });
 
-  it('[2.1.4] pause and resume answer 204 and change the state', async () => {
+  test('[2.1.4] pause and resume answer 204 and change the state', async () => {
     const paused = await post('/jobs/ReportScheduler/pause', {
       reason: 'maintenance',
       until: '2099-01-01T00:00:00Z',
     });
-    expect(paused.status).toBe(204);
+    assert.equal(paused.status, 204);
     // No security layer: no caller, so no `by`.
-    expect((await scheduler.state(ReportScheduler)).pause?.by).toBeUndefined();
-    expect((await post('/jobs/ReportScheduler/resume')).status).toBe(204);
-    expect((await scheduler.state(ReportScheduler)).isPaused).toBe(false);
+    assert.equal((await scheduler.state(ReportScheduler)).pause?.by, undefined);
+    assert.equal((await post('/jobs/ReportScheduler/resume')).status, 204);
+    assert.equal((await scheduler.state(ReportScheduler)).isPaused, false);
   });
 
-  it('[2.1.5] clearing an unknown run is 404; a pause without a reason is 422', async () => {
-    expect((await post('/runs/no-such-run/clear')).status).toBe(404);
-    expect((await post('/jobs/ReportScheduler/pause', {})).status).toBe(422);
+  test('[2.1.5] clearing an unknown run is 404; a pause without a reason is 422', async () => {
+    assert.equal((await post('/runs/no-such-run/clear')).status, 404);
+    assert.equal((await post('/jobs/ReportScheduler/pause', {})).status, 422);
   });
 
-  it('[2.1.6] another service calls them through @Remote', async () => {
+  test('[2.1.6] another service calls them through @Remote', async () => {
     const { runId } = await api.trigger(
       Object.assign(new TriggerJobInput(), {
         job: 'InvoiceScheduler',
@@ -159,59 +160,63 @@ describe('[2.1] the endpoints', () => {
     );
     await testTool.settle(50);
     const page = await scheduler.history(InvoiceScheduler, { limit: 1 });
-    expect(page.items[0]?.runId).toBe(runId);
-    expect(page.items[0]?.result).toEqual({ sent: 1, isDryRun: true });
+    assert.equal(page.items[0]?.runId, runId);
+    testMatch.same(page.items[0].result, { sent: 1, isDryRun: true });
   });
 });
 
 describe('[2.3] the remote control under /leyyo/scheduler', () => {
   const del = (path: string): Promise<Response> => call(path, { method: 'DELETE' });
 
-  it('[2.3.1] enable and disable answer 204 and switch the job', async () => {
-    expect(
+  test('[2.3.1] enable and disable answer 204 and switch the job', async () => {
+    assert.equal(
       (await post('/jobs/ReportScheduler/disable', { reason: 'broken', by: 'ops' })).status,
-    ).toBe(204);
-    expect(await scheduler.state(ReportScheduler)).toMatchObject({ isDisabled: true });
-    expect((await post('/jobs/ReportScheduler/enable', {})).status).toBe(204);
-    expect(await scheduler.state(ReportScheduler)).toMatchObject({ isDisabled: false });
+      204,
+    );
+    testMatch.like(await scheduler.state(ReportScheduler), { isDisabled: true });
+    assert.equal((await post('/jobs/ReportScheduler/enable', {})).status, 204);
+    testMatch.like(await scheduler.state(ReportScheduler), { isDisabled: false });
   });
 
-  it('[2.3.2] a timed change is set and removed; an invalid one is 400', async () => {
+  test('[2.3.2] a timed change is set and removed; an invalid one is 400', async () => {
     const at = new Date(Date.now() + 3_600_000).toISOString();
     const set = await post('/jobs/ReportScheduler/changes', {
       id: 'c-1',
       action: 'deactivate',
       at,
     });
-    expect(set.status).toBe(204);
-    expect((await scheduler.state(ReportScheduler)).changes.map((c) => c.id)).toEqual(['c-1']);
-    expect((await del('/jobs/ReportScheduler/changes/c-1')).status).toBe(204);
-    expect((await scheduler.state(ReportScheduler)).changes).toEqual([]);
+    assert.equal(set.status, 204);
+    testMatch.same(
+      (await scheduler.state(ReportScheduler)).changes.map((c) => c.id),
+      ['c-1'],
+    );
+    assert.equal((await del('/jobs/ReportScheduler/changes/c-1')).status, 204);
+    testMatch.same((await scheduler.state(ReportScheduler)).changes, []);
     const bad = await post('/jobs/ReportScheduler/changes', { id: 'c-2', action: 'explode', at });
-    expect(bad.status).toBe(400);
+    assert.equal(bad.status, 400);
   });
 
-  it('[2.3.3] a cancel ends the run cancelled; a finished run is 409', async () => {
+  test('[2.3.3] a cancel ends the run cancelled; a finished run is 409', async () => {
     const { runId } = (await (await post('/jobs/WaitingScheduler/trigger', {})).json()) as {
       runId: string;
     };
     await testTool.settle(30);
-    expect((await post(`/runs/${runId}/cancel`, {})).status).toBe(204);
+    assert.equal((await post(`/runs/${runId}/cancel`, {})).status, 204);
     await testTool.settle(30);
     const last = (await scheduler.state(WaitingScheduler)).last;
-    expect(last).toMatchObject({ runId, status: 'cancelled' });
-    expect((await post(`/runs/${runId}/cancel`, {})).status).toBe(409);
+    testMatch.like(last, { runId, status: 'cancelled' });
+    assert.equal((await post(`/runs/${runId}/cancel`, {})).status, 409);
   });
 
-  it('[2.3.4] stop-all and start-all switch every job', async () => {
-    expect((await post('/stop-all', { reason: 'incident' })).status).toBe(204);
-    expect((await scheduler.state(InvoiceScheduler)).isStopped).toBe(true);
-    expect((await post('/start-all', {})).status).toBe(204);
-    expect((await scheduler.state(InvoiceScheduler)).isStopped).toBe(false);
+  test('[2.3.4] stop-all and start-all switch every job', async () => {
+    assert.equal((await post('/stop-all', { reason: 'incident' })).status, 204);
+    assert.equal((await scheduler.state(InvoiceScheduler)).isStopped, true);
+    assert.equal((await post('/start-all', {})).status, 204);
+    assert.equal((await scheduler.state(InvoiceScheduler)).isStopped, false);
   });
 
-  it('[2.3.5] the old path without /leyyo is gone', async () => {
-    expect((await fetch(`${base}/billing/scheduler/jobs`)).status).toBe(404);
+  test('[2.3.5] the old path without /leyyo is gone', async () => {
+    assert.equal((await fetch(`${base}/billing/scheduler/jobs`)).status, 404);
   });
 });
 
@@ -231,7 +236,7 @@ describe('[2.4] the event stream', () => {
     return got;
   };
 
-  it('[2.4.1] gives the state of every job, then the runs as they start and finish', async () => {
+  test('[2.4.1] gives the state of every job, then the runs as they start and finish', async () => {
     const events = api.events({ job: 'WaitingScheduler' });
     const reading = until(events, (got) =>
       got.some((e) => e.type === 'finished' && e.run.status === 'cancelled'),
@@ -243,16 +248,22 @@ describe('[2.4] the event stream', () => {
     await testTool.settle(80);
     await api.cancel({ runId });
     const got = await reading;
-    expect(got.every((e) => e.run.job === 'WaitingScheduler')).toBe(true);
+    assert.equal(
+      got.every((e) => e.run.job === 'WaitingScheduler'),
+      true,
+    );
     const ofRun = got.filter((e) => e.run.runId === runId);
-    expect(ofRun.map((e) => [e.type, e.run.status])).toEqual([
-      ['started', 'running'],
-      ['finished', 'cancelled'],
-    ]);
-    expect(got[0]?.type).toBe('state');
+    testMatch.same(
+      ofRun.map((e) => [e.type, e.run.status]),
+      [
+        ['started', 'running'],
+        ['finished', 'cancelled'],
+      ],
+    );
+    assert.equal(got[0]?.type, 'state');
   });
 
-  it('[2.4.2] a client that connects again gets what it missed; ids of another pod get the state', async () => {
+  test('[2.4.2] a client that connects again gets what it missed; ids of another pod get the state', async () => {
     const first = await until(api.events({}), (got) => got.length > 0);
     const last = first.at(-1)?.id ?? '';
     await api.trigger(Object.assign(new TriggerJobInput(), { job: 'ReportScheduler' }));
@@ -260,12 +271,15 @@ describe('[2.4] the event stream', () => {
     const missed = await until(api.events({ lastEventId: last }), (got) =>
       got.some((e) => e.type === 'finished' && e.run.job === 'ReportScheduler'),
     );
-    expect(missed.every((e) => e.type !== 'state')).toBe(true);
+    assert.equal(
+      missed.every((e) => e.type !== 'state'),
+      true,
+    );
     const other = await until(
       api.events({ lastEventId: 'another-pod:3' }),
       (got) => got.length > 0,
     );
-    expect(other[0]?.type).toBe('state');
+    assert.equal(other[0]?.type, 'state');
   });
 });
 
@@ -277,7 +291,7 @@ describe('[2.5] callers and streams', () => {
       }, ms);
     });
 
-  it('[2.5.1] who did a command is the authenticated caller, never a field of the body', async () => {
+  test('[2.5.1] who did a command is the authenticated caller, never a field of the body', async () => {
     const extension = httpSchedulerApi({ authorize });
     const controller = new (extension.controller as new () => SchedulerApi)();
     await asl.$test({}, async () => {
@@ -290,24 +304,25 @@ describe('[2.5] callers and streams', () => {
         }),
       );
     });
-    expect((await scheduler.state(ReportScheduler)).pause?.by).toBe('ops');
-    expect(
+    assert.equal((await scheduler.state(ReportScheduler)).pause?.by, 'ops');
+    assert.equal(
       (await post('/jobs/ReportScheduler/pause', { reason: 'again', by: 'mallory' })).status,
-    ).toBe(204);
-    expect((await scheduler.state(ReportScheduler)).pause?.by).toBeUndefined();
+      204,
+    );
+    assert.equal((await scheduler.state(ReportScheduler)).pause?.by, undefined);
     await post('/jobs/ReportScheduler/resume');
   });
 
-  it('[2.5.2] a stream broken off while it waits for an event ends at once', async () => {
+  test('[2.5.2] a stream broken off while it waits for an event ends at once', async () => {
     const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
     const next = events.next();
-    expect(await Promise.race([next, pending(30)])).toBe('pending');
+    assert.equal(await Promise.race([next, pending(30)]), 'pending');
     const ended = await Promise.race([events.return?.(undefined), pending(200)]);
-    expect(ended).toEqual({ done: true, value: undefined });
-    expect(await next).toEqual({ done: true, value: undefined });
+    testMatch.same(ended, { done: true, value: undefined });
+    testMatch.same(await next, { done: true, value: undefined });
   });
 
-  it('[2.5.3] a client that falls too far behind is ended', async () => {
+  test('[2.5.3] a client that falls too far behind is ended', async () => {
     schedulerRunFeed.configure({ eventPollMs: 5, maxQueuedEvents: 1 });
     try {
       const events = schedulerRunFeed.events(undefined, 'ReportScheduler');
@@ -317,7 +332,7 @@ describe('[2.5] callers and streams', () => {
         await api.trigger(Object.assign(new TriggerJobInput(), { job: 'ReportScheduler' }));
         await testTool.settle(30);
       }
-      expect(await Promise.race([events.next(), pending(200)])).toEqual({
+      testMatch.same(await Promise.race([events.next(), pending(200)]), {
         done: true,
         value: undefined,
       });
@@ -326,12 +341,12 @@ describe('[2.5] callers and streams', () => {
     }
   });
 
-  it('[2.5.4] closing the feed (the drain) ends every stream', async () => {
+  test('[2.5.4] closing the feed (the drain) ends every stream', async () => {
     const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
     const next = events.next();
     await testTool.settle(10);
     schedulerRunFeed.close();
-    expect(await Promise.race([next, pending(200)])).toEqual({ done: true, value: undefined });
+    testMatch.same(await Promise.race([next, pending(200)]), { done: true, value: undefined });
   });
 });
 
@@ -341,31 +356,33 @@ describe('[2.6] authorization', () => {
     asked.length = 0;
   });
 
-  it('[2.6.1] without authorize the endpoints are never made', () => {
-    expect(() => httpSchedulerApi({} as Parameters<typeof httpSchedulerApi>[0])).toThrow(
-      expect.objectContaining({ code: 'leyyo.scheduler.http.no-authorize' }),
+  test('[2.6.1] without authorize the endpoints are never made', () => {
+    assert.throws(
+      () => httpSchedulerApi({} as Parameters<typeof httpSchedulerApi>[0]),
+      testMatch.error({ code: 'leyyo.scheduler.http.no-authorize' }),
     );
   });
 
-  it('[2.6.2] a refused caller gets 403 on every route and changes nothing', async () => {
+  test('[2.6.2] a refused caller gets 403 on every route and changes nothing', async () => {
     isAllowed = false;
-    expect((await post('/stop-all', { reason: 'mallory' })).status).toBe(403);
-    expect((await scheduler.state(InvoiceScheduler)).isStopped).toBe(false);
-    expect((await post('/start-all', {})).status).toBe(403);
-    expect((await post('/jobs/InvoiceScheduler/trigger', {})).status).toBe(403);
-    expect((await post('/jobs/ReportScheduler/pause', { reason: 'x' })).status).toBe(403);
-    expect((await scheduler.state(ReportScheduler)).isPaused).toBe(false);
-    expect((await call('/jobs')).status).toBe(403);
-    expect((await call('/events')).status).toBe(403);
+    assert.equal((await post('/stop-all', { reason: 'mallory' })).status, 403);
+    assert.equal((await scheduler.state(InvoiceScheduler)).isStopped, false);
+    assert.equal((await post('/start-all', {})).status, 403);
+    assert.equal((await post('/jobs/InvoiceScheduler/trigger', {})).status, 403);
+    assert.equal((await post('/jobs/ReportScheduler/pause', { reason: 'x' })).status, 403);
+    assert.equal((await scheduler.state(ReportScheduler)).isPaused, false);
+    assert.equal((await call('/jobs')).status, 403);
+    assert.equal((await call('/events')).status, 403);
   });
 
-  it('[2.6.3] authorize sees the action and the job of the call', async () => {
+  test('[2.6.3] authorize sees the action and the job of the call', async () => {
     const before = (await scheduler.history(ReportScheduler, { limit: 100 })).pagination.total;
     isAllowed = false;
-    expect((await post('/jobs/ReportScheduler/trigger', {})).status).toBe(403);
-    expect(asked).toEqual([{ action: 'trigger', job: 'ReportScheduler', runId: undefined }]);
+    assert.equal((await post('/jobs/ReportScheduler/trigger', {})).status, 403);
+    testMatch.same(asked, [{ action: 'trigger', job: 'ReportScheduler', runId: undefined }]);
     await testTool.settle(30);
-    expect((await scheduler.history(ReportScheduler, { limit: 100 })).pagination.total).toBe(
+    assert.equal(
+      (await scheduler.history(ReportScheduler, { limit: 100 })).pagination.total,
       before,
     );
   });

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-k8s",
-  "version": "4.1.26",
+  "version": "4.1.27",
   "description": "The Kubernetes CronJob provider of the Leyyo scheduler: Kubernetes times the jobs, and a pod started in the one job mode runs one job, records it and exits",
   "keywords": [
     "leyyo",
@@ -60,7 +60,7 @@
     "@leyyo/scheduler": "^4.1.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.221",
+    "@leyyo/core": "^4.1.223",
     "@leyyo/scheduler": "*"
   }
 }
