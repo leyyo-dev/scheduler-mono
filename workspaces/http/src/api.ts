@@ -65,7 +65,10 @@ export class ScheduleChangeInput {
   @Body() @Field('text') id!: string;
   /** `activate` or `deactivate`. */
   @Body() @Field('text') action!: string;
-  /** ISO 8601. */
+  /**
+   * ISO 8601.
+   * @see ISO 8601
+   */
   @Body() @Field('text') at!: string;
   @Body() @Field('text | undefined') reason?: string;
 }

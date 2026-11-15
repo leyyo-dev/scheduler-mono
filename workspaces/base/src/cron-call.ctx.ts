@@ -10,7 +10,10 @@ export interface CronCallFields {
   readonly runId: string;
   /** The try of the run, 1 for the first one; the scheduler does not retry runs yet. */
   readonly attempt: number;
-  /** The time of the pattern, or of a start or manual trigger: ISO 8601 in UTC. */
+  /**
+   * The time of the pattern, or of a start or manual trigger: ISO 8601 in UTC.
+   * @see ISO 8601
+   */
   readonly scheduledAt: string;
 }
 

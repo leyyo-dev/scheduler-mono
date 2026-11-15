@@ -30,6 +30,7 @@ export interface RunJobTask {
    * @throws {JobNotFoundError} for a name that is no job.
    * @throws {RunFailedError} for a run that did not finish its work, and for a run skipped because
    * the store could not be reached (`store-down`).
+   * @see ISO 8601
    */
   run(args: readonly string[]): Promise<RunRecord | undefined>;
 }

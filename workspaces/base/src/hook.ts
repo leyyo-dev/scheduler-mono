@@ -30,7 +30,10 @@ export interface SchedulerAnnounced {
   /** The process (its host name). */
   readonly pod: string;
   readonly jobs: readonly JobDeclaration[];
-  /** ISO 8601, UTC. */
+  /**
+   * ISO 8601, UTC.
+   * @see ISO 8601
+   */
   readonly at: string;
 }
 
@@ -40,7 +43,10 @@ export interface SchedulerBeat {
   readonly pod: string;
   /** The runs going on in this process. */
   readonly runIds: readonly string[];
-  /** ISO 8601, UTC. */
+  /**
+   * ISO 8601, UTC.
+   * @see ISO 8601
+   */
   readonly at: string;
 }
 
@@ -56,7 +62,10 @@ export interface JobControlChanged {
   readonly changeId?: string;
   /** Who changed it, when the command said. */
   readonly by?: string;
-  /** ISO 8601, UTC. */
+  /**
+   * ISO 8601, UTC.
+   * @see ISO 8601
+   */
   readonly at: string;
 }
 
@@ -66,7 +75,10 @@ export interface SchedulerDrained {
   readonly pod: string;
   /** The runs that were still going and were recorded `interrupted`. */
   readonly interruptedRunIds: readonly string[];
-  /** ISO 8601, UTC. */
+  /**
+   * ISO 8601, UTC.
+   * @see ISO 8601
+   */
   readonly at: string;
 }
 

@@ -14,7 +14,10 @@ export interface ScheduledChange {
   readonly id: string;
   /** `deactivate` pauses the job at `at`; `activate` ends its pause. */
   readonly action: ScheduledAction;
-  /** ISO 8601. */
+  /**
+   * ISO 8601.
+   * @see ISO 8601
+   */
   readonly at: string;
   /** The reason of the pause a `deactivate` sets. */
   readonly reason?: string;
@@ -27,6 +30,7 @@ export interface ScheduledChange {
  * command channels of a transport, the broker plug and the HTTP routes under `/leyyo/scheduler/`.
  * Jobs are named by their identity (their class's FQN), times are ISO 8601 strings.
  * `scheduler.commands` is the scheduler's own.
+ * @see ISO 8601
  */
 export interface SchedulerCommands {
   /**

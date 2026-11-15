@@ -19,7 +19,10 @@ export interface JobOptions {
    * job runs only on start or when triggered.
    */
   readonly pattern?: string | (() => string);
-  /** The IANA time zone of the pattern; env `TZ` by default, else `UTC`. */
+  /**
+   * The IANA time zone of the pattern; env `TZ` by default, else `UTC`.
+   * @see IANA Time Zone Database
+   */
   readonly timezone?: string;
   /** Runs once when the application is ready: once per deploy with a shared store. */
   readonly shouldRunOnStart?: boolean;

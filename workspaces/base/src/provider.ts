@@ -41,7 +41,10 @@ export interface SchedulerProviderJob {
   readonly id: string;
   /** The cron pattern, checked with `check` before. */
   readonly pattern: string;
-  /** The IANA time zone of the pattern. */
+  /**
+   * The IANA time zone of the pattern.
+   * @see IANA Time Zone Database
+   */
   readonly timezone: string;
   /**
    * Called when the job is due, with the time of the pattern (not the time of the call): every
