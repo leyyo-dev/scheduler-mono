@@ -69,12 +69,15 @@ a `stop-all` with `{}` would otherwise stop the jobs of every service on the top
 `start-all`. Name it for `scheduler.cancel-run` and `scheduler.clear-run` too, or every service on
 the topic runs them.
 
-Whoever can publish on these topics is trusted: a broker carries no caller, so keep the writers of
-the topics to the services that control the scheduler. A trigger's `payload` reaches the job as it
-is (`ctx.payload`): a job declares no runtime type for it (`P` of `BaseScheduler` is only a
-TypeScript type), so a job that takes one checks it. These commands should go through a signed
-channel of `@leyyo/core` once it exists (it is being designed); until then the broker's own access
-rules are the only guard.
+With `HUB_VERIFY_KEY` (or `HUB_SIGNING_KEY`) of `@leyyo/core` set, a command runs only when the
+central application signed it (`hubSigning.sign` with its Ed25519 private key; leyyo/common-mono
+`docs/hooks.md`, section 6.12): an unsigned, changed, expired or replayed one is dropped, warned at
+most once a minute per topic and reason, never retried. An application that publishes these topics
+itself signs them too, or runs without the key. Without a key whoever can publish on these topics
+is trusted: a broker carries no caller, so keep the writers of the topics to the services that
+control the scheduler. A trigger's `payload` reaches the job as it is (`ctx.payload`): a job
+declares no runtime type for it (`P` of `BaseScheduler` is only a TypeScript type), so a job that
+takes one checks it.
 
 A command names a job by its FQN; a service that does not have the job (or a pod the run), skips
 it, and a malformed command is dropped with a warning, never retried.

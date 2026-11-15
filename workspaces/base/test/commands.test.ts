@@ -1,6 +1,7 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { systemInfo } from '@leyyo/core';
+import { generateKeyPairSync } from 'node:crypto';
+import { config, hubSigning, logger, systemInfo } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
@@ -13,6 +14,7 @@ import {
   Scheduler,
   scheduler,
   SCHEDULER_COMMAND_CHANNELS,
+  SCHEDULER_TARGETED_CHANNELS,
   type JobControlChanged,
   type RunRecord,
   type SchedulerContext,
@@ -84,8 +86,9 @@ describe('[9.1] commands from a transport', () => {
     const ch = SCHEDULER_COMMAND_CHANNELS;
     testMatch.same([...transport.handlers.keys()].sort(), Object.values(ch).sort());
 
+    const service = systemInfo.serviceName;
     assert.equal(
-      await transport.deliver(ch.triggerJob, { job: 'NightlyScheduler', by: 'alice' }),
+      await transport.deliver(ch.triggerJob, { service, job: 'NightlyScheduler', by: 'alice' }),
       true,
     );
     await testTool.settle(20);
@@ -102,10 +105,10 @@ describe('[9.1] commands from a transport', () => {
     await transport.deliver(ch.enableJob, { job: 'NightlyScheduler' });
     assert.equal(outcome(await tick(fake)), 'success:');
 
-    await transport.deliver(ch.stopAll, { reason: 'incident', by: 'ops' });
+    await transport.deliver(ch.stopAll, { service, reason: 'incident', by: 'ops' });
     assert.equal(outcome(await tick(fake)), 'skipped:stopped');
     assert.equal((await scheduler.state(WaitingScheduler)).isStopped, true);
-    await transport.deliver(ch.startAll, {});
+    await transport.deliver(ch.startAll, { service });
     assert.equal(outcome(await tick(fake)), 'success:');
 
     const later = new Date(Date.now() + 3_600_000).toISOString();
@@ -232,7 +235,10 @@ describe('[9.1] commands from a transport', () => {
     await scheduler.runCommand('scheduler.stop-all', { service: 'billing-service' });
     await scheduler.runCommand('scheduler.stop-all', { service: 42 });
     assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
+    // Without its service a stop-all would reach every service: dropped (9.1.9).
     await scheduler.runCommand('scheduler.stop-all', {});
+    assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
+    await scheduler.runCommand('scheduler.stop-all', { service: systemInfo.serviceName });
     assert.equal((await scheduler.state(NightlyScheduler)).isStopped, true);
   });
 
@@ -252,6 +258,94 @@ describe('[9.1] commands from a transport', () => {
       }),
     );
     assert.equal((await scheduler.state(NightlyScheduler)).isPaused, false);
+  });
+
+  test('[9.1.9] stop-all, start-all and a trigger without a service are dropped on every path, with a warning', async () => {
+    const lines = logger.$testCapture();
+    try {
+      const transport = new FakeTransport();
+      scheduler.hook(transport);
+      await start();
+      const ch = SCHEDULER_COMMAND_CHANNELS;
+      testMatch.same([...SCHEDULER_TARGETED_CHANNELS].sort(), [
+        ch.startAll,
+        ch.stopAll,
+        ch.triggerJob,
+      ]);
+      await transport.deliver(ch.stopAll, {});
+      await transport.deliver(ch.stopAll, { service: '' });
+      await transport.deliver(ch.triggerJob, { job: 'NightlyScheduler' });
+      await testTool.settle(20);
+      assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
+      testMatch.same((await scheduler.history(NightlyScheduler)).items, []);
+      await transport.deliver(ch.stopAll, { service: systemInfo.serviceName });
+      await transport.deliver(ch.startAll, {});
+      assert.equal((await scheduler.state(NightlyScheduler)).isStopped, true);
+      assert.equal(
+        lines.filter((l) => l.message === 'scheduler command without its service dropped').length,
+        4,
+      );
+      // A job command names its job: it needs no service.
+      await transport.deliver(ch.pauseJob, { job: 'NightlyScheduler', reason: 'x' });
+      assert.equal((await scheduler.state(NightlyScheduler)).isPaused, true);
+    } finally {
+      logger.$testReset();
+    }
+  });
+
+  test('[9.1.10] with HUB_VERIFY_KEY only commands signed by the central application run', async () => {
+    const pair = generateKeyPairSync('ed25519');
+    const privateKey = pair.privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const publicKey = pair.publicKey.export({ type: 'spki', format: 'pem' });
+    const lines = logger.$testCapture();
+    try {
+      config.load({
+        sources: [testTool.source({ HUB_VERIFY_KEY: publicKey, HUB_REPORT_KEY: 'r'.repeat(32) })],
+      });
+      const transport = new FakeTransport();
+      scheduler.hook(transport);
+      await start();
+      const ch = SCHEDULER_COMMAND_CHANNELS;
+      const service = systemInfo.serviceName;
+      const stop = { service, reason: 'incident' };
+      // Unsigned, signed by a service with the report key, signed for another channel: dropped.
+      await transport.deliver(ch.stopAll, stop);
+      await transport.deliver(ch.stopAll, stop);
+      await transport.deliver(ch.stopAll, hubSigning.signReport(ch.stopAll, stop));
+      await transport.deliver(
+        ch.stopAll,
+        hubSigning.sign(ch.startAll, stop, { current: privateKey }),
+      );
+      assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
+      // Signed by the central application: runs, without its signature; once.
+      const signed = hubSigning.sign(ch.stopAll, stop, { current: privateKey });
+      await transport.deliver(ch.stopAll, signed);
+      assert.equal((await scheduler.state(NightlyScheduler)).isStopped, true);
+      await transport.deliver(
+        ch.startAll,
+        hubSigning.sign(ch.startAll, { service }, { current: privateKey }),
+      );
+      await transport.deliver(ch.stopAll, signed);
+      assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
+      await scheduler.runCommand(ch.pauseJob, { job: 'NightlyScheduler', reason: 'broker' });
+      assert.equal((await scheduler.state(NightlyScheduler)).isPaused, false);
+      testMatch.same(
+        lines
+          .filter((l) => l.message === 'a scheduler command without a valid signature is dropped')
+          .map((l) => `${String(l.fields?.['channel'])}:${String(l.fields?.['reason'])}`),
+        [
+          'scheduler.stop-all:unsigned',
+          'scheduler.stop-all:unknown-key',
+          'scheduler.stop-all:bad-signature',
+          'scheduler.stop-all:replayed',
+          'scheduler.pause-job:unsigned',
+        ],
+      );
+    } finally {
+      logger.$testReset();
+      hubSigning.$testReset();
+      config.$testReset();
+    }
   });
 });
 

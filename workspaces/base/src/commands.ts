@@ -1,4 +1,4 @@
-import { asl, BadRequestError, logger, systemInfo } from '@leyyo/core';
+import { asl, BadRequestError, hubSigning, logger, systemInfo, type HubRefusal } from '@leyyo/core';
 import { InvalidChangeError } from './invalid-change.error.ts';
 import { InvalidTimeError } from './invalid-time.error.ts';
 import { JobNotFoundError } from './job-not-found.error.ts';
@@ -133,9 +133,11 @@ export const SCHEDULER_COMMAND_CHANNELS = {
 /**
  * The target of a command from a transport or a broker: every command's data may name the service
  * that runs it. A scheduler runs a command only when `service` is missing or equals its own service
- * name (`systemInfo.serviceName`); any other is skipped. A job command names its job by FQN, which
- * is usually enough; `stop-all`, `start-all` and the run commands (`cancel-run`, `clear-run`) need
- * the service, or every service that consumes the channel runs them.
+ * name (`systemInfo.serviceName`); any other is skipped. `stop-all`, `start-all` and `trigger-job`
+ * must name it (`SCHEDULER_TARGETED_CHANNELS`): without it they are dropped, on every path, so a
+ * `stop-all {}` never stops the jobs of every service. A job command names its job by FQN, which
+ * is usually enough; the run commands (`cancel-run`, `clear-run`) should name it too, or every
+ * service that consumes the channel looks for the run.
  */
 export interface SchedulerCommandTarget {
   /** The service that runs the command; every service that consumes the channel when missing. */
@@ -201,6 +203,20 @@ export interface AllJobsCommand extends SchedulerCommandTarget {
   readonly reason?: string;
   readonly by?: string;
 }
+
+/**
+ * The commands that must name their service (`service`): without it every service that consumes
+ * the channel would stop, start or run its jobs (a `stop-all` with `{}` stops the jobs of every
+ * service until a `start-all`). They are dropped with a warning on every path.
+ */
+export const SCHEDULER_TARGETED_CHANNELS: ReadonlySet<string> = new Set([
+  SCHEDULER_COMMAND_CHANNELS.stopAll,
+  SCHEDULER_COMMAND_CHANNELS.startAll,
+  SCHEDULER_COMMAND_CHANNELS.triggerJob,
+]);
+
+/** How often a refused command is warned about per channel and reason, at most. */
+const REFUSED_WARN_MS = 60_000;
 
 const log = logger.named('leyyo.scheduler.commands');
 
@@ -347,24 +363,50 @@ export class SchedulerCommandsImpl implements SchedulerCommands {
 
 /**
  * Runs the data of a command channel through `SchedulerCommands`: what a transport consumes and
- * what the broker plug takes. A command for another service (`service`) is skipped; malformed data
- * is dropped with a warning; a job or a run this process does not have is skipped (commands without
- * a service reach every service).
+ * what the broker plug takes. The signature is checked first, as the hub checks its downstream
+ * messages (leyyo/common-mono `docs/hooks.md`, section 6.12): with `HUB_VERIFY_KEY` (or
+ * `HUB_SIGNING_KEY`) set, a command not signed by the central application is dropped. A command
+ * for another service (`service`) is skipped; `stop-all`, `start-all` and `trigger-job` without
+ * one are dropped; malformed data is dropped with a warning; a job or a run this process does not
+ * have is skipped.
  */
 class SchedulerCommandRouter {
+  /** When a refusal was last warned about, and how many were dropped since, by channel and reason. */
+  private readonly _refused = new Map<string, { at: number; count: number }>();
+
   /**
    * Runs one command; rejects with what the command throws, except `JobNotFoundError`,
    * `RunNotFoundError` and `RunNotActiveError` (skipped) and a client error of its data
    * (`BadRequestError`: `InvalidTimeError`, `InvalidChangeError`, `DryRunRefusedError`), which is
-   * dropped with a warning: it would fail the same way on every delivery. A command whose
-   * `service` is not this process's service name is skipped.
+   * dropped with a warning: it would fail the same way on every delivery. A command without a
+   * valid signature while a key is set (`hubSigning.open` with `hubSigning.keysOf()`) is dropped,
+   * warned at most once a minute per channel and reason; without a key every command is taken, its
+   * signature removed. A command whose `service` is not this process's service name is skipped;
+   * one of `SCHEDULER_TARGETED_CHANNELS` without a `service` is dropped with a warning.
+   * @throws {DeveloperError} `leyyo.core.hub.signing-key-short`,
+   * `leyyo.core.hub.signing-key-invalid` for a malformed key.
    */
   async run(commands: SchedulerCommands, channel: string, data: unknown): Promise<void> {
-    const command = (typeof data === 'object' && data !== null ? data : {}) as Record<
-      string,
-      unknown
-    >;
+    const opened = hubSigning.open(channel, data, hubSigning.keysOf());
+    if (!opened.ok) {
+      this._warnRefused(channel, opened.reason);
+      return;
+    }
+    const command = (
+      typeof opened.data === 'object' && opened.data !== null ? opened.data : {}
+    ) as Record<string, unknown>;
     const service = command['service'];
+    if (
+      SCHEDULER_TARGETED_CHANNELS.has(channel) &&
+      (typeof service !== 'string' || service === '')
+    ) {
+      // Dropped, never redelivered: it would be refused the same way every time.
+      log.warn('scheduler command without its service dropped', {
+        channel,
+        fix: "Name the service that runs it: { service: 'billing-service', ... }.",
+      });
+      return;
+    }
     if (service !== undefined && service !== systemInfo.serviceName) {
       log.debug('command for another service skipped', { channel });
       return;
@@ -390,6 +432,28 @@ class SchedulerCommandRouter {
       }
       throw e;
     }
+  }
+
+  /** Forgets the refusals warned about. Only for tests. */
+  $testReset(): void {
+    this._refused.clear();
+  }
+
+  private _warnRefused(channel: string, reason: HubRefusal): void {
+    const key = `${channel}\u0000${reason}`;
+    const now = Date.now();
+    const last = this._refused.get(key);
+    if (last !== undefined && now - last.at < REFUSED_WARN_MS) {
+      last.count += 1;
+      return;
+    }
+    this._refused.set(key, { at: now, count: 0 });
+    log.warn('a scheduler command without a valid signature is dropped', {
+      channel,
+      reason,
+      ...(last === undefined || last.count === 0 ? {} : { droppedSince: last.count }),
+      hint: 'With HUB_VERIFY_KEY (or HUB_SIGNING_KEY) set, only commands signed by the central application are run.',
+    });
   }
 
   /** Runs the command; `false` when its data does not fit the channel. */
@@ -480,5 +544,8 @@ class SchedulerCommandRouter {
   }
 }
 
-/** Runs the data of a command channel: `schedulerCommandRouter.run(commands, channel, data)`. */
+/**
+ * Runs the data of a command channel: `schedulerCommandRouter.run(commands, channel, data)`;
+ * checks its signature and its target first.
+ */
 export const schedulerCommandRouter = new SchedulerCommandRouter();

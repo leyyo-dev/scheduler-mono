@@ -17,6 +17,7 @@ import {
   type HookTransport,
   testResets,
 } from '@leyyo/core';
+import { retryTool, type RetryOptions } from '@leyyo/util-retry';
 import {
   SCHEDULER_COMMAND_CHANNELS,
   schedulerCommandRouter,
@@ -41,7 +42,7 @@ import {
 import type { SchedulerExtension } from './extension.ts';
 import type { JobDeclaration, SchedulerHook, SchedulerHookOptions } from './hook.ts';
 import type { JobControlAction } from './job-control-action.ts';
-import { SchedulerProvider } from './provider.ts';
+import { DEFAULT_SCHEDULER_OPEN_RETRY, SchedulerProvider } from './provider.ts';
 import type {
   JobChange,
   JobControl,
@@ -152,6 +153,7 @@ interface Settings {
   readonly shutdownWaitMs: number;
   readonly closeTimeoutMs: number;
   readonly heartbeatMs: number;
+  readonly openRetry: RetryOptions;
 }
 
 /** A run going on in this process. */
@@ -339,6 +341,8 @@ export class SchedulerEngine {
   private _slots: Slots | undefined;
   private _opened: Promise<void> | undefined;
   private _storeOpened: Promise<void> | undefined;
+  /** Ends the waits between the tries of opening the store when a drain begins. */
+  private _openAbort = new AbortController();
   private _provider: SchedulerProvider | undefined;
   private _isDraining = false;
   private _lastPurgeAt = 0;
@@ -372,8 +376,11 @@ export class SchedulerEngine {
 
   /**
    * Runs the data of a command channel (`scheduler.pause-job`, ...) through `commands`: what the
-   * transports and the broker plug hand over. Malformed data is dropped; a job or a run this
-   * process does not have is skipped.
+   * transports and the broker plug hand over. With `HUB_VERIFY_KEY` (or `HUB_SIGNING_KEY`) set, a
+   * command not signed by the central application is dropped (`hubSigning`, as the hub areas);
+   * `stop-all`, `start-all` and `trigger-job` without a `service` are dropped; malformed data is
+   * dropped; a job or a run this process does not have is skipped.
+   * @throws {DeveloperError} for a malformed hub key.
    */
   runCommand(channel: string, data: unknown): Promise<void> {
     return schedulerCommandRouter.run(this._commands, channel, data);
@@ -526,6 +533,7 @@ export class SchedulerEngine {
    */
   async drain(): Promise<void> {
     this._isDraining = true;
+    this._openAbort.abort();
     if (!this._isStarted && this._opened === undefined && this._active.size === 0) {
       // Nothing was started (`isConfigured`), opened or run: nothing to stop or to announce.
       return;
@@ -904,10 +912,12 @@ export class SchedulerEngine {
     this._slots = undefined;
     this._opened = undefined;
     this._storeOpened = undefined;
+    this._openAbort = new AbortController();
     this._provider = undefined;
     this._isDraining = false;
     this._lastPurgeAt = 0;
     this._hooks.$testReset();
+    schedulerCommandRouter.$testReset();
     this._consumed.clear();
     this._stoppers = [];
     clearInterval(this._beat);
@@ -969,6 +979,7 @@ export class SchedulerEngine {
         shutdownWaitMs: timing?.shutdownWaitMs ?? 30_000,
         closeTimeoutMs: timing?.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,
         heartbeatMs: timing?.heartbeatMs ?? 10_000,
+        openRetry: timing?.openRetry ?? DEFAULT_SCHEDULER_OPEN_RETRY,
       };
       this._slots = new Slots(this._settings.maxConcurrency);
     }
@@ -1053,12 +1064,29 @@ export class SchedulerEngine {
     return opening;
   }
 
-  /** Opens the store only, once; a failed opening is forgotten so the next call tries again. */
+  /**
+   * Opens the store only, once, tried again as `openRetry` says (`retryTool` of
+   * `@leyyo/util-retry`; a drain ends the waits); a failed opening is forgotten so the next call
+   * tries again.
+   */
   private _openStore(): Promise<void> {
     if (this._storeOpened !== undefined) {
       return this._storeOpened;
     }
-    const opening = Promise.resolve().then(() => this._getSettings().store.open());
+    const settings = this._getSettings();
+    const signal = this._openAbort.signal;
+    const opening = retryTool.run(() => Promise.resolve().then(() => settings.store.open()), {
+      ...settings.openRetry,
+      // After a drain began: one try, without waits (an aborted signal would throw its reason).
+      ...(signal.aborted ? { times: 0 } : { signal }),
+      onRetry: ({ attempt, error, delayMs }) => {
+        log.warn('the scheduler store did not open; trying again', error, {
+          store: settings.store.name,
+          attempt,
+          delayMs,
+        });
+      },
+    });
     this._storeOpened = opening;
     opening.catch(() => {
       if (this._storeOpened === opening) {

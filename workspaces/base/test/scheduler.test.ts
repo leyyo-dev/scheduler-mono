@@ -851,7 +851,10 @@ describe('[1.10] draining and opening', () => {
         }
       },
     };
-    ManualSchedulerProvider.create().scheduler({ store }).attach();
+    // Tried once: the retries of `openRetry` are the subject of 1.10.4.
+    ManualSchedulerProvider.create()
+      .scheduler({ store, openRetry: { times: 0 } })
+      .attach();
     scheduler.mount({ jobs: [CountScheduler] });
     const first = await Promise.allSettled([
       scheduler.history(CountScheduler),
@@ -876,5 +879,62 @@ describe('[1.10] draining and opening', () => {
       .scheduler({ shutdownWaitMs: 5_000, closeTimeoutMs: 8_000 })
       .attach();
     assert.equal(scheduler.drainBudgetMs, 38_000);
+  });
+
+  test('[1.10.4] a store down for a moment at start is opened again by the retry, with a warning per try', async () => {
+    const lines = logger.$testCapture();
+    let opens = 0;
+    const store: SchedulerStore = {
+      ...sharedStore(),
+      open: () => {
+        opens++;
+        return opens <= 2
+          ? Promise.reject(new ServiceUnavailableError('Store down'))
+          : Promise.resolve();
+      },
+    };
+    ManualSchedulerProvider.create()
+      .scheduler({ store, openRetry: { times: 3, delayMs: 1, jitter: 'none' } })
+      .attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await scheduler.start();
+    assert.equal(opens, 3);
+    testMatch.same(
+      lines
+        .filter((l) => l.message === 'the scheduler store did not open; trying again')
+        .map((l) => l.fields?.['attempt']),
+      [1, 2],
+    );
+    assert.equal((await schedulerTesting.run(CountScheduler)).status, 'success');
+  });
+
+  test('[1.10.5] the tries end with the last error; a drain ends the waits; a bad openRetry is refused', async () => {
+    let opens = 0;
+    const store: SchedulerStore = {
+      ...sharedStore(),
+      open: () => {
+        opens++;
+        return Promise.reject(new ServiceUnavailableError('Store down'));
+      },
+    };
+    ManualSchedulerProvider.create()
+      .scheduler({ store, openRetry: { times: 5, delayMs: 60_000, jitter: 'none' } })
+      .attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    const starting = scheduler.start();
+    await testTool.settle(20);
+    const started = performance.now();
+    await scheduler.drain();
+    await assert.rejects(starting, ServiceUnavailableError);
+    assert.ok(performance.now() - started < 1_000);
+    assert.equal(opens, 1);
+    schedulerTesting.reset();
+    assert.throws(
+      () =>
+        ManualSchedulerProvider.create()
+          .scheduler({ openRetry: { times: -1 } })
+          .attach(),
+      testMatch.error({ code: 'leyyo.util.retry.invalid-options' }),
+    );
   });
 });

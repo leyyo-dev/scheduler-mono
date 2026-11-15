@@ -3,6 +3,7 @@ import './literals.ts';
 
 export {
   SCHEDULER_COMMAND_CHANNELS,
+  SCHEDULER_TARGETED_CHANNELS,
   type AllJobsCommand,
   type CancelRunCommand,
   type ClearRunCommand,
@@ -51,6 +52,7 @@ export { schedulerMetrics, type MetricFactory, type SchedulerMetrics } from './m
 export { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
 export { plugs, type PlugFactory, type PlugKind, type PlugRef } from './plug.ts';
 export {
+  DEFAULT_SCHEDULER_OPEN_RETRY,
   SchedulerProvider,
   SchedulerSetup,
   type SchedulerOptions,

@@ -43,7 +43,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   HTTP endpoints, goes through `SchedulerCommands` (`scheduler.commands`, `scheduler.runCommand`);
   a new command gets a method there, a channel in `SCHEDULER_COMMAND_CHANNELS`, a case in the
   router of `commands.ts` and a route in `SchedulerApi`; its data type extends
-  `SchedulerCommandTarget` (the optional `service` the router checks before running it).
+  `SchedulerCommandTarget` (the optional `service` the router checks before running it). The
+  router opens every command with `hubSigning` of core first (dropped without a valid signature
+  while a hub key is set); a command that could reach every service (`stop-all`, `start-all`,
+  `trigger-job`) goes into `SCHEDULER_TARGETED_CHANNELS`, so it is dropped without `service`.
+  Never check a signature or a target in a plug of its own: every path goes through the router.
 - Importing the package starts nothing: `SchedulerHost` joins the lifecycle on import, so it and
   `scheduler.start()` do nothing while `scheduler.isConfigured` is false (no job, no timing
   provider). Nothing at module level may open, time or emit.

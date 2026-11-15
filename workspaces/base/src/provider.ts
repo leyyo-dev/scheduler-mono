@@ -1,4 +1,5 @@
 import { DeveloperError, provider, Provider, ProviderSetup } from '@leyyo/core';
+import { retryTool, type RetryOptions } from '@leyyo/util-retry';
 import type { SchedulerExtension } from './extension.ts';
 import type { SchedulerStore } from './store.ts';
 
@@ -23,7 +24,21 @@ export interface SchedulerOptions {
    * 2 147 483 647 (a Node.js timer).
    */
   readonly heartbeatMs?: number;
+  /**
+   * How opening the store is tried again when it fails (a database down for a moment at start),
+   * through `retryTool` of `@leyyo/util-retry`: `DEFAULT_SCHEDULER_OPEN_RETRY` by default (5 tries
+   * after the first, from 500 ms doubling up to 10 s, full jitter; at most about 15 s). A drain
+   * ends the waits. `{ times: 0 }` tries once.
+   */
+  readonly openRetry?: RetryOptions;
 }
+
+/** How opening the store is tried again by default: 5 more tries, 500 ms doubling up to 10 s. */
+export const DEFAULT_SCHEDULER_OPEN_RETRY: RetryOptions = {
+  times: 5,
+  delayMs: 500,
+  maxDelayMs: 10_000,
+};
 
 /** Options a scheduler setup collects, by setup method. */
 export interface SchedulerSetupOptions {
@@ -77,10 +92,12 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
   readonly shutdownWaitMs: number;
   readonly closeTimeoutMs: number;
   readonly heartbeatMs: number;
+  readonly openRetry: RetryOptions;
 
   /**
    * Takes the library, the name and the options every timing provider shares.
-   * @throws {DeveloperError} `leyyo.scheduler.invalid-options`.
+   * @throws {DeveloperError} `leyyo.scheduler.invalid-options`;
+   * `leyyo.util.retry.invalid-options` for a malformed `openRetry`.
    */
   protected constructor(tech: string, name: string | undefined, options: SchedulerOptions = {}) {
     super(tech, name);
@@ -111,6 +128,8 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
     this.shutdownWaitMs = options.shutdownWaitMs ?? 30_000;
     this.closeTimeoutMs = options.closeTimeoutMs ?? 10_000;
     this.heartbeatMs = options.heartbeatMs ?? 10_000;
+    this.openRetry = options.openRetry ?? DEFAULT_SCHEDULER_OPEN_RETRY;
+    retryTool.check(this.openRetry);
   }
 
   /**

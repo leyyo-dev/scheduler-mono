@@ -139,9 +139,19 @@ consumes its command channels (`scheduler.trigger-job`, `scheduler.pause-job`, .
 them), every other command `broadcast` (every pod). Every command's data may name its target
 `service` (`SchedulerCommandTarget`); a scheduler runs it only when `service` is missing or equals
 its own service name, and skips it otherwise. A job command names its job by FQN, which is usually
-enough; `stop-all`, `start-all`, `cancel-run` and `clear-run` need the service, or every service
-that consumes the channel runs them. The contract of hooks and transports is `docs/hooks.md` of
-leyyo/common-mono.
+enough; `stop-all`, `start-all` and `trigger-job` must name the service
+(`SCHEDULER_TARGETED_CHANNELS`) or they are dropped with a warning, and `cancel-run` and
+`clear-run` should, or every service that consumes the channel looks for the run.
+
+With `HUB_VERIFY_KEY` (or `HUB_SIGNING_KEY`) of `@leyyo/core` set, a command runs only when the
+central application signed it (`hubSigning`, as the hub areas); an unsigned or badly signed one
+is dropped, warned at most once a minute per channel and reason. Without a key every command is
+taken. The contract of hooks and transports, and of the signatures, is `docs/hooks.md` of
+leyyo/common-mono (section 6.12).
+
+Opening the store is tried again when it fails (`openRetry` of `.scheduler({...})`, through
+`@leyyo/util-retry`; 5 more tries from 500 ms doubling up to 10 s by default), so a database that
+comes up a few seconds after the service does not fail the start.
 
 ## Metrics
 

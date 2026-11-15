@@ -17,7 +17,3 @@ Postponed on 2026-11-06 while designing (see `design.md`).
 - [10][low] **Hooks: `request` of a transport** (2026-11-08, `design.md` sections 7 and 8): the
   commands come only through `consume`; `request` is not used (no command needs an answer back
   yet).
-- [11][mid] **Signed scheduler commands** (2026-11-15): send the commands of the broker plug and
-  the hook transports (`stop-all`, `start-all`, `trigger-job`, ...) through the signed channel of
-  `@leyyo/core` once it exists (being designed in core), and refuse unsigned ones; until then
-  whoever can publish on the topics is trusted (`design.md` section 8).

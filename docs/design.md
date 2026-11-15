@@ -74,6 +74,7 @@ CronerProvider.create()
     maxConcurrency: 4,
     shutdownWaitMs: 30_000,
     closeTimeoutMs: 10_000, // each command channel and extension at a drain
+    openRetry: { times: 5, delayMs: 500, maxDelayMs: 10_000 }, // the store's opening (util-retry)
     heartbeatMs: 10_000, // a run is stuck after three missed heartbeats
   })
   .attach();
@@ -327,6 +328,14 @@ out`) and left behind, so it never keeps the runs going (2026-11-15).
   forgotten (the extensions it opened are closed again), so the next call (a run, `history`,
   `trigger`) tries again: a database down for a moment at start fails only the calls of that
   moment, not every run until a restart (2026-11-15).
+- Opening the store is tried again through `retryTool` of `@leyyo/util-retry` (`prd.5.4`; audit 3,
+  3.9, 2026-11-15): `openRetry` of the setup, `DEFAULT_SCHEDULER_OPEN_RETRY` by default (5 tries
+  after the first, 500 ms doubling up to 10 s with full jitter: at most about 15 s), each failed
+  try logged (`the scheduler store did not open; trying again`, `attempt`, `delayMs`). So a
+  database that comes up a few seconds after the service no longer fails `start`; one still down
+  after the tries fails it with the last error (and is forgotten, as above). A drain ends the
+  waits; `{ times: 0 }` tries once. A malformed `openRetry` is
+  `leyyo.util.retry.invalid-options` at the setup.
 
 ### 5.2 Checks at start
 
@@ -584,13 +593,39 @@ Commands name their target service (2026-11-08): every command type extends
 `SchedulerCommandTarget` with an optional `service`. `runCommand` runs a command only when
 `service` is missing or equals `systemInfo.serviceName`; any other is skipped with a debug log
 (a process without a service name runs only commands without one). A job command's FQN is usually
-enough, but without `service` a `stop-all`, `start-all`, `cancel-run` or `clear-run` is run by
-every service that consumes the channel. The HTTP endpoints take no target: they are the service's
-own. The broker plug drops a `stop-all`, `start-all` or `trigger-job` without `service`
-(2026-11-15); the hook transports still take them, since the hub's channels are the service's own.
-The broker carries no caller: whoever can publish on the topics is trusted, and a trigger's
-payload reaches the job unchecked (a job declares no runtime type for it). These commands should
-go through the signed channel of `@leyyo/core` once it exists (being designed, todo [11]).
+enough, but without `service` a `cancel-run` or `clear-run` is looked for by every service that
+consumes the channel. The HTTP endpoints take no target: they are the service's own.
+`runCommand` drops a `stop-all`, `start-all` or `trigger-job` without `service`
+(`SCHEDULER_TARGETED_CHANNELS`) with a warning (`scheduler command without its service dropped`),
+on every path: the broker plug since 2026-11-15, the hook transports too since audit 3 (5.1,
+2026-11-15). Before, any service holding a hook token could post `scheduler.stop-all {}` to the
+hook server, which relays it, and stop the jobs of every service.
+
+Signed commands (audit 3, 5.1, 2026-11-15): `runCommand` opens every command with the signing of
+the hub of `@leyyo/core` (`hubSigning.open(channel, data, hubSigning.keysOf())`, leyyo/common-mono
+`docs/hooks.md` section 6.12) before anything else, on every path (hook transports and the broker
+plug alike), as the hub areas do with their downstream channels:
+
+- With `HUB_VERIFY_KEY` (the public Ed25519 key of the central application; `HUB_SIGNING_KEY` when
+  it is not set) only a command the central application signed runs. One that is unsigned, signed
+  with another key (a service's `HUB_REPORT_KEY` included: a key of one kind never takes a
+  signature of the other), changed, signed for another channel, older than
+  `HUB_SIGNATURE_MAX_AGE_MS` or seen before is dropped, never redelivered, and warned about at most
+  once a minute per channel and reason (`a scheduler command without a valid signature is
+dropped`, `reason`, `droppedSince`). A malformed key is the core's `DeveloperError`.
+- Without a key every command is taken as before, its signature (if any) removed; the hub warns at
+  start outside local runs that downstream messages are taken unsigned.
+- The hook server of leyyo/playbook-mono signs what it writes to the command channels with
+  `HUB_SIGNING_KEY` (`hookChannels.write`) and refuses a service's post to them.
+- An application that publishes scheduler commands to the broker itself (not through the central
+  application) must sign them with the private key, or run without `HUB_VERIFY_KEY`.
+- The scheduler has no key of its own (no `HUB_SCHEDULER_SIGNING_KEY`): it reads the hub's, as the
+  areas without their own key do.
+
+The broker carries no caller: without a key whoever can publish on the topics is trusted, and a
+trigger's payload reaches the job unchecked (a job declares no runtime type for it); `by` of a
+transport or broker command is taken from its data (the HTTP path takes it from the claims), so
+it tells who the central application says, not who proved it.
 
 Without a store, a control holds only in the pod that received it and only until restart; with a
 broker it reaches every pod but is still lost on restart. Durable control needs a store.
