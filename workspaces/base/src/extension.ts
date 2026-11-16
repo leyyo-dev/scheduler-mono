@@ -6,7 +6,11 @@
 export interface SchedulerExtension {
   /** For logs: `broker-commands:events`. */
   readonly name: string;
-  /** Starts it; called once when the scheduler opens. */
+  /**
+   * Starts it; called once when the scheduler opens, waited for up to `openTimeoutMs`. One that
+   * fails within it fails the opening; one that takes longer is logged and the scheduler goes on
+   * (it is not called again, and it is closed once its opening ends).
+   */
   open(): Promise<void>;
   /**
    * Stops it; called when the scheduler drains, after the runs are aborted and while they end,

@@ -1,4 +1,4 @@
-import { afterEach, describe, test, vi } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   BadRequestError,
@@ -24,7 +24,9 @@ import {
   type SchedulerContext,
   type SchedulerHook,
   type SchedulerStore,
+  SCHEDULER_COMMAND_CHANNELS,
   SchedulerConfig,
+  schedulerMetrics,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
 
@@ -774,16 +776,81 @@ describe('[1.9] closing a run safely', () => {
   });
 
   test('[1.9.4] the final write waits for a heartbeat still on its way', async () => {
+    // Fake timers: the job ends at 50 ms while the beat of 30 ms is on its way (until 90 ms), and
+    // before two beats without a written heartbeat (60 ms) would abort it (1.9.6).
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
     const store = watchedStore({ beatMs: 60 });
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 30 }).attach();
     scheduler.mount({ jobs: [QuickScheduler] });
-    const record = await scheduler.trigger(QuickScheduler).finished;
+    const { finished } = scheduler.trigger(QuickScheduler);
+    await vi.advanceTimersByTimeAsync(500);
+    const record = await finished;
     assert.equal(record.status, 'success');
     const final = store.writes.indexOf('final:success');
     const started = store.writes.slice(0, final).filter((w) => w === 'beat:start').length;
     const ended = store.writes.slice(0, final).filter((w) => w === 'beat:end').length;
     assert.ok(started > 0);
     assert.equal(ended, started);
+  });
+
+  test('[1.9.6] a run whose heartbeats the store stops taking is aborted before another pod can take it over; its end is written later', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    const lines = logger.$testCapture();
+    const base = sharedStore();
+    let isDown = false;
+    const store: SchedulerStore = {
+      ...base,
+      update: async (r) => {
+        if (isDown) {
+          throw new ServiceUnavailableError('Store down');
+        }
+        await base.update(r);
+      },
+    };
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [AbortableScheduler] });
+    const { runId, finished } = scheduler.trigger(AbortableScheduler);
+    await vi.advanceTimersByTimeAsync(10);
+    isDown = true;
+    // Beat 1 fails; at beat 2 no heartbeat was taken for two beats: one beat before a takeover.
+    await vi.advanceTimersByTimeAsync(1_000);
+    assert.equal(
+      lines.some((l) => l.message.startsWith('run aborted: no heartbeat')),
+      false,
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    testMatch.like(lines.find((l) => l.message.startsWith('run aborted: no heartbeat'))?.fields, {
+      runId,
+      fenceMs: 2_000,
+    });
+    // The store comes back: the retries of the final write record the end.
+    isDown = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    const record = await finished;
+    assert.equal(record.status, 'failed');
+    assert.equal(record.error?.name, 'RunLeaseLostError');
+    testMatch.like(await store.findRun(runId), { status: 'failed' });
+  });
+
+  test('[1.9.5] a failure while a run is closed is logged, never unhandled, and the run still ends', async () => {
+    const lines = logger.$testCapture();
+    vi.spyOn(schedulerMetrics, 'executed').mockImplementation(() => {
+      throw new BadRequestError('metrics registry is broken');
+    });
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    ManualSchedulerProvider.create().scheduler({}).attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    const record = await scheduler.trigger(CountScheduler).finished;
+    assert.equal(record.status, 'success');
+    testMatch.like(lines.find((l) => l.message === 'a run could not be closed')?.fields, {
+      runId: record.runId,
+    });
   });
 });
 
@@ -797,6 +864,16 @@ class AbortableScheduler extends BaseScheduler {
       });
     });
     return { aborted: ctx.signal.aborted };
+  }
+}
+
+/** A job that drains the scheduler itself and tells how long the drain kept it. */
+@Scheduler()
+class SelfDrainingScheduler extends BaseScheduler<{ waitedMs: number; aborted: boolean }> {
+  override async run(ctx: SchedulerContext): Promise<{ waitedMs: number; aborted: boolean }> {
+    const started = performance.now();
+    await scheduler.drain();
+    return { waitedMs: performance.now() - started, aborted: ctx.signal.aborted };
   }
 }
 
@@ -980,5 +1057,274 @@ describe('[1.10] draining and opening', () => {
     } finally {
       config.$testReset();
     }
+  });
+
+  test('[1.10.7] a transport that does not answer holds the start once; a late channel takes commands; one after the drain is stopped', async () => {
+    const lines = logger.$testCapture();
+    const pending: (() => void)[] = [];
+    const handlers = new Map<string, (data: unknown) => Promise<void>>();
+    const stopped: string[] = [];
+    const transport: HookTransport = {
+      send: () => Promise.resolve(),
+      request: () => Promise.reject(new ServiceUnavailableError('No answers here')),
+      consume: (channel, handler) =>
+        new Promise((resolve) => {
+          pending.push(() => {
+            handlers.set(channel, handler);
+            resolve(() => {
+              stopped.push(channel);
+              return Promise.resolve();
+            });
+          });
+        }),
+    };
+    scheduler.hook(transport);
+    ManualSchedulerProvider.create().scheduler({ openTimeoutMs: 40 }).attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    const started = performance.now();
+    await scheduler.start();
+    // Every channel is waited for at once: one timeout, not one per channel.
+    assert.ok(performance.now() - started < 400);
+    const channels = Object.values(SCHEDULER_COMMAND_CHANNELS);
+    const timedOut = lines.filter(
+      (l) =>
+        l.message === 'a command channel not consumed: timed out; the scheduler goes on without it',
+    );
+    assert.equal(timedOut.length, channels.length);
+    testMatch.like(timedOut[0]?.fields, { timeoutMs: 40 });
+    assert.equal((await schedulerTesting.run(CountScheduler)).status, 'success');
+    // The transport answers late for the first channel: it takes commands from then on.
+    pending[0]?.();
+    await testTool.settle(5);
+    assert.ok(lines.some((l) => l.message === 'a command channel consumed late'));
+    assert.equal(handlers.size, 1);
+    await scheduler.drain();
+    assert.equal(stopped.length, 1);
+    // The others answer after the drain: each is stopped at once, none is left consumed.
+    for (const resolve of pending.slice(1)) {
+      resolve();
+    }
+    await testTool.settle(5);
+    assert.equal(stopped.length, channels.length);
+    testMatch.same([...stopped].sort(), [...channels].sort());
+  });
+
+  test('[1.10.8] an extension that does not open in time is left opening; it works when it opens and the drain closes it', async () => {
+    const lines = logger.$testCapture();
+    let opened: () => void = () => undefined;
+    const events: string[] = [];
+    const slow = {
+      name: 'slow-extension',
+      open: () =>
+        new Promise<void>((resolve) => {
+          events.push('open');
+          opened = resolve;
+        }),
+      close: () => {
+        events.push('close');
+        return Promise.resolve();
+      },
+    };
+    ManualSchedulerProvider.create()
+      .scheduler({ extensions: [slow], openTimeoutMs: 30 })
+      .attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await scheduler.start();
+    testMatch.like(
+      lines.find(
+        (l) =>
+          l.message ===
+          'extension not opened: timed out; the scheduler goes on without waiting for it',
+      )?.fields,
+      { extension: 'slow-extension', timeoutMs: 30 },
+    );
+    // Runs do not wait for it, and it is not opened twice.
+    assert.equal((await schedulerTesting.run(CountScheduler)).status, 'success');
+    opened();
+    await testTool.settle(5);
+    assert.ok(lines.some((l) => l.message === 'extension opened late'));
+    await scheduler.drain();
+    testMatch.same(events, ['open', 'close']);
+  });
+
+  test('[1.10.9] an extension that opens after the drain is closed then; one that fails in time fails the start', async () => {
+    let opened: () => void = () => undefined;
+    const events: string[] = [];
+    ManualSchedulerProvider.create()
+      .scheduler({
+        extensions: [
+          {
+            name: 'late-extension',
+            open: () =>
+              new Promise<void>((resolve) => {
+                opened = resolve;
+              }),
+            close: () => {
+              events.push('close');
+              return Promise.resolve();
+            },
+          },
+        ],
+        openTimeoutMs: 20,
+        closeTimeoutMs: 20,
+      })
+      .attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await scheduler.start();
+    await scheduler.drain();
+    testMatch.same(events, []);
+    opened();
+    await testTool.settle(5);
+    testMatch.same(events, ['close']);
+    schedulerTesting.reset();
+    ManualSchedulerProvider.create()
+      .scheduler({
+        extensions: [
+          {
+            name: 'broken-extension',
+            open: () => Promise.reject(new ServiceUnavailableError('Broker down')),
+          },
+        ],
+      })
+      .attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await assert.rejects(scheduler.start(), ServiceUnavailableError);
+  });
+
+  test('[1.10.10] openTimeoutMs 0 waits without a limit; SCHEDULER_OPEN_TIMEOUT_MS sets it; a bad value is refused', async () => {
+    const lines = logger.$testCapture();
+    ManualSchedulerProvider.create()
+      .scheduler({
+        extensions: [
+          {
+            name: 'patient-extension',
+            open: () => testTool.settle(30),
+          },
+        ],
+        openTimeoutMs: 0,
+      })
+      .attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await scheduler.start();
+    assert.ok(!lines.some((l) => l.message.startsWith('extension not opened')));
+    schedulerTesting.reset();
+    assert.throws(
+      () => ManualSchedulerProvider.create().scheduler({ openTimeoutMs: -1 }).attach(),
+      testMatch.error({ code: 'leyyo.scheduler.invalid-options' }),
+    );
+    try {
+      config.load({ sources: [testTool.source({ SCHEDULER_OPEN_TIMEOUT_MS: '0' })] });
+      testMatch.like(config.get(SchedulerConfig), { openTimeoutMs: 0, closeTimeoutMs: 10_000 });
+      config.$testReset();
+      config.load({ sources: [testTool.source({})] });
+      testMatch.like(config.get(SchedulerConfig), { openTimeoutMs: 30_000 });
+      config.$testReset();
+      assert.throws(() => {
+        config.load({ sources: [testTool.source({ SCHEDULER_OPEN_TIMEOUT_MS: '-5' })] });
+      }, ConfigLoadError);
+    } finally {
+      config.$testReset();
+    }
+  });
+
+  test('[1.10.11] after a failed opening a slow extension is taken over, never opened twice nor closed by a late close', async () => {
+    const lines = logger.$testCapture();
+    const events: string[] = [];
+    let opened: () => void = () => undefined;
+    let bTries = 0;
+    const slow = {
+      name: 'slow-extension',
+      open: () =>
+        new Promise<void>((resolve) => {
+          events.push('slow open');
+          opened = resolve;
+        }),
+      close: () => {
+        events.push('slow close');
+        return Promise.resolve();
+      },
+    };
+    const flaky = {
+      name: 'flaky-extension',
+      open: () => {
+        bTries++;
+        return bTries === 1
+          ? Promise.reject(new ServiceUnavailableError('Broker down'))
+          : Promise.resolve();
+      },
+    };
+    ManualSchedulerProvider.create()
+      .scheduler({ extensions: [slow, flaky], openTimeoutMs: 20, closeTimeoutMs: 20 })
+      .attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await assert.rejects(scheduler.start(), ServiceUnavailableError);
+    await scheduler.start();
+    // The first opening of the slow extension is taken over: one open, no close.
+    opened();
+    await testTool.settle(5);
+    testMatch.same(events, ['slow open']);
+    assert.ok(lines.some((l) => l.message === 'extension opened late'));
+    await scheduler.drain();
+    testMatch.same(events, ['slow open', 'slow close']);
+  });
+
+  test('[1.10.12] an extension whose close after a failed opening has not ended is not opened again', async () => {
+    const lines = logger.$testCapture();
+    const events: string[] = [];
+    let closed: () => void = () => undefined;
+    let bTries = 0;
+    ManualSchedulerProvider.create()
+      .scheduler({
+        extensions: [
+          {
+            name: 'slow-closing',
+            open: () => {
+              events.push('open');
+              return Promise.resolve();
+            },
+            close: () =>
+              new Promise<void>((resolve) => {
+                events.push('close');
+                closed = resolve;
+              }),
+          },
+          {
+            name: 'flaky-extension',
+            open: () => {
+              bTries++;
+              return bTries === 1
+                ? Promise.reject(new ServiceUnavailableError('Broker down'))
+                : Promise.resolve();
+            },
+          },
+        ],
+        openTimeoutMs: 20,
+        closeTimeoutMs: 20,
+      })
+      .attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await assert.rejects(scheduler.start(), ServiceUnavailableError);
+    await scheduler.start();
+    testMatch.same(events, ['open', 'close']);
+    testMatch.like(
+      lines.find((l) => l.message === 'extension not opened: its last close has not ended')?.fields,
+      { extension: 'slow-closing', timeoutMs: 20 },
+    );
+    closed();
+    await scheduler.drain();
+    testMatch.same(events, ['open', 'close']);
+  });
+
+  test('[1.10.13] a job that drains the scheduler does not wait for itself; the drain ends once it returns', async () => {
+    ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 5_000 }).attach();
+    scheduler.mount({ jobs: [SelfDrainingScheduler] });
+    await scheduler.start();
+    const started = performance.now();
+    const { finished } = scheduler.trigger(SelfDrainingScheduler);
+    const record = await finished;
+    assert.ok(performance.now() - started < 1_000);
+    testMatch.like(record.result, { aborted: true });
+    assert.ok((record.result?.['waitedMs'] as number) < 1_000);
+    assert.throws(() => scheduler.trigger(SelfDrainingScheduler), ServiceUnavailableError);
   });
 });

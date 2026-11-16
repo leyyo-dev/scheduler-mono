@@ -5,7 +5,7 @@ import type { SchedulerStore } from './store.ts';
 
 /**
  * Leyyo options of every timing provider (`.scheduler(...)`). `maxConcurrency`, `shutdownWaitMs`,
- * `closeTimeoutMs` and `heartbeatMs` given here win over `SchedulerConfig` (`SCHEDULER_*`); left
+ * `closeTimeoutMs`, `openTimeoutMs` and `heartbeatMs` given here win over `SchedulerConfig` (`SCHEDULER_*`); left
  * out, the scheduler takes them from there.
  */
 export interface SchedulerOptions {
@@ -23,6 +23,14 @@ export interface SchedulerOptions {
    * longer is logged and left behind.
    */
   readonly closeTimeoutMs?: number;
+  /**
+   * How long the start waits for each command channel of a transport to be consumed and each
+   * extension to open (a broker that does not answer); 30 000 by default, at most 2 147 483 647,
+   * `0` for no limit. One that takes longer is logged and the start goes on: a channel consumed
+   * late takes commands from then on, an extension opened late works from then on, and one that
+   * ends after a drain is stopped at once.
+   */
+  readonly openTimeoutMs?: number;
   /**
    * How often a running run writes its heartbeat and progress; 10 000 by default, at most
    * 2 147 483 647 (a Node.js timer).
@@ -95,6 +103,8 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
   readonly maxConcurrency: number | undefined;
   readonly shutdownWaitMs: number;
   readonly closeTimeoutMs: number;
+  /** How long the start waits for each command channel and extension; `0`: no limit. */
+  readonly openTimeoutMs: number;
   readonly heartbeatMs: number;
   readonly openRetry: RetryOptions;
   /**
@@ -132,12 +142,30 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
         );
       }
     }
+    const { openTimeoutMs } = options;
+    if (
+      openTimeoutMs !== undefined &&
+      !(Number.isInteger(openTimeoutMs) && openTimeoutMs >= 0 && openTimeoutMs <= MAX_TIMER_MS)
+    ) {
+      throw new DeveloperError(
+        'leyyo.scheduler.invalid-options',
+        `openTimeoutMs must be an integer from 0 to ${String(MAX_TIMER_MS)}`,
+        {
+          option: 'openTimeoutMs',
+          value: openTimeoutMs,
+          max: MAX_TIMER_MS,
+          hint: `openTimeoutMs is a time in whole milliseconds, 0 for no limit; negative and fractional values have no meaning, and a Node.js timer longer than ${String(MAX_TIMER_MS)} ms fires at once.`,
+          fix: '.scheduler({ openTimeoutMs: 30_000 }), 0 for no limit, or leave it out for the default.',
+        },
+      );
+    }
     this.options = options;
     this.store = options.store;
     this.extensions = options.extensions ?? [];
     this.maxConcurrency = options.maxConcurrency;
     this.shutdownWaitMs = options.shutdownWaitMs ?? 30_000;
     this.closeTimeoutMs = options.closeTimeoutMs ?? 10_000;
+    this.openTimeoutMs = openTimeoutMs ?? 30_000;
     this.heartbeatMs = options.heartbeatMs ?? 10_000;
     this.openRetry = options.openRetry ?? DEFAULT_SCHEDULER_OPEN_RETRY;
     retryTool.check(this.openRetry);

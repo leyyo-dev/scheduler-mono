@@ -110,6 +110,7 @@ export interface TriggeredJob {
  * service (a panel, a central scheduler server) calls it with `@Remote`, extending this contract.
  * Every command goes through `SchedulerCommands` of `@leyyo/scheduler`.
  */
+// claude-ignore sty.3 -- remote contract of the scheduler panel; clients extend it whole with @Remote
 @HttpApi('/leyyo/scheduler')
 export class SchedulerApi {
   /** Every job of the service with its state; not paged. */

@@ -56,6 +56,7 @@
     "RunTimeoutError": "Run {{runId}} of {{job}} went on longer than {{timeoutMs}} ms",
     "RunNotActiveError": "Run {{runId}} is not running in this process",
     "RunCancelledError": "Run {{runId}} of {{job}} was cancelled",
+    "RunLeaseLostError": "Run {{runId}} of {{job}} wrote no heartbeat for {{sinceMs}} ms and may have lost its lease",
     "InvalidTimeError": "{{field}} is not an ISO 8601 time: {{value}}",
     "InvalidChangeError": "The timed change has an invalid {{field}}: {{value}}"
   },

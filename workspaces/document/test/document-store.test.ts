@@ -1,7 +1,8 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
+import { logger } from '@leyyo/core';
 import { testMatch } from '@leyyo/core/testing';
-import { documents } from '@leyyo/document';
+import { DocumentChangedError, documents } from '@leyyo/document';
 import { DocumentMemory } from '@leyyo/document/testing';
 import type { RunRecord } from '@leyyo/scheduler';
 import { schedulerStoreSuite } from '@leyyo/scheduler/testing';
@@ -114,5 +115,50 @@ describe('[4.2] closing a run', () => {
     await store.update({ ...first, status: 'success', finishedAt: new Date(), durationMs: 1 });
     // The lock went with the run: the next run of the job is no overlap.
     assert.equal(await store.claim(runOf('run-2'), options), 'claimed');
+  });
+
+  test('[4.2.2] a write that keeps meeting other writes fails with the conflict and a warning, never lost silently', async () => {
+    const db = await memory();
+    let shouldConflict = false;
+    let replaces = 0;
+    const original = db.collection.bind(db);
+    // Another writer changes the run between every read and write of this one.
+    db.collection = (name: string) => {
+      const collection = original(name);
+      return new Proxy(collection, {
+        get(target, prop) {
+          if (prop === 'replace' && name === 'scheduler_runs' && shouldConflict) {
+            return () => {
+              replaces++;
+              return Promise.reject(new DocumentChangedError('The document changed'));
+            };
+          }
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === 'function'
+            ? (value as (...args: unknown[]) => unknown).bind(target)
+            : value;
+        },
+      });
+    };
+    const store = documentSchedulerStore(db, { shouldCreateCollections: true });
+    await store.open();
+    const options = { canOverlap: true, staleBefore: new Date(0), staleMs: 60_000 };
+    const run = runOf('run-busy');
+    assert.equal(await store.claim(run, options), 'claimed');
+    const lines = logger.$testCapture();
+    onTestFinished(() => {
+      logger.$testReset();
+    });
+    shouldConflict = true;
+    await assert.rejects(
+      store.update({ ...run, status: 'success', finishedAt: new Date(), durationMs: 1 }),
+      DocumentChangedError,
+    );
+    assert.equal(replaces, 5);
+    testMatch.like(
+      lines.find((l) => l.message === 'a run record kept meeting other writes and was not written')
+        ?.fields,
+      { runId: 'run-busy', tries: 5 },
+    );
   });
 });

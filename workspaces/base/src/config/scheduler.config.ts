@@ -8,12 +8,17 @@ const isPositiveInteger = (value: unknown, max: number): boolean =>
   value === undefined ||
   (typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= max);
 
+/** Whether a value is left out or an integer from 0 to `max` (0 turns a time limit off). */
+const isNonNegativeInteger = (value: unknown, max: number): boolean =>
+  value === undefined ||
+  (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max);
+
 /**
  * The settings of the scheduler, read from `SCHEDULER_*`: the deployment sets them without a change
  * of code. The options given in code (`.scheduler({ ... })` of a timing provider) win over them;
  * the defaults are the ones the scheduler always had. Read when the scheduler starts; a change
- * needs a restart. Every value is a positive integer; a time is in whole milliseconds, at most
- * 2 147 483 647 (a Node.js timer).
+ * needs a restart. Every value is a positive integer (`openTimeoutMs` may be 0: no limit); a time
+ * is in whole milliseconds, at most 2 147 483 647 (a Node.js timer).
  */
 @Config('leyyo.scheduler.SchedulerConfig', {
   prefix: 'SCHEDULER',
@@ -21,7 +26,8 @@ const isPositiveInteger = (value: unknown, max: number): boolean =>
     isPositiveInteger(values['maxConcurrency'], Number.MAX_SAFE_INTEGER) &&
     ['shutdownWaitMs', 'closeTimeoutMs', 'heartbeatMs'].every((field) =>
       isPositiveInteger(values[field], MAX_TIMER_MS),
-    ),
+    ) &&
+    isNonNegativeInteger(values['openTimeoutMs'], MAX_TIMER_MS),
 })
 export class SchedulerConfig {
   /**
@@ -36,6 +42,12 @@ export class SchedulerConfig {
    * to stop; 10 000.
    */
   @Field('integer') closeTimeoutMs = 10_000;
+  /**
+   * `SCHEDULER_OPEN_TIMEOUT_MS`: how long the start waits for each command channel of a transport
+   * to be consumed and each extension to open; 30 000. One that takes longer is logged and the
+   * start goes on without waiting for it; `0` waits without a limit.
+   */
+  @Field('integer') openTimeoutMs = 30_000;
   /** `SCHEDULER_HEARTBEAT_MS`: how often a running run writes its heartbeat and progress; 10 000. */
   @Field('integer') heartbeatMs = 10_000;
 }

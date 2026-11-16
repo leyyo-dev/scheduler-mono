@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   asl,
   BaseError,
@@ -29,6 +30,7 @@ import {
 import { DryRunRefusedError } from './dry-run-refused.error.ts';
 import { JobNotFoundError } from './job-not-found.error.ts';
 import { RunCancelledError } from './run-cancelled.error.ts';
+import { RunLeaseLostError } from './run-lease-lost.error.ts';
 import { RunNotActiveError } from './run-not-active.error.ts';
 import { RunNotFoundError } from './run-not-found.error.ts';
 import { RunNotStuckError } from './run-not-stuck.error.ts';
@@ -155,8 +157,17 @@ interface Settings {
   readonly maxConcurrency: number | undefined;
   readonly shutdownWaitMs: number;
   readonly closeTimeoutMs: number;
+  readonly openTimeoutMs: number;
   readonly heartbeatMs: number;
   readonly openRetry: RetryOptions;
+}
+
+/** The opening of an extension, kept until it is closed. */
+interface ExtensionOpening {
+  readonly promise: Promise<void>;
+  state: 'opening' | 'open' | 'failed';
+  /** Whether a wait for it timed out: its end is logged. */
+  isLate: boolean;
 }
 
 /** A run going on in this process. */
@@ -188,6 +199,8 @@ interface ActiveRun {
   alive?: RunRecord;
   /** Closes the run when its job ignores the aborted signal (`_end`). */
   grace?: NodeJS.Timeout;
+  /** When the store last took a write of the run (its claim, then every heartbeat), in epoch ms. */
+  lastBeatAt: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -337,11 +350,20 @@ const tidy = (control: ControlDraft): JobControl => ({
 export class SchedulerEngine {
   private readonly _jobs = new Map<string, MountedJob>();
   private readonly _active = new Set<ActiveRun>();
+  /** The run whose job is running in the current async context. */
+  private readonly _ownRun = new AsyncLocalStorage<ActiveRun>();
   private readonly _hooks = new HookSet<SchedulerHook>('scheduler', '@leyyo/scheduler');
   private readonly _commands: SchedulerCommands = new SchedulerCommandsImpl(this);
   private readonly _consumed = new Set<HookTransport>();
   /** What stops each consumed command channel, by channel, for the drain's logs. */
   private _stoppers: { readonly channel: string; readonly stop: () => Promise<void> }[] = [];
+  /**
+   * The openings of the extensions, done or still going (one that took longer than
+   * `openTimeoutMs`): what a drain or a failed opening closes, each once its opening ends.
+   */
+  private readonly _extensionOpenings = new Map<SchedulerExtension, ExtensionOpening>();
+  /** The closes of extensions still going: a new opening waits for them. */
+  private readonly _extensionClosings = new Map<SchedulerExtension, Promise<void>>();
   private _beat: NodeJS.Timeout | undefined;
   private _isKeepingHistory = false;
   private _isStarted = false;
@@ -537,9 +559,22 @@ export class SchedulerEngine {
    * Stops timing, aborts the running runs and waits for them up to `shutdownWaitMs`; a run still
    * going is recorded `interrupted`. Meanwhile the command channels and the extensions stop, each
    * within `closeTimeoutMs`; one that takes longer is logged and left behind, so a broker that
-   * does not answer never keeps the runs going or holds the drain.
+   * does not answer never keeps the runs going or holds the drain. An extension still opening is
+   * closed when its opening ends; a command channel consumed after the drain is stopped at once.
    */
-  async drain(): Promise<void> {
+  drain(): Promise<void> {
+    if (this._ownRun.getStore() !== undefined) {
+      // Begun by a running job: it would wait for itself until shutdownWaitMs. The drain goes on
+      // without the caller; it ends once the job returns, and a failure is logged.
+      this._drain().catch((e: unknown) => {
+        log.error('a drain begun by a job failed', e);
+      });
+      return Promise.resolve();
+    }
+    return this._drain();
+  }
+
+  private async _drain(): Promise<void> {
     this._isDraining = true;
     this._openAbort.abort();
     if (!this._isStarted && this._opened === undefined && this._active.size === 0) {
@@ -562,16 +597,7 @@ export class SchedulerEngine {
           channel,
         }),
       ),
-      ...(this._opened === undefined
-        ? []
-        : settings.extensions.map((extension) =>
-            this._closeWithin(
-              () => extension.close?.() ?? Promise.resolve(),
-              settings.closeTimeoutMs,
-              'extension not closed',
-              { extension: extension.name },
-            ),
-          )),
+      this._closeExtensions(settings.closeTimeoutMs),
     ];
     let timer: NodeJS.Timeout | undefined;
     await Promise.all([
@@ -931,6 +957,8 @@ export class SchedulerEngine {
     schedulerCommandRouter.$testReset();
     this._consumed.clear();
     this._stoppers = [];
+    this._extensionOpenings.clear();
+    this._extensionClosings.clear();
     clearInterval(this._beat);
     this._beat = undefined;
     this._isKeepingHistory = false;
@@ -996,6 +1024,7 @@ export class SchedulerEngine {
         maxConcurrency: given?.maxConcurrency ?? loaded.maxConcurrency,
         shutdownWaitMs: given?.shutdownWaitMs ?? loaded.shutdownWaitMs,
         closeTimeoutMs: given?.closeTimeoutMs ?? loaded.closeTimeoutMs,
+        openTimeoutMs: given?.openTimeoutMs ?? loaded.openTimeoutMs,
         heartbeatMs: given?.heartbeatMs ?? loaded.heartbeatMs,
         openRetry: timing?.openRetry ?? DEFAULT_SCHEDULER_OPEN_RETRY,
       };
@@ -1049,23 +1078,12 @@ export class SchedulerEngine {
     const opening = (async () => {
       const settings = this._getSettings();
       await this._openStore();
-      const opened: SchedulerExtension[] = [];
       try {
         for (const extension of settings.extensions) {
-          await extension.open();
-          opened.push(extension);
+          await this._openExtension(extension, settings.openTimeoutMs);
         }
       } catch (e) {
-        await Promise.all(
-          opened.map((extension) =>
-            this._closeWithin(
-              () => extension.close?.() ?? Promise.resolve(),
-              settings.closeTimeoutMs,
-              'extension not closed',
-              { extension: extension.name },
-            ),
-          ),
-        );
+        await this._closeExtensions(settings.closeTimeoutMs, true);
         throw e;
       }
       log.info('scheduler opened', {
@@ -1080,6 +1098,114 @@ export class SchedulerEngine {
       }
     });
     return opening;
+  }
+
+  /**
+   * Opens an extension, waiting up to `timeoutMs` (`0`: no limit). One that fails within it fails
+   * the opening; one that takes longer is logged and left opening: it works once its opening ends,
+   * and a drain closes it then. An extension is never opened twice at once: a later opening (after
+   * a failed one) takes over an opening still going, and waits for a close still going (up to
+   * `timeoutMs`; past it the extension is left out, logged), so a late close never closes a newer
+   * opening.
+   */
+  private async _openExtension(extension: SchedulerExtension, timeoutMs: number): Promise<void> {
+    const fields = { extension: extension.name };
+    let entry = this._extensionOpenings.get(extension);
+    if (entry === undefined) {
+      const closing = this._extensionClosings.get(extension);
+      if (closing !== undefined && (await this._within(closing, timeoutMs)) === 'timeout') {
+        log.warn('extension not opened: its last close has not ended', { ...fields, timeoutMs });
+        return;
+      }
+      const opened: ExtensionOpening = {
+        promise: Promise.resolve().then(() => extension.open()),
+        state: 'opening',
+        isLate: false,
+      };
+      opened.promise.then(
+        () => {
+          opened.state = 'open';
+          if (opened.isLate) {
+            log.info('extension opened late', fields);
+          }
+        },
+        (e: unknown) => {
+          opened.state = 'failed';
+          if (opened.isLate) {
+            log.warn('extension not opened', e, fields);
+          }
+        },
+      );
+      entry = opened;
+      this._extensionOpenings.set(extension, entry);
+    }
+    if ((await this._within(entry.promise, timeoutMs)) === 'timeout') {
+      entry.isLate = true;
+      log.warn('extension not opened: timed out; the scheduler goes on without waiting for it', {
+        ...fields,
+        timeoutMs,
+      });
+    }
+  }
+
+  /**
+   * Closes every extension whose opening began (each once its opening ends; one whose opening
+   * failed needs no close), each within `timeoutMs`; a failure or a timeout is logged. After a
+   * failed opening (`isKeepingOpenings`) an opening still going is kept for the next opening to
+   * take over, so the extension is not opened a second time.
+   */
+  private async _closeExtensions(timeoutMs: number, isKeepingOpenings = false): Promise<void> {
+    const closings: Promise<void>[] = [];
+    for (const [extension, entry] of [...this._extensionOpenings]) {
+      if (isKeepingOpenings && entry.state === 'opening') {
+        continue;
+      }
+      this._extensionOpenings.delete(extension);
+      const closing = entry.promise.then(
+        async () => {
+          await extension.close?.();
+        },
+        () => undefined,
+      );
+      this._extensionClosings.set(extension, closing);
+      const forget = (): void => {
+        if (this._extensionClosings.get(extension) === closing) {
+          this._extensionClosings.delete(extension);
+        }
+      };
+      closing.then(forget, forget);
+      closings.push(
+        this._closeWithin(() => closing, timeoutMs, 'extension not closed', {
+          extension: extension.name,
+        }),
+      );
+    }
+    await Promise.all(closings);
+  }
+
+  /**
+   * Waits for `work` up to `timeoutMs` (`0`: no limit); its failure within the time is thrown.
+   * Work that takes longer goes on: the caller handles its late end.
+   */
+  private async _within(work: Promise<unknown>, timeoutMs: number): Promise<'done' | 'timeout'> {
+    if (timeoutMs === 0) {
+      await work;
+      return 'done';
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        work.then(() => 'done' as const),
+        new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => {
+            resolve('timeout');
+          }, timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -1265,21 +1391,65 @@ export class SchedulerEngine {
     }));
   }
 
-  /** Consumes the command channels of a transport until the scheduler drains. */
+  /**
+   * Consumes the command channels of a transport until the scheduler drains, all at once, each
+   * waited for up to `openTimeoutMs`: a transport that does not answer holds the start once, not
+   * once per channel.
+   */
   private async _consume(transport: HookTransport): Promise<void> {
     if (this._consumed.has(transport)) {
       return;
     }
     this._consumed.add(transport);
-    for (const channel of Object.values(SCHEDULER_COMMAND_CHANNELS)) {
-      try {
-        const stop = await transport.consume(channel, (data) => this.runCommand(channel, data), {
+    const settings = this._getSettings();
+    await Promise.all(
+      Object.values(SCHEDULER_COMMAND_CHANNELS).map((channel) =>
+        this._consumeChannel(transport, channel, settings),
+      ),
+    );
+  }
+
+  /**
+   * Consumes one command channel. A failure is logged and the scheduler goes on without it (the
+   * other channels and the jobs work); so is a consume that takes longer than `openTimeoutMs`. One
+   * that ends later takes commands from then on; when the scheduler drained meanwhile (or the
+   * transport is no longer consumed), it is stopped at once, so no channel is left consumed.
+   */
+  private async _consumeChannel(
+    transport: HookTransport,
+    channel: string,
+    settings: Settings,
+  ): Promise<void> {
+    let isLate = false;
+    const consuming = Promise.resolve()
+      .then(() =>
+        transport.consume(channel, (data) => this.runCommand(channel, data), {
           mode: SHARED_COMMANDS.has(channel) ? 'shared' : 'broadcast',
-        });
-        this._stoppers.push({ channel, stop });
-      } catch (e) {
-        log.warn('a command channel not consumed', e, { channel });
-      }
+        }),
+      )
+      .then(
+        (stop) => {
+          if (this._isDraining || !this._consumed.has(transport)) {
+            void this._closeWithin(stop, settings.closeTimeoutMs, 'a command channel not stopped', {
+              channel,
+            });
+            return;
+          }
+          this._stoppers.push({ channel, stop });
+          if (isLate) {
+            log.info('a command channel consumed late', { channel });
+          }
+        },
+        (e: unknown) => {
+          log.warn('a command channel not consumed', e, { channel });
+        },
+      );
+    if ((await this._within(consuming, settings.openTimeoutMs)) === 'timeout') {
+      isLate = true;
+      log.warn('a command channel not consumed: timed out; the scheduler goes on without it', {
+        channel,
+        timeoutMs: settings.openTimeoutMs,
+      });
     }
   }
 
@@ -1666,6 +1836,8 @@ export class SchedulerEngine {
       }),
       writes: Promise.resolve(),
       inFlight: 0,
+      // The claim was written just now.
+      lastBeatAt: Date.now(),
     };
     this._active.add(run);
     run.heartbeat = setInterval(() => {
@@ -1693,19 +1865,22 @@ export class SchedulerEngine {
       }, timeoutMs);
       timeout.unref();
     }
-    void job.plan
-      .invoke(ctx, () => {
-        if (asl.isActive) {
-          asl.setCorrelationId(base.correlationId);
-          // The call fields of the run (`ctx.9`), all or none.
-          cronCall.setAll({
-            job: base.job,
-            runId: base.runId,
-            attempt: 1,
-            scheduledAt: base.scheduledAt.toISOString(),
-          });
-        }
-      })
+    // The run is known inside its job, so a drain the job begins never waits for the job itself.
+    void this._ownRun
+      .run(run, () =>
+        job.plan.invoke(ctx, () => {
+          if (asl.isActive) {
+            asl.setCorrelationId(base.correlationId);
+            // The call fields of the run (`ctx.9`), all or none.
+            cronCall.setAll({
+              job: base.job,
+              runId: base.runId,
+              attempt: 1,
+              scheduledAt: base.scheduledAt.toISOString(),
+            });
+          }
+        }),
+      )
       .then(async (result) => {
         clearTimeout(timeout);
         clearTimeout(run.grace);
@@ -1748,6 +1923,11 @@ export class SchedulerEngine {
           // The error that ended the run counts too, unless it was added with `ctx.addError`.
           ctx.errors.includes(result.error) ? undefined : result.error,
         );
+      })
+      // Its steps handle their own failures; one that slips through is logged, never an
+      // unhandled rejection, and the run still ends.
+      .catch((e: unknown) => {
+        log.error('a run could not be closed', e, { job: job.id, runId: base.runId });
       })
       .finally(() => {
         resolveDone(run.record);
@@ -1856,6 +2036,8 @@ export class SchedulerEngine {
    * this one; every write of the run waits for the one before (`_inTurn`).
    */
   private _heartbeat(run: ActiveRun): void {
+    // Checked before the skip below: a heartbeat that hangs counts as one that failed.
+    this._fenceLease(run);
     if (run.beat !== undefined) {
       return;
     }
@@ -1878,13 +2060,51 @@ export class SchedulerEngine {
       }
     }
     const store = this._getSettings().store;
+    // The time the record carries: what the store and the other pods judge the run by.
+    const beatAt = now.getTime();
     run.beat = this._inTurn(run, () => store.update(record))
+      .then(() => {
+        run.lastBeatAt = Math.max(run.lastBeatAt, beatAt);
+      })
       .catch((e: unknown) => {
         log.warn('heartbeat not written', e, { job: record.job, runId: record.runId });
       })
       .finally(() => {
         run.beat = undefined;
       });
+  }
+
+  /**
+   * Self-fencing: another pod takes a job over once its run's heartbeat is older than three beats
+   * (`staleMs` of the claim). When the store has taken no heartbeat of a running run for two beats
+   * (one beat less, the safety margin), the run may lose its lease before it can tell: its signal
+   * is aborted with `RunLeaseLostError`, so the job stops before another pod runs it too. The run
+   * ends as `failed`; its record is written when the store takes writes again (the retries of the
+   * final write). A job that ignores its signal is closed after the grace of `_end`.
+   */
+  private _fenceLease(run: ActiveRun): void {
+    if (run.isClosed || run.ending !== undefined) {
+      return;
+    }
+    const sinceMs = Date.now() - run.lastBeatAt;
+    const fenceMs = 2 * this._getSettings().heartbeatMs;
+    if (sinceMs < fenceMs) {
+      return;
+    }
+    const { job, runId } = run.record;
+    const error = new RunLeaseLostError({ job, runId, sinceMs });
+    log.warn('run aborted: no heartbeat was written and another pod may take its job over', {
+      job,
+      runId,
+      sinceMs,
+      fenceMs,
+      hint: 'The store did not take the heartbeats of the run; another pod takes a run over after three beats without one.',
+    });
+    this._end(run, { status: 'failed', error: runErrorOf(error, undefined) }, error).catch(
+      (e: unknown) => {
+        log.error('a run that lost its lease could not be ended', e, { job, runId });
+      },
+    );
   }
 
   /**

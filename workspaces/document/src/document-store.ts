@@ -8,6 +8,7 @@ import {
   type DocumentValue,
   type DocumentWhere,
 } from '@leyyo/document';
+import { logger } from '@leyyo/core';
 import {
   plugs,
   type ChangeClaim,
@@ -61,6 +62,8 @@ const LOCK_PREFIX = 'running:';
 const LOCK_KIND = 'run-lock';
 /** How often a write that lost a race (a changed CAS) is tried again. */
 const RETRIES = 5;
+
+const log = logger.named('leyyo.scheduler.document.DocumentSchedulerStore');
 
 /** The document of a job's running run. */
 interface StoredLock {
@@ -196,8 +199,14 @@ class DocumentSchedulerStore implements SchedulerStore {
     }
   }
 
-  /** Writes a run unless it has ended already, guarded by its CAS against a write between. */
+  /**
+   * Writes a run unless it has ended already, guarded by its CAS against a write between. A write
+   * that keeps meeting another one is never lost silently: after `RETRIES` tries the last conflict
+   * is logged and thrown, so the caller's retry and report see it.
+   * @throws {DocumentChangedError} (or the exists / missing class of the last conflict).
+   */
   private async _write(runs: DocumentCollection, record: RunRecord): Promise<void> {
+    let conflict: DocumentChangedError | DocumentExistsError | DocumentMissingError | undefined;
     for (let attempt = 0; attempt < RETRIES; attempt++) {
       const found = await runs.get(record.runId);
       try {
@@ -221,8 +230,18 @@ class DocumentSchedulerStore implements SchedulerStore {
         )) {
           throw e;
         }
+        conflict = e;
       }
     }
+    log.warn('a run record kept meeting other writes and was not written', conflict, {
+      job: record.job,
+      runId: record.runId,
+      status: record.status,
+      tries: RETRIES,
+    });
+    throw (
+      conflict ?? new DocumentChangedError('The run record kept changing', { runId: record.runId })
+    );
   }
 
   /** Takes the running run document of the run's job: free, or held by a stale run. */

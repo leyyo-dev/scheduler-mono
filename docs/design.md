@@ -74,6 +74,7 @@ CronerProvider.create()
     maxConcurrency: 4,
     shutdownWaitMs: 30_000,
     closeTimeoutMs: 10_000, // each command channel and extension at a drain
+    openTimeoutMs: 30_000, // each command channel and extension at the start; 0: no limit
     openRetry: { times: 5, delayMs: 500, maxDelayMs: 10_000 }, // the store's opening (util-retry)
     heartbeatMs: 10_000, // a run is stuck after three missed heartbeats
   })
@@ -92,10 +93,11 @@ a restart. Without a loaded config (a test, a script without the lifecycle) the 
 | `SCHEDULER_MAX_CONCURRENCY`  | none    | `maxConcurrency` |
 | `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | `shutdownWaitMs` |
 | `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | `closeTimeoutMs` |
+| `SCHEDULER_OPEN_TIMEOUT_MS`  | `30000` | `openTimeoutMs`  |
 | `SCHEDULER_HEARTBEAT_MS`     | `10000` | `heartbeatMs`    |
 
-A value that is not a positive integer (a time at most 2 147 483 647) fails the load
-(`ConfigLoadError`). `openRetry`, the store and the extensions are objects and stay in code.
+A value that is not a positive integer (a time at most 2 147 483 647; `openTimeoutMs` may also be
+`0`, no limit, `dsr.10.3`) fails the load (`ConfigLoadError`). `openRetry`, the store and the extensions are objects and stay in code.
 
 ### 3.1 Plugs are given by name, token or object
 
@@ -344,6 +346,22 @@ out`) and left behind, so it never keeps the runs going (2026-11-15).
   forgotten (the extensions it opened are closed again), so the next call (a run, `history`,
   `trigger`) tries again: a database down for a moment at start fails only the calls of that
   moment, not every run until a restart (2026-11-15).
+- The start waits for each command channel of a transport (`transport.consume`) and each extension
+  (`open()`, the broker plug's subscriptions) up to `openTimeoutMs` (setup option or
+  `SCHEDULER_OPEN_TIMEOUT_MS`, 30 000 by default, `0` for no limit; `dsr.10.3`, audit 3, 2026-11-16).
+  Until then a transport or a broker that did not answer held the start (and the application's
+  readiness) forever. The channels of a transport are consumed all at once, so such a transport
+  holds the start once, not once per channel. One that takes longer is logged (`a command channel
+not consumed: timed out; ...`, `extension not opened: timed out; ...`) and the start goes on, as
+  for a channel whose consume fails: the jobs run, and the other ways in still take commands. It is
+  left going and never started twice: a channel consumed late takes commands from then on and an
+  extension opened late works from then on (both logged); after a drain, a late channel is stopped
+  at once and a late extension is closed when its opening ends. An extension whose `open()` fails
+  within the time still fails the opening, as before. An extension is never opened twice at once:
+  after a failed opening the next one takes over an opening still going (instead of calling
+  `open()` again, whose close would later close the newer opening too), and waits up to
+  `openTimeoutMs` for a close still going; past it the extension is left out of that opening,
+  logged (`extension not opened: its last close has not ended`).
 - Opening the store is tried again through `retryTool` of `@leyyo/util-retry` (`prd.5.4`; audit 3,
   3.9, 2026-11-15): `openRetry` of the setup, `DEFAULT_SCHEDULER_OPEN_RETRY` by default (5 tries
   after the first, 500 ms doubling up to 10 s with full jitter: at most about 15 s), each failed
@@ -386,7 +404,7 @@ its pattern and time zone; disabled jobs are listed as such.
   one job mode of `@leyyo/scheduler-k8s` records `timeout` at once and fails its task, so the
   process exits and the job with it. A drain that began during the start of a run (opening, the
   control, the wait for a place, the claim) stops it before its job starts; a run claimed already
-  is recorded `interrupted`. `timeoutMs`, `heartbeatMs`, `shutdownWaitMs` and `closeTimeoutMs` are at most
+  is recorded `interrupted`. `timeoutMs`, `heartbeatMs`, `shutdownWaitMs`, `closeTimeoutMs` and `openTimeoutMs` are at most
   2 147 483 647, the longest Node.js timer.
 
 ## 6. Store (db)
@@ -512,6 +530,16 @@ Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with 
   blip of the store at the end of a run does not let another pod take over a run that succeeded;
   after the last try it is logged as an error. The SQL store inserts a run and takes its job's
   lock in one transaction.
+- Self-fencing (2026-11-16): another pod takes a job over once its run's heartbeat is older than
+  three beats, while the running pod cannot tell that it lost the lease (the store's `update`
+  answers nothing about it). So the scheduler keeps, per run, the time of the last heartbeat the
+  store took (its claim first); when no heartbeat was taken for two beats (one beat before a
+  takeover, the safety margin), a heartbeat that hangs counting as one that failed, the run's
+  `ctx.signal` is aborted with `RunLeaseLostError` (503) and a warning is logged. The run ends as
+  `failed` with that error, written by the retries of the final write once the store takes writes
+  again (best effort). A job that ignores its signal is closed after the grace of one beat, as
+  for a timeout. The store contract is unchanged; the document store's `_write` now throws its
+  last CAS conflict after 5 tries instead of returning, so a lost write is never silent.
 - How long records are kept (user's decision, 2026-11-06): with a hook that keeps the history
   (`scheduler.hook(h, { keepsHistory: true })`, a service that receives the records, section 7),
   that service or the database decides and removes them. Without one, the store removes records older than 30 days itself (a purge after the runs,

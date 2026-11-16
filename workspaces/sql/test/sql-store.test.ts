@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { sqls } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
+import type { RunRecord } from '@leyyo/scheduler';
 import { schedulerStoreSuite } from '@leyyo/scheduler/testing';
 import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
 import { testMatch, testTool } from '@leyyo/core/testing';
@@ -186,5 +187,49 @@ describe('[2.5] claiming a run', () => {
       ),
     );
     assert.equal(await store.findRun('run-1'), undefined);
+  });
+
+  test('[2.5.2] heartbeats hold the lease for the whole run; once taken over, a late heartbeat never takes it back', async () => {
+    const db = await sqlite();
+    const store = sqlSchedulerStore(db, { shouldCreateTables: true });
+    await store.open();
+    const runOf = (runId: string): RunRecord => {
+      const now = new Date();
+      return {
+        job: 'LeasedJob',
+        runId,
+        trigger: 'manual',
+        scheduledAt: now,
+        startedAt: now,
+        heartbeatAt: now,
+        pod: 'pod-a',
+        status: 'running',
+        errorCount: 0,
+        correlationId: runId,
+        isDryRun: false,
+        timezone: 'UTC',
+      };
+    };
+    const options = { canOverlap: false, staleBefore: new Date(0), staleMs: 400 };
+    const first = runOf('run-1');
+    assert.equal(await store.claim(first, options), 'claimed');
+    // Four beats over twice the stale time: the run keeps its lease.
+    for (let beat = 0; beat < 4; beat++) {
+      await testTool.settle(150);
+      await store.update({ ...first, heartbeatAt: new Date() });
+    }
+    assert.equal(await store.claim(runOf('run-2'), options), 'overlap');
+    // The beats stop: past the stale time another run takes the job over.
+    await testTool.settle(500);
+    assert.equal(await store.claim(runOf('run-3'), options), 'claimed');
+    // A late beat of the first run refreshes nothing: the lease stays with the new run.
+    await store.update({ ...first, heartbeatAt: new Date() });
+    const { rows } = await db.execute<{ run_id: string }>(
+      "SELECT run_id FROM scheduler_controls WHERE job = 'running:LeasedJob'",
+    );
+    testMatch.same(
+      rows.map((r) => r.run_id),
+      ['run-3'],
+    );
   });
 });

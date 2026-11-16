@@ -58,6 +58,10 @@ pod ran is skipped. Three options of `@Scheduler` change that, each only when th
   another pod; the old record becomes `taken-over`, the new run has the trigger `takeover`. Only
   for a job that may run twice, and only with a store the pods share (`@leyyo/scheduler-sql`);
   with the store in memory it is a developer error at start.
+- A run whose heartbeats the store has not taken for two beats (store down, or a write that hangs)
+  may lose its lease to another pod: its `ctx.signal` is aborted with `RunLeaseLostError`, a
+  warning is logged and the run ends `failed`, recorded when the store is back. Pass `ctx.signal`
+  to the calls of the job so it stops in time.
 - `canResume: true`: a run gets the previous run of the job that did not finish (`failed`,
   `timeout`, `interrupted`, `abandoned`, `taken-over`) in `ctx.previous`, with its last progress,
   and goes on from its `key`, which the job writes itself (`ctx.setProgress({ ..., key })`); a run
@@ -115,12 +119,13 @@ and makes a job due when a test calls `tick(id, at)`. The design is in `docs/des
 `.scheduler({ ... })` gives in code wins. Read when the scheduler starts. A job's time zone is its
 `timezone`, else `TZ` of `CommonConfig` of `@leyyo/core`, else UTC.
 
-| Variable                     | Default | Meaning                                                    |
-| ---------------------------- | ------- | ---------------------------------------------------------- |
-| `SCHEDULER_MAX_CONCURRENCY`  | none    | the most runs of the process at once                       |
-| `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | how long a drain waits for the running runs                |
-| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | how long a drain waits for each command channel, extension |
-| `SCHEDULER_HEARTBEAT_MS`     | `10000` | how often a running run writes its heartbeat               |
+| Variable                     | Default | Meaning                                                                     |
+| ---------------------------- | ------- | --------------------------------------------------------------------------- |
+| `SCHEDULER_MAX_CONCURRENCY`  | none    | the most runs of the process at once                                        |
+| `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | how long a drain waits for the running runs                                 |
+| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | how long a drain waits for each command channel, extension                  |
+| `SCHEDULER_OPEN_TIMEOUT_MS`  | `30000` | how long the start waits for each command channel, extension; `0`: no limit |
+| `SCHEDULER_HEARTBEAT_MS`     | `10000` | how often a running run writes its heartbeat                                |
 
 ## Hooks
 
