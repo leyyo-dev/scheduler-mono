@@ -334,7 +334,8 @@ interface SchedulerProgress {
 out`) and left behind, so it never keeps the runs going (2026-11-15).
 - The whole drain takes at most `scheduler.drainBudgetMs`: the larger of `shutdownWaitMs` and
   `closeTimeoutMs`, plus the tries of the final writes (30 s); 60 s with the defaults. The host
-  tells it to `shutdown.need` of `@leyyo/app-infra` (when that version has it), which warns at
+  tells it to `drainNeeds.need('scheduler', ...)` of `@leyyo/core`; the shutdown of
+  `@leyyo/app-infra`, plugged into it, warns at
   start when `INFRA_FORCE_EXIT_AFTER_MS` is shorter: the process would exit with 1 in the middle
   of the drain, leaving runs `running` and locks held. Set `INFRA_FORCE_EXIT_AFTER_MS` above the
   budget and the Kubernetes `terminationGracePeriodSeconds` above `INFRA_DRAIN_DELAY_MS` +
@@ -689,7 +690,8 @@ their patterns and time zones (from the `scheduler` stereotype and the manifest)
 
 ## 11. Metrics
 
-Built 2026-11-07 (`schedulerMetrics`, through `@leyyo/app-infra`; `nam.10`):
+Built 2026-11-07 (`schedulerMetrics`, through `@leyyo/app-infra`; `nam.10`); since 2026-11-16
+created through `metricFactory` of `@leyyo/core`, never through `@leyyo/app-infra` (`inf.8.1`):
 `scheduler_runs_total{job, status}`, `scheduler_run_duration_seconds{job}`,
 `scheduler_run_errors_total{job, name}`. `job` is the job's id, `status` its final `RunStatus`
 (skipped and abandoned runs included), `name` an error's class name. The duration and the errors

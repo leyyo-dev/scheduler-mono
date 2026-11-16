@@ -49,7 +49,7 @@ export {
   type PreviousRun,
   type SchedulerContext,
 } from './job.ts';
-export { schedulerMetrics, type MetricFactory, type SchedulerMetrics } from './metrics.ts';
+export { schedulerMetrics, type SchedulerMetrics } from './metrics.ts';
 export { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
 export { plugs, type PlugFactory, type PlugKind, type PlugRef } from './plug.ts';
 export { SchedulerConfig } from './config/scheduler.config.ts';

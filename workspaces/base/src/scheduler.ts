@@ -627,7 +627,8 @@ export class SchedulerEngine {
   /**
    * The longest time a drain may take with the settings of the process: the wait for the runs (or
    * for the channels and extensions, when longer) and the tries of the runs' final writes. What a
-   * shutdown deadline (`INFRA_FORCE_EXIT_AFTER_MS` of `@leyyo/app-infra`) must cover.
+   * shutdown deadline (`INFRA_FORCE_EXIT_AFTER_MS` of the shutdown package) must cover; the host
+   * tells it to `drainNeeds` of `@leyyo/core`.
    */
   get drainBudgetMs(): number {
     const settings = this._getSettings();

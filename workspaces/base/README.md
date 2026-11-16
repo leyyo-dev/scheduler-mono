@@ -173,8 +173,9 @@ comes up a few seconds after the service does not fail the start.
 
 ## Metrics
 
-When the application has imported `@leyyo/app-infra`, `SchedulerHost` attaches `schedulerMetrics`,
-which measures the runs on the metrics endpoint:
+`schedulerMetrics` measures the runs; its metrics are created through `metricFactory` of
+`@leyyo/core` at their first use, and show on the metrics endpoint when the application has
+imported `@leyyo/app-infra` (which plugs itself into the core):
 
 | Metric                           | Labels          |
 | -------------------------------- | --------------- |
@@ -185,4 +186,7 @@ which measures the runs on the metrics endpoint:
 `job` is the job's id and `status` the final status of a run (`success`, `partial`, `failed`,
 `timeout`, `skipped`, `interrupted`, `abandoned`, `cancelled`). The duration and the errors (by class name,
 those of `errorCount`) are measured for runs that were executed. Without `@leyyo/app-infra`
-nothing is measured.
+nothing is measured; `@leyyo/scheduler` never depends on it. `SchedulerHost` also tells
+`drainNeeds` of `@leyyo/core` the drain budget (`drainBudgetMs`), so the shutdown of
+`@leyyo/app-infra` warns when its force exit comes sooner. Tests read both from the recorder of
+`testTool.infra()` (`@leyyo/core/testing`).
