@@ -19,22 +19,22 @@ import type { SchedulerRunEvent } from './run-feed.ts';
 
 /** A job named in the path by its identity (its class's FQN). */
 export class JobPath {
-  @Path() @Field('text') job!: string;
+  @Path() @Field('leyyo.core.PlainText') job!: string;
 }
 
 /** A run named in the path by its id. */
 export class RunPath {
-  @Path() @Field('text') runId!: string;
+  @Path() @Field('leyyo.core.PlainText') runId!: string;
 }
 
 /** The runs of a job, a page at a time. */
 export class JobRunsQuery extends PageQuery {
-  @Path() @Field('text') job!: string;
+  @Path() @Field('leyyo.core.PlainText') job!: string;
 }
 
 /** Runs a job now. */
 export class TriggerJobInput {
-  @Path() @Field('text') job!: string;
+  @Path() @Field('leyyo.core.PlainText') job!: string;
   @Body() @Field('unknown') payload?: unknown;
   /** Only for a job with `canDryRun`. */
   @Body() @Field('boolean | undefined') isDryRun?: boolean;
@@ -42,59 +42,59 @@ export class TriggerJobInput {
 
 /** Pauses a job, from a time (at once without it) until a time or until resumed. */
 export class PauseJobInput {
-  @Path() @Field('text') job!: string;
-  @Body() @Field('text') reason!: string;
+  @Path() @Field('leyyo.core.PlainText') job!: string;
+  @Body() @Field('leyyo.core.PlainText') reason!: string;
   @Body() @Field('date | undefined') from?: Date;
   @Body() @Field('date | undefined') until?: Date;
 }
 
 /** Ends the pause of a job. */
 export class ResumeJobInput {
-  @Path() @Field('text') job!: string;
+  @Path() @Field('leyyo.core.PlainText') job!: string;
 }
 
 /** Enables or disables a job from outside. */
 export class SwitchJobInput {
-  @Path() @Field('text') job!: string;
-  @Body() @Field('text | undefined') reason?: string;
+  @Path() @Field('leyyo.core.PlainText') job!: string;
+  @Body() @Field('leyyo.core.PlainText | undefined') reason?: string;
 }
 
 /** Plans an activation or a deactivation of a job for a time (`ScheduledChange`). */
 export class ScheduleChangeInput {
-  @Path() @Field('text') job!: string;
-  @Body() @Field('text') id!: string;
+  @Path() @Field('leyyo.core.PlainText') job!: string;
+  @Body() @Field('leyyo.core.PlainText') id!: string;
   /** `activate` or `deactivate`. */
-  @Body() @Field('text') action!: string;
+  @Body() @Field('leyyo.core.PlainText') action!: string;
   /**
    * ISO 8601.
    * @see ISO 8601
    */
-  @Body() @Field('text') at!: string;
-  @Body() @Field('text | undefined') reason?: string;
+  @Body() @Field('leyyo.core.PlainText') at!: string;
+  @Body() @Field('leyyo.core.PlainText | undefined') reason?: string;
 }
 
 /** A timed change of a job, by its id. */
 export class ChangePath {
-  @Path() @Field('text') job!: string;
-  @Path() @Field('text') changeId!: string;
+  @Path() @Field('leyyo.core.PlainText') job!: string;
+  @Path() @Field('leyyo.core.PlainText') changeId!: string;
 }
 
 /** Cancels a run. */
 export class CancelRunInput {
-  @Path() @Field('text') runId!: string;
-  @Body() @Field('text | undefined') reason?: string;
+  @Path() @Field('leyyo.core.PlainText') runId!: string;
+  @Body() @Field('leyyo.core.PlainText | undefined') reason?: string;
 }
 
 /** Stops or starts every job of the service. */
 export class AllJobsInput {
-  @Body() @Field('text | undefined') reason?: string;
+  @Body() @Field('leyyo.core.PlainText | undefined') reason?: string;
 }
 
 /** The events of the runs, of every job or of one. */
 export class SchedulerEventsQuery {
-  @Query() @Field('text | undefined') job?: string;
+  @Query() @Field('leyyo.core.PlainText | undefined') job?: string;
   /** The id of the last event the client got, when it connects again. */
-  @Header('Last-Event-ID') @Field('text | undefined') lastEventId?: string;
+  @Header('Last-Event-ID') @Field('leyyo.core.PlainText | undefined') lastEventId?: string;
 }
 
 /** The answer to a trigger: the id of the run that started. */

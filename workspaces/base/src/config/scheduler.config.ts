@@ -34,20 +34,20 @@ export class SchedulerConfig {
    * `SCHEDULER_MAX_CONCURRENCY`: the most runs of the process at once; a due run waits for a
    * place. No limit when unset.
    */
-  @Field('integer | undefined') maxConcurrency: number | undefined;
+  @Field('leyyo.core.Integer | undefined') maxConcurrency: number | undefined;
   /** `SCHEDULER_SHUTDOWN_WAIT_MS`: how long a drain waits for the running runs; 30 000. */
-  @Field('integer') shutdownWaitMs = 30_000;
+  @Field('leyyo.core.Integer') shutdownWaitMs = 30_000;
   /**
    * `SCHEDULER_CLOSE_TIMEOUT_MS`: how long a drain waits for each command channel and extension
    * to stop; 10 000.
    */
-  @Field('integer') closeTimeoutMs = 10_000;
+  @Field('leyyo.core.Integer') closeTimeoutMs = 10_000;
   /**
    * `SCHEDULER_OPEN_TIMEOUT_MS`: how long the start waits for each command channel of a transport
    * to be consumed and each extension to open; 30 000. One that takes longer is logged and the
    * start goes on without waiting for it; `0` waits without a limit.
    */
-  @Field('integer') openTimeoutMs = 30_000;
+  @Field('leyyo.core.Integer') openTimeoutMs = 30_000;
   /** `SCHEDULER_HEARTBEAT_MS`: how often a running run writes its heartbeat and progress; 10 000. */
-  @Field('integer') heartbeatMs = 10_000;
+  @Field('leyyo.core.Integer') heartbeatMs = 10_000;
 }

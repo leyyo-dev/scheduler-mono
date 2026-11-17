@@ -21,9 +21,9 @@ export interface CronCallFields {
 export const cronCall: AslRuleSet<CronCallFields> = defineAslRules<CronCallFields>(
   'leyyo.scheduler.CronCall',
   {
-    job: { type: 'text', kinds: ['cron'] },
-    runId: { type: 'text', kinds: ['cron'] },
-    attempt: { type: 'integer', kinds: ['cron'] },
-    scheduledAt: { type: 'text', kinds: ['cron'] },
+    job: { type: 'leyyo.core.PlainText', kinds: ['cron'] },
+    runId: { type: 'leyyo.core.PlainText', kinds: ['cron'] },
+    attempt: { type: 'leyyo.core.Integer', kinds: ['cron'] },
+    scheduledAt: { type: 'leyyo.core.PlainText', kinds: ['cron'] },
   },
 );
