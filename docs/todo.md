@@ -17,3 +17,10 @@ Postponed on 2026-11-06 while designing (see `design.md`).
 - [10][low] **Hooks: `request` of a transport** (2026-11-08, `design.md` sections 7 and 8): the
   commands come only through `consume`; `request` is not used (no command needs an answer back
   yet).
+
+## From the notes (user, 2026-11-17)
+
+- [14][mid] **A final catch on the background chains**: `void this._run(...)`
+  (`base/src/scheduler.ts` near 504, 525, 534, 537, 860, 1802, 1858, 1870) rejects when `_open()`
+  fails (the store, an extension) and ends the process. Also `http/src/run-feed.ts` near 236:
+  overlapping polls (no in-flight guard) and no cap on SSE streams (audit 3, C5, R2).
