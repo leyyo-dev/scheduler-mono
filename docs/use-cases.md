@@ -1,0 +1,369 @@
+# Use cases
+
+The reasons behind features, written down when they were decided, so the examples, the tutorials
+and the getting-started guide (Phase 6 of leyyo/common-mono's `todo.md`) can tell the story behind
+each API. One section per feature: the situation, what NestJS does, what Leyyo offers, what it
+brings to a team, and why it is shaped this way.
+
+## One run per scheduled time across pods (2026-11-06)
+
+**Situation.** The nightly invoice job runs at 03:00. The service has three pods, so the invoices
+go out three times. The team adds a Redis lock; one night Redis restarts during the run and the
+lock is gone.
+
+**In NestJS.** `@nestjs/schedule` runs every `@Cron` method on every pod; the docs leave the lock
+to the team. The usual ways out are a hand-written lock, or moving the job to a BullMQ repeatable
+job (`@nestjs/bullmq`), which runs once per time but turns a scheduled method into a queue, a
+producer and a processor.
+
+**What Leyyo offers.** A job stays a class with `@Scheduler`. Plugging in a store makes each
+scheduled time run once, whichever pod sees it first:
+
+```ts
+@Scheduler({ pattern: '0 3 * * *', description: 'Sends the due invoices' })
+export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
+  override async run(ctx: SchedulerContext): Promise<{ sent: number }> { ... }
+}
+
+CronerProvider.create()
+  .scheduler({ store: sqlSchedulerStore('billing') }) // or documentSchedulerStore('main')
+  .attach();
+```
+
+**What it brings.**
+
+- Scaling a service out never runs a job twice; nothing to write for it.
+- The claim lives in the database the service already has (PostgreSQL, SQLite, Couchbase,
+  MongoDB, ...), never in a cache.
+- `shouldRunOnStart` runs a job once per deploy with a store: three pods of one version run it
+  once.
+- Without a store the same code runs in one process, with the runs kept in memory: good for local
+  work and tests.
+
+**Why it is shaped this way.** The id of a scheduled run is a UUID v5 of the job and its time, so
+every pod computes the same id and the first insert wins (`INSERT ... ON CONFLICT DO NOTHING` in
+SQL, `insert` failing on a taken key in a document store). Redis is not used: it is a cache only,
+and a restart would lose the claim. The default guarantee is at most once per time.
+
+## A job that must not overlap, across pods (2026-11-06)
+
+**Situation.** A job sometimes runs longer than its interval. The next run starts on another pod
+while the first is still going, and both process the same records.
+
+**In NestJS.** `@nestjs/schedule` knows only its own process; a running flag in memory does not
+see the other pods.
+
+**What Leyyo offers.** A job does not overlap unless it says `canOverlap: true`. With a store the
+claim looks for a running run of the job with a fresh heartbeat on any pod and records the new run
+as `skipped` (`overlap`).
+
+**What it brings.**
+
+- No two runs of a job at once in the whole service, with a skipped record that says why.
+- On SQL it is one conditional upsert, so of two pods exactly one runs. On a document store two
+  different times of one job claimed at the same moment may both run; the README says so.
+
+## History, progress and errors of each run (2026-11-06)
+
+**Situation.** The job "ran" last night, but did it send all invoices? Which ones failed? The only
+answer is in the logs of one pod, if they are still there.
+
+**In NestJS.** `@nestjs/schedule` keeps no history. With BullMQ repeatable jobs a team gets job
+states and can add `bull-board` for a view; progress per item and a "partial" result are code of
+its own.
+
+**What Leyyo offers.** Every run is a record (status, trigger, times, pod, progress, errors,
+result) in the store. The job writes its progress and the errors of single items:
+
+```ts
+@Scheduler({ pattern: '0 3 * * *', onError: 'continue' })
+export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
+  override async run(ctx: SchedulerContext): Promise<{ sent: number }> {
+    let sent = 0;
+    for (const [index, invoice] of invoices.entries()) {
+      if (ctx.signal.aborted) break;
+      ctx.setProgress({ current: index + 1, total: invoices.length, key: invoice.id });
+      try {
+        await send(invoice);
+        sent++;
+      } catch (e) {
+        ctx.addError(e, { ref: invoice.id });
+      }
+    }
+    return { sent };
+  }
+}
+```
+
+**What it brings.**
+
+- `scheduler.history(Job, { limit, offset })` and `scheduler.state(Job)` answer what ran, where and
+  how it ended, for every pod.
+- A run with item errors ends `partial` with `onError: 'continue'`, or `failed` at the first one
+  with the default `stop`.
+- The progress is written on the heartbeat, so a panel sees where a long run is.
+
+## Taking over a dead pod's run and resuming where it stopped (2026-11-13)
+
+**Situation.** A pod is killed in the middle of a two-hour import. The run is lost until the next
+day, or, if it is restarted by hand, it starts again from the first record.
+
+**In NestJS.** Nothing for `@nestjs/schedule`. BullMQ moves a stalled job back to the queue, but
+going on from the last processed item is the job's own bookkeeping.
+
+**What Leyyo offers.** Two options, each only when the job asks for it:
+
+```ts
+@Scheduler({ pattern: '0 3 * * *', delivery: 'at-least-once', canResume: true })
+export class ImportScheduler extends BaseScheduler<{ imported: number }> {
+  override async run(ctx: SchedulerContext): Promise<{ imported: number }> {
+    const after = ctx.previous?.progress?.key; // the last record of the run that did not finish
+    ...
+  }
+}
+```
+
+**What it brings.**
+
+- `delivery: 'at-least-once'`: a run whose pod stopped beating for 3 heartbeats is taken over by
+  another pod (the old record becomes `taken-over`, the new run has the trigger `takeover`).
+- `canResume: true`: the run gets the previous unfinished run in `ctx.previous`, with the `key` the
+  job wrote, and goes on from there.
+- A run that loses its lease (the store took no heartbeat for two beats) has its `ctx.signal`
+  aborted with `RunLeaseLostError`, so two pods do not work on it at once.
+
+**Why it is shaped this way.** At most once stays the default: only a job that may run twice asks
+for at-least-once, and it needs a store the pods share (with the store in memory it is a
+developer error at start).
+
+## A time missed while no pod ran (decided 2026-11-06, built 2026-11-13)
+
+**Situation.** A deploy took the service down from 02:55 to 03:10. The 03:00 run never happened,
+and nobody noticed until the customers did.
+
+**In NestJS.** `@nestjs/schedule` skips the time silently.
+
+**What Leyyo offers.** `misfirePolicy: 'run-once'`: at start the latest missed time of the pattern
+runs once, with the trigger `misfire` and the id of that time's scheduled run, so one pod runs it
+and a time that did run is not run again.
+
+**What it brings.**
+
+- A deploy, a crash or a scale to zero does not drop a daily job.
+- The start fails when the setup cannot do it (`leyyo.scheduler.run-once-without-store`,
+  `leyyo.scheduler.run-once-not-supported`), instead of silently skipping.
+
+**Why it is shaped this way.** It needs a shared store that keeps the last planned time and a
+timing provider that can tell the times of a pattern (croner; node-cron within 31 days). Skipping
+stays the default, as most jobs do not want an old run.
+
+## Timeout, cancel, manual runs with a payload, dry runs (2026-11-06)
+
+**Situation.** A job hangs and holds its place forever. Support wants to run it now, for one
+customer, or see what it would do without writing anything.
+
+**In NestJS.** `@nestjs/schedule` has no timeout or cancel; a manual run is a controller the team
+writes that calls the method, outside the job's context.
+
+**What Leyyo offers.** `timeoutMs` and `scheduler.cancel(runId)` abort `ctx.signal` (the run ends
+`timeout` or `cancelled`); `scheduler.trigger` runs a job now, with a payload and a dry-run flag:
+
+```ts
+const { runId, finished } = scheduler.trigger(InvoiceScheduler, {
+  payload: { customerId: 'c-1' },
+  isDryRun: true, // only for a job with canDryRun; otherwise DryRunRefusedError
+  by: 'support@acme',
+});
+```
+
+**What it brings.**
+
+- A manual run is a recorded run like the others, with `triggeredBy`.
+- A dry run is refused for a job that did not declare `canDryRun`, so it never writes by surprise.
+- A timed-out run keeps its place until its job returns, so no second run starts beside it.
+
+## Pausing, switching off and stopping jobs from outside (2026-11-06)
+
+**Situation.** A partner's API is down for maintenance tonight. The sync job should pause from 22:00
+to 06:00, on every pod, and stay paused if a pod restarts.
+
+**In NestJS.** `SchedulerRegistry` can stop a cron job, in one process and until it restarts. The
+other pods and a durable pause are code of the team's own.
+
+**What Leyyo offers.** The job's control is kept apart from its declaration and stored:
+`pause` / `resume`, `disable` / `enable`, `stopAll` / `startAll`, and timed changes that hold
+while the central server is down:
+
+```ts
+await scheduler.pause(SyncScheduler, {
+  reason: 'partner maintenance',
+  from: new Date('2026-11-17T22:00:00Z'),
+  until: new Date('2026-11-18T06:00:00Z'),
+});
+```
+
+**What it brings.**
+
+- With a store the control is durable and shared; every pod reads it before each run.
+- Skipped runs are recorded with the reason (`paused`, `disabled`, `stopped`).
+- The code still wins: a job whose `isEnabled` is `false` is never timed, and `enable` does not
+  change it.
+- A due timed change is claimed in the store, so the hooks hear `applied` once, not once per pod.
+
+## Remote control over HTTP, never open, with a live feed (2026-11-06)
+
+**Situation.** Operations want a panel: list the jobs, see the runs live, trigger, pause, cancel.
+
+**In NestJS.** The team writes the controller over `SchedulerRegistry`, the history, the guard and
+the live updates itself.
+
+**What Leyyo offers.** `httpSchedulerApi` opens the endpoints of `SchedulerApi` under
+`/leyyo/scheduler/...`, only when the setup asks for them, and only with `authorize`:
+
+```ts
+CronerProvider.create()
+  .scheduler({
+    extensions: [httpSchedulerApi({ authorize: (call, ctx) => ctx.find(AUTH_SCHEME) === 'jwt' })],
+  })
+  .attach();
+```
+
+**What it brings.**
+
+- Jobs, state, paged history, trigger, pause, resume, enable, disable, timed changes, cancel,
+  clear, stop-all and start-all, without a line of controller code.
+- `GET /leyyo/scheduler/events` streams the runs of every pod as server-sent events, read from the
+  store while a client listens.
+- Who did it is the authenticated caller (the `sub` of its claims), never a field of the body.
+- Another service calls the endpoints with `@Remote`, extending `SchedulerApi`.
+
+**Why it is shaped this way.** The routes stop and start every job of a service, so `authorize` is
+required (`leyyo.scheduler.http.no-authorize` without it); a service that trusts every caller
+writes `authorize: () => true` and says so.
+
+## Commands over a broker or a hook, aimed at one service and signed (2026-11-08, 2026-11-15)
+
+**Situation.** A central manager controls the jobs of twenty services. Over HTTP it would need the
+address of every pod; a pause must reach all of them, a trigger only one.
+
+**In NestJS.** Nothing; a team would build its own topics and consumers.
+
+**What Leyyo offers.** `brokerSchedulerCommands('events')` (or a hook transport attached with
+`scheduler.hook(transport)`) takes the commands on `scheduler.trigger-job`, `pause-job`, ...,
+`stop-all`. A trigger and a clear go to one pod of each service, the other commands to every pod.
+
+```ts
+CronerProvider.create()
+  .scheduler({ extensions: [brokerSchedulerCommands('events')] })
+  .attach();
+```
+
+**What it brings.**
+
+- Every path (HTTP, broker, hook transport) runs through the same `scheduler.commands`.
+- A command names its `service`; `stop-all`, `start-all` and `trigger-job` without one are dropped
+  with a warning, so `stop-all {}` cannot stop the jobs of every service on the topic.
+- With `HUB_VERIFY_KEY` set only commands the central application signed (Ed25519,
+  `hubSigning`) run; unsigned, changed, expired or replayed ones are dropped.
+
+**Why it is shaped this way.** A broker carries no caller: without a key whoever can publish on the
+topics is trusted, and a trigger's payload reaches the job unchecked, so a job that takes one
+checks it.
+
+## Hooks and metrics for every run (2026-11-08)
+
+**Situation.** A team wants an alert when the invoice job fails, and a dashboard of run durations.
+
+**In NestJS.** Code in each job, or a wrapper; metrics through a community package such as
+`@willsoto/nestjs-prometheus`, wired by hand.
+
+**What Leyyo offers.** `scheduler.hook(...)` hears `announced`, `started`, `progressed`,
+`finished`, `beat`, `controlChanged` and `drained`; the metrics `scheduler_runs_total{job, status}`,
+`scheduler_run_duration_seconds{job}` and `scheduler_run_errors_total{job, name}` appear once
+`@leyyo/app-infra` is imported.
+
+```ts
+scheduler.hook({ finished: (run) => alerts.check(run) }); // never blocks the run
+scheduler.hook(transport, { keepsHistory: true }); // a server of your own keeps the history
+```
+
+**What it brings.**
+
+- A central server builds a registry of every job from `announced` and follows every run.
+- A failing hook never fails a run; it is logged and dropped.
+- `SchedulerHost` reports its drain budget to the core, so the shutdown of `@leyyo/app-infra` warns
+  when its force exit would cut the jobs short.
+
+## Kubernetes times the jobs: the one job mode (2026-11-13)
+
+**Situation.** A heavy monthly report eats the memory of the API pods while they serve traffic.
+The team wants it in its own pod, started by a Kubernetes CronJob, from the same image.
+
+**In NestJS.** A second entry point, often with the community package `nest-commander`, and the
+history, the claim and the controls are lost on that path.
+
+**What Leyyo offers.** `K8sCronJobProvider` times nothing in the process. A CronJob starts the
+image with `LEYYO_TASK=scheduler.run-job` and the job's FQN; the application starts without
+serving, runs the job through `scheduler.runDue(job, scheduledAt)`, records it and exits:
+
+```ts
+K8sCronJobProvider.create()
+  .scheduler({ store: sqlSchedulerStore('main') })
+  .attach();
+```
+
+**What it brings.**
+
+- Heavy jobs leave the API pods; the API pods still take manual triggers and the remote control.
+- The run is claimed in the store, so a time Kubernetes starts twice in the same minute runs once,
+  and a paused or disabled job is skipped.
+- A failed run fails the task, so the pod exits with an error and the Job is marked failed.
+- Patterns are checked at start against what a CronJob accepts (no seconds, the CronJob's
+  `timeZone`).
+
+**Why it is shaped this way.** A pod cannot read the time its CronJob scheduled, so a run without a
+time is the one of the minute the pod started; `concurrencyPolicy: Forbid` keeps two pods of a
+CronJob apart. `misfirePolicy: 'run-once'` is refused here: missed times are the CronJob's
+`startingDeadlineSeconds`.
+
+## The CronJob yaml from the code (planned, todo [8])
+
+**Situation.** The CronJob yaml repeats what the code already says (the pattern, the time zone, the
+job's FQN), and the two drift apart.
+
+**What is planned.** `leyyo generate` in leyyo/cli-mono writes the CronJob yaml from the `jobs` of
+`K8sCronJobProvider`: schedule, `timeZone`, `LEYYO_TASK`, `LEYYO_TASK_ARGS`,
+`concurrencyPolicy: Forbid`, `startingDeadlineSeconds`, `backoffLimit`. It depends on the Helm
+chart of the devops topic.
+
+**In NestJS.** Nothing generates it; the yaml is written by hand.
+
+## Testing a job without waiting for its time (2026-11-06)
+
+**Situation.** A test of a nightly job should not wait until 03:00 or need a database.
+
+**In NestJS.** A test calls the method directly, outside the scheduler, with no context, progress
+or error handling.
+
+**What Leyyo offers.** `@leyyo/scheduler/testing`: `schedulerTesting.run(Job, { payload })` runs a
+job at once through the engine and returns its run record; `ManualSchedulerProvider` makes a job
+due when a test calls `tick(id, at)`; the memory store needs no database, and `schedulerSuite` is
+the shared suite every timing provider passes.
+
+```ts
+const run = await schedulerTesting.run(InvoiceScheduler, { payload: { customerId: 'c-1' } });
+```
+
+**What it brings.**
+
+- The test runs the same path as production: context, progress, errors, status.
+- A new timing provider proves itself against the same suite.
+
+## At parity with NestJS
+
+- `@Scheduler` with a cron pattern and a time zone, timed in the process by croner
+  (`@leyyo/scheduler-croner`, with seconds) or node-cron (`@leyyo/scheduler-node-cron`):
+  `@nestjs/schedule` has the same with `@Cron`. Leyyo's difference starts once a store, a broker or
+  the HTTP plug is added.
+- Repeatable jobs inside a queue (BullMQ `repeat`, through `@nestjs/bullmq`): Leyyo keeps them in
+  the scheduler instead; here NestJS with BullMQ is closer to the queue.

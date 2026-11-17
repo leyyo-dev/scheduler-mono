@@ -24,3 +24,10 @@ Postponed on 2026-11-06 while designing (see `design.md`).
   (`base/src/scheduler.ts` near 504, 525, 534, 537, 860, 1802, 1858, 1870) rejects when `_open()`
   fails (the store, an extension) and ends the process. Also `http/src/run-feed.ts` near 236:
   overlapping polls (no in-flight guard) and no cap on SSE streams (audit 3, C5, R2).
+
+## Docs out of date (user, 2026-11-17)
+
+Found while writing `docs/use-cases.md`; the code is right, the docs follow it.
+
+- [15][mid] The "Hooks" section of `workspaces/broker/README.md` has a sentence that does not parse.
+- [16][mid] `docs/design.md` still says "draft ... no code yet"; every package is built.
