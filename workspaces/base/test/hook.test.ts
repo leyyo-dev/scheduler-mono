@@ -37,6 +37,16 @@ class StepScheduler extends BaseScheduler {
   }
 }
 
+/** Reports a progress that is not JSON (a bigint cast in), then works over a few heartbeats. */
+@Scheduler()
+class BigProgressScheduler extends BaseScheduler {
+  override async run(ctx: SchedulerContext): Promise<{ done: boolean }> {
+    ctx.setProgress({ current: 1n } as unknown as { current: number });
+    await testTool.settle(70);
+    return { done: true };
+  }
+}
+
 /** Every event a hook object heard, by event. */
 const recordingHook = (): Required<SchedulerHook> & { events: [string, unknown][] } => {
   const events: [string, unknown][] = [];
@@ -59,7 +69,7 @@ const recordingHook = (): Required<SchedulerHook> & { events: [string, unknown][
 
 const start = async (heartbeatMs = 20): Promise<ManualSchedulerProvider> => {
   const fake = ManualSchedulerProvider.create().scheduler({ heartbeatMs }).attach();
-  scheduler.mount({ jobs: [HourlyScheduler, StepScheduler] });
+  scheduler.mount({ jobs: [HourlyScheduler, StepScheduler, BigProgressScheduler] });
   await scheduler.start();
   return fake;
 };
@@ -191,6 +201,19 @@ describe('[8.1] events', () => {
     testMatch.same(
       finished.map((r) => `${r.status}:${r.skipReason ?? ''}`),
       ['skipped:stopped'],
+    );
+  });
+
+  test('[8.1.7] a progress that is not JSON never ends the heartbeat or the process', async () => {
+    const hook = recordingHook();
+    scheduler.hook(hook);
+    await start();
+    await schedulerTesting.run(BigProgressScheduler);
+    const finished = hook.events.find(([n]) => n === 'finished')?.[1] as RunRecord;
+    testMatch.like(finished, { job: 'BigProgressScheduler', status: 'success' });
+    assert.equal(
+      hook.events.some(([n]) => n === 'progressed'),
+      false,
     );
   });
 });

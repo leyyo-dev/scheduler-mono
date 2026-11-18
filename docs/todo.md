@@ -20,10 +20,9 @@ Postponed on 2026-11-06 while designing (see `design.md`).
 
 ## From the notes (user, 2026-11-17)
 
-- [14][mid] **A final catch on the background chains**: `void this._run(...)`
-  (`base/src/scheduler.ts` near 504, 525, 534, 537, 860, 1802, 1858, 1870) rejects when `_open()`
-  fails (the store, an extension) and ends the process. Also `http/src/run-feed.ts` near 236:
-  overlapping polls (no in-flight guard) and no cap on SSE streams (audit 3, C5, R2).
+- [14][mid] **Overlapping polls of the run feed**: `http/src/run-feed.ts` near 236 starts a poll
+  while one is running (no in-flight guard), and the SSE streams have no cap (audit 3, C5, R2).
+  The background run chains got their final catch 2026-11-18.
 
 ## Docs out of date (user, 2026-11-17)
 

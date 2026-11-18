@@ -522,7 +522,10 @@ export class SchedulerEngine {
             pattern: job.pattern,
             timezone: job.timezone,
             due: (at) => {
-              void this._run(job, 'schedule', toSecond(at), runIds.scheduled(job.id, toSecond(at)));
+              this._detach(
+                this._run(job, 'schedule', toSecond(at), runIds.scheduled(job.id, toSecond(at))),
+                job,
+              );
             },
           });
         }
@@ -531,10 +534,10 @@ export class SchedulerEngine {
     }
     for (const job of this._jobs.values()) {
       if (job.isEnabled && job.options.shouldRunOnStart === true) {
-        void this._run(job, 'start', toSecond(new Date()), this._startId(job));
+        this._detach(this._run(job, 'start', toSecond(new Date()), this._startId(job)), job);
       }
       if (job.isEnabled && job.options.misfirePolicy === 'run-once') {
-        void this._runMissed(job);
+        this._detach(this._runMissed(job), job);
       }
     }
   }
@@ -1799,13 +1802,36 @@ export class SchedulerEngine {
           continue;
         }
         this._takingOver.add(old.runId);
-        void this._run(job, 'takeover', old.scheduledAt, runIds.takeover(old.runId), {
-          takeover: old,
-          ...(old.payload === undefined ? {} : { payload: old.payload }),
-        }).finally(() => {
-          this._takingOver.delete(old.runId);
-        });
+        this._detach(
+          this._run(job, 'takeover', old.scheduledAt, runIds.takeover(old.runId), {
+            takeover: old,
+            ...(old.payload === undefined ? {} : { payload: old.payload }),
+          }).finally(() => {
+            this._takingOver.delete(old.runId);
+          }),
+          job,
+        );
       }
+    }
+  }
+
+  /**
+   * A run started in the background (a timer, the start, a takeover): it rejects only when the
+   * scheduler cannot open (its store, an extension), so that run fails and is logged, never the
+   * process.
+   */
+  private _detach(running: Promise<unknown>, job: { readonly id: string }): void {
+    running.catch((e: unknown) => {
+      log.error('a run could not start', e, { job: job.id });
+    });
+  }
+
+  /** The progress as text, to tell a change; `undefined` for one that is not JSON (a bigint). */
+  private _shownProgress(progress: SchedulerProgress): string | undefined {
+    try {
+      return JSON.stringify(progress);
+    } catch {
+      return undefined;
     }
   }
 
@@ -2054,7 +2080,7 @@ export class SchedulerEngine {
         ...(progress === undefined ? {} : { progress }),
       };
       record = run.record;
-      const shown = progress === undefined ? undefined : JSON.stringify(progress);
+      const shown = progress === undefined ? undefined : this._shownProgress(progress);
       if (shown !== undefined && shown !== run.lastProgress) {
         run.lastProgress = shown;
         this._emit('progressed', () => record);
