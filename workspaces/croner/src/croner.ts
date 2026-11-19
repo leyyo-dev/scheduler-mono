@@ -7,6 +7,8 @@ import {
   type SchedulerSetupOptions,
 } from '@leyyo/scheduler';
 
+const log = logger.named('leyyo.scheduler.CronerProvider');
+
 /** croner's options that Leyyo owns; given ones are overridden and warned about. */
 const OWNED: readonly (keyof CronOptions)[] = ['timezone', 'protect', 'paused', 'name', 'catch'];
 
@@ -47,9 +49,7 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
     super('croner', name, options.scheduler);
     const given = OWNED.filter((key) => options.croner?.[key] !== undefined);
     if (given.length > 0) {
-      logger
-        .named('leyyo.scheduler.CronerProvider')
-        .warn('croner options are overridden by the leyyo scheduler', { options: given });
+      log.warn('croner options are overridden by the leyyo scheduler', { options: given });
     }
     this._options = Object.fromEntries(
       Object.entries(options.croner ?? {}).filter(

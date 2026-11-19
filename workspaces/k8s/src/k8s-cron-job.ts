@@ -6,6 +6,8 @@ import {
   type SchedulerSetupOptions,
 } from '@leyyo/scheduler';
 
+const log = logger.named('leyyo.scheduler.K8sCronJobProvider');
+
 /** The descriptors Kubernetes takes in place of the five fields. */
 const DESCRIPTORS: ReadonlySet<string> = new Set([
   '@yearly',
@@ -107,9 +109,7 @@ export class K8sCronJobProvider extends SchedulerProvider<undefined> {
 
   /** Times nothing: Kubernetes starts a pod per due time. */
   start(): void {
-    logger
-      .named('leyyo.scheduler.K8sCronJobProvider')
-      .debug('jobs are timed by Kubernetes CronJobs', { jobs: [...this._jobs.keys()] });
+    log.debug('jobs are timed by Kubernetes CronJobs', { jobs: [...this._jobs.keys()] });
   }
 
   /** Nothing to stop. */

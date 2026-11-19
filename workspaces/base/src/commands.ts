@@ -218,7 +218,7 @@ export const SCHEDULER_TARGETED_CHANNELS: ReadonlySet<string> = new Set([
 /** How often a refused command is warned about per channel and reason, at most. */
 const REFUSED_WARN_MS = 60_000;
 
-const log = logger.named('leyyo.scheduler.commands');
+const log = logger.named('leyyo.scheduler.SchedulerCommandRouter');
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 

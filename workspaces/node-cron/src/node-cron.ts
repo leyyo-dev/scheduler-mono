@@ -7,6 +7,8 @@ import {
   type SchedulerSetupOptions,
 } from '@leyyo/scheduler';
 
+const log = logger.named('leyyo.scheduler.NodeCronProvider');
+
 /** node-cron's options that Leyyo owns; given ones are overridden and warned about. */
 const OWNED: readonly (keyof TaskOptions)[] = [
   'timezone',
@@ -59,7 +61,6 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
 
   protected constructor(name: string | undefined, options: Readonly<NodeCronSetupOptions>) {
     super('node-cron', name, options.scheduler);
-    const log = logger.named('leyyo.scheduler.NodeCronProvider');
     const given = OWNED.filter((key) => options.nodeCron?.[key] !== undefined);
     if (given.length > 0) {
       log.warn('node-cron options are overridden by the leyyo scheduler', { options: given });
