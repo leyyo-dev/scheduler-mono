@@ -5,6 +5,7 @@ import { testTool, type RecordingInfra } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   Scheduler,
+  scheduler,
   SchedulerHost,
   schedulerMetrics,
   type SchedulerContext,
@@ -21,6 +22,28 @@ class MeteredScheduler extends BaseScheduler<{ sent: number }, { isBroken?: bool
     return Promise.resolve({ sent: 1 });
   }
 }
+
+/** The stock of the Velo branches, synced one item at a time (site card drain-time). */
+const stock = {
+  async syncNext(): Promise<number> {
+    await testTool.settle(5);
+    return 1;
+  },
+};
+
+// leyyo-sample-start: scheduler#1
+@Scheduler({ pattern: '*/15 * * * *' })
+export class StockSyncScheduler extends BaseScheduler<{ synced: number }> {
+  override async run(ctx: SchedulerContext): Promise<{ synced: number }> {
+    // stops when ctx.signal is aborted at shutdown
+    let synced = 0;
+    while (!ctx.signal.aborted) {
+      synced += await stock.syncNext();
+    }
+    return { synced };
+  }
+}
+// leyyo-sample-end
 
 afterEach(async () => {
   schedulerMetrics.$testReset();
@@ -74,5 +97,21 @@ describe('[6.2] drain needs', () => {
     } finally {
       await host.stop();
     }
+  });
+
+  test('[6.2.2] a job that listens to its signal ends at the drain; the drain need is told at start (site card drain-time)', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
+    const host = new SchedulerHost();
+    await host.start();
+    assert.equal(infra.needs.get('scheduler'), scheduler.drainBudgetMs);
+    assert.ok(scheduler.drainBudgetMs >= 1_000);
+    const run = scheduler.trigger(StockSyncScheduler);
+    await testTool.settle(30);
+    await host.stop();
+    const record = await run.finished;
+    assert.equal(record.status, 'success');
+    assert.ok(Number(record.result?.['synced']) > 0);
   });
 });
