@@ -1,4 +1,4 @@
-// samet-define:literal
+// leyyo-define:literal
 const ITEMS = ['at-most-once', 'at-least-once'] as const;
 /**
  * What a scheduled run promises: at most once (the default; a run whose pod died stays stuck), or

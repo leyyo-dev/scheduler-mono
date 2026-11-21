@@ -1,4 +1,4 @@
-// samet-define:literal
+// leyyo-define:literal
 const ITEMS = ['state', 'started', 'progressed', 'finished'] as const;
 /**
  * What an event of the scheduler's event stream says of a run: `state` (where the newest run of

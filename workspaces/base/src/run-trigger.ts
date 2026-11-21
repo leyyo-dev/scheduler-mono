@@ -1,4 +1,4 @@
-// samet-define:literal
+// leyyo-define:literal
 const ITEMS = ['schedule', 'start', 'manual', 'takeover', 'misfire'] as const;
 /**
  * What started a run: its pattern, the start of the application, a call (`scheduler.trigger`),

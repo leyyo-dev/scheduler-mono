@@ -1,4 +1,4 @@
-// samet-define:literal
+// leyyo-define:literal
 const ITEMS = ['skip', 'run-once'] as const;
 /**
  * What happens to a time of the pattern missed while no pod ran the job: skipped, or the latest
