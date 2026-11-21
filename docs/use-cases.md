@@ -172,7 +172,7 @@ writes that calls the method, outside the job's context.
 const { runId, finished } = scheduler.trigger(InvoiceScheduler, {
   payload: { customerId: 'c-1' },
   isDryRun: true, // only for a job with canDryRun; otherwise DryRunRefusedError
-  by: 'support@acme',
+  by: 'support@velo.example',
 });
 ```
 
