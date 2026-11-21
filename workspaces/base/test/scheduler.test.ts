@@ -906,15 +906,22 @@ describe('[1.10] draining and opening', () => {
     await scheduler.drain();
     assert.ok(performance.now() - started < 500);
     testMatch.like((await finished).result, { aborted: true });
-    testMatch.like(lines.find((l) => l.message === 'extension not closed: timed out')?.fields, {
-      extension: 'stuck-extension',
-      timeoutMs: 30,
-    });
+    testMatch.like(
+      lines.find(
+        (l) =>
+          l.message === 'a close step timed out' && l.fields?.['step'] === 'extension not closed',
+      )?.fields,
+      {
+        extension: 'stuck-extension',
+        timeoutMs: 30,
+      },
+    );
     assert.ok(
       lines.some(
         (l) =>
-          l.message === 'a command channel not stopped: timed out' &&
-          typeof l.fields?.['channel'] === 'string',
+          l.message === 'a close step timed out' &&
+          l.fields?.['step'] === 'a command channel not stopped' &&
+          typeof l.fields['channel'] === 'string',
       ),
     );
   });

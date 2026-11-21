@@ -1099,7 +1099,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         }),
       ]);
       if (result === 'timeout') {
-        log.warn(`${message}: timed out`, { ...fields, timeoutMs });
+        log.warn('a close step timed out', { ...fields, step: message, timeoutMs });
       }
     } catch (e) {
       log.warn(message, e, fields);
