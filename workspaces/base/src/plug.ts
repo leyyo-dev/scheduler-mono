@@ -23,20 +23,16 @@ export interface PlugKind<T> {
   /** Whether a value is an object of the kind. */
   is(value: unknown): value is T;
 }
-
 /**
  * Resolves a `PlugRef`: plug packages call it from their `open()` for a name, a token or an
  * object, and at every use for a function (`isFactory`).
  */
-class PlugResolver {
+interface PlugResolver {
   /**
    * Whether the reference is a function, resolved at every use: the plug then resolves nothing at
    * start, and checks each object the function gives the first time it sees it.
    */
-  isFactory<T>(ref: PlugRef<T>, spec: PlugKind<T>): ref is PlugFactory<T> {
-    return typeof ref === 'function' && !spec.is(ref);
-  }
-
+  isFactory<T>(ref: PlugRef<T>, spec: PlugKind<T>): ref is PlugFactory<T>;
   /**
    * The object a reference stands for; a function is called now, and what it gives is resolved
    * as a name, a token or an object.
@@ -44,6 +40,14 @@ class PlugResolver {
    * `leyyo.scheduler.plug-wrong-kind` for a token or an object of another kind, also when a
    * function gives one or gives another function.
    */
+  resolve<T>(ref: PlugRef<T>, spec: PlugKind<T>): T;
+}
+
+class PlugResolverImpl implements PlugResolver {
+  isFactory<T>(ref: PlugRef<T>, spec: PlugKind<T>): ref is PlugFactory<T> {
+    return typeof ref === 'function' && !spec.is(ref);
+  }
+
   resolve<T>(ref: PlugRef<T>, spec: PlugKind<T>): T {
     if (this.isFactory(ref, spec)) {
       const given = ref();
@@ -90,4 +94,4 @@ class PlugResolver {
 }
 
 /** Resolves the plugs of the scheduler: `plugs.resolve(ref, { kind, find, is })`. */
-export const plugs = new PlugResolver();
+export const plugs: PlugResolver = new PlugResolverImpl();

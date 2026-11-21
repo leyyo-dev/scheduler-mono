@@ -12,10 +12,13 @@ export interface StoredControlParts {
   readonly stopped?: StoredValue<JobSwitch> | undefined;
   readonly changes?: readonly StoredValue<JobChange>[] | undefined;
 }
-
 /** Turns the JSON parts of a stored control back into a `JobControl`, for every store. */
-class StoredControlCodec {
+export interface StoredControlCodec {
   /** The control of the stored parts, with `Date`s; parts that are missing stay out. */
+  fromStored(stored: StoredControlParts): JobControl;
+}
+
+class StoredControlCodecImpl implements StoredControlCodec {
   fromStored(stored: StoredControlParts): JobControl {
     const { pause, disabled, stopped, changes } = stored;
     return {
@@ -56,4 +59,4 @@ class StoredControlCodec {
 }
 
 /** Turns stored controls back into `JobControl`s: `storedControlCodec.fromStored(parts)`. */
-export const storedControlCodec = new StoredControlCodec();
+export const storedControlCodec: StoredControlCodec = new StoredControlCodecImpl();

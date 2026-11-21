@@ -360,7 +360,6 @@ export class SchedulerCommandsImpl implements SchedulerCommands {
     return time;
   }
 }
-
 /**
  * Runs the data of a command channel through `SchedulerCommands`: what a transport consumes and
  * what the broker plug takes. The signature is checked first, as the hub checks its downstream
@@ -370,10 +369,7 @@ export class SchedulerCommandsImpl implements SchedulerCommands {
  * one are dropped; malformed data is dropped with a warning; a job or a run this process does not
  * have is skipped.
  */
-class SchedulerCommandRouter {
-  /** When a refusal was last warned about, and how many were dropped since, by channel and reason. */
-  private readonly _refused = new Map<string, { at: number; count: number }>();
-
+export interface SchedulerCommandRouter {
   /**
    * Runs one command; rejects with what the command throws, except `JobNotFoundError`,
    * `RunNotFoundError` and `RunNotActiveError` (skipped) and a client error of its data
@@ -386,6 +382,15 @@ class SchedulerCommandRouter {
    * @throws {DeveloperError} `leyyo.core.hub.signing-key-short`,
    * `leyyo.core.hub.signing-key-invalid` for a malformed key.
    */
+  run(commands: SchedulerCommands, channel: string, data: unknown): Promise<void>;
+  /** Forgets the refusals warned about. Only for tests. */
+  $testReset(): void;
+}
+
+class SchedulerCommandRouterImpl implements SchedulerCommandRouter {
+  /** When a refusal was last warned about, and how many were dropped since, by channel and reason. */
+  private readonly _refused = new Map<string, { at: number; count: number }>();
+
   async run(commands: SchedulerCommands, channel: string, data: unknown): Promise<void> {
     const opened = hubSigning.open(channel, data, hubSigning.keysOf());
     if (!opened.ok) {
@@ -434,7 +439,6 @@ class SchedulerCommandRouter {
     }
   }
 
-  /** Forgets the refusals warned about. Only for tests. */
   $testReset(): void {
     this._refused.clear();
   }
@@ -548,4 +552,4 @@ class SchedulerCommandRouter {
  * Runs the data of a command channel: `schedulerCommandRouter.run(commands, channel, data)`;
  * checks its signature and its target first.
  */
-export const schedulerCommandRouter = new SchedulerCommandRouter();
+export const schedulerCommandRouter: SchedulerCommandRouter = new SchedulerCommandRouterImpl();

@@ -340,14 +340,172 @@ const tidy = (control: ControlDraft): JobControl => ({
     ? {}
     : { changes: [...control.changes].sort((a, b) => a.at.getTime() - b.at.getTime()) }),
 });
-
 /**
  * The jobs of the process: at start it finds the `@Scheduler` classes, compiles them once and
  * hands the ones with a pattern to the timing provider; each due run is claimed in the store,
  * run in its own `cron` context, recorded and sent to the hooks. It takes its commands through
  * `commands` (`SchedulerCommands`) and from the transports attached with `hook(...)`.
  */
-export class SchedulerEngine {
+export interface SchedulerEngine {
+  /**
+   * Attaches a hook (leyyo/common-mono's `docs/hooks.md`): a `SchedulerHook`, or a transport whose
+   * `send` takes every event on `scheduler.{event}` and whose command channels
+   * (`scheduler.trigger-job`, ...) the scheduler consumes from its start until it drains. Only the
+   * application attaches.
+   * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
+   * `leyyo.core.pool.attach-from-package`.
+   */
+  hook(value: SchedulerHook | HookTransport, options?: SchedulerHookOptions): void;
+  /** The commands of the scheduler, with jobs by identity and ISO times: one path for every caller. */
+  readonly commands: SchedulerCommands;
+  /**
+   * Runs the data of a command channel (`scheduler.pause-job`, ...) through `commands`: what the
+   * transports and the broker plug hand over. With `HUB_VERIFY_KEY` (or `HUB_SIGNING_KEY`) set, a
+   * command not signed by the central application is dropped (`hubSigning`, as the hub areas);
+   * `stop-all`, `start-all` and `trigger-job` without a `service` are dropped; malformed data is
+   * dropped; a job or a run this process does not have is skipped.
+   * @throws {DeveloperError} for a malformed hub key.
+   */
+  runCommand(channel: string, data: unknown): Promise<void>;
+  /**
+   * Compiles every job (or the given ones) and checks them; the lifecycle does it when the
+   * application gets ready.
+   * @throws {DeveloperError} `leyyo.scheduler.duplicate-job`, `leyyo.scheduler.not-a-job`,
+   * `leyyo.scheduler.invalid-timezone`, `leyyo.scheduler.no-provider`,
+   * `leyyo.scheduler.invalid-pattern` and the errors of `compileHandler`.
+   */
+  mount(options?: { readonly jobs?: readonly AnyClass[] }): void;
+  /**
+   * Whether the process has a scheduler to start: a job (`@Scheduler`, mounted) or a timing
+   * provider (attached with its setup). A process that only imports the package (to read
+   * `SCHEDULER_COMMAND_CHANNELS` or the command types) has neither, and `start` starts nothing.
+   */
+  readonly isConfigured: boolean;
+  /**
+   * Opens the store and the extensions, starts timing, announces the jobs to the hooks, consumes
+   * the command channels of the transports and runs the start jobs (after `mount`). Without a job
+   * and without a timing provider (`isConfigured`) it starts nothing: no store, no timer, no
+   * heartbeat, no event, no command channel.
+   */
+  start(): Promise<void>;
+  /**
+   * Runs a job as the run of its pattern at a time and waits for it to end: for a trigger from
+   * outside the process, which times nothing itself (a Kubernetes CronJob,
+   * `@leyyo/scheduler-k8s`). It is claimed like every scheduled run, so a time sent twice runs
+   * once; the control is read first (paused, disabled, stopped skip it), and a job the code
+   * disables is skipped (`disabled`). It opens the store, not the extensions: a process started
+   * for one job takes no commands.
+   * @returns Its record; `undefined` when another process has the time.
+   * @throws {JobNotFoundError} for a class or an id that is no job.
+   */
+  runDue(target: AnyClass | string, scheduledAt: Date): Promise<RunRecord | undefined>;
+  /**
+   * Stops timing, aborts the running runs and waits for them up to `shutdownWaitMs`; a run still
+   * going is recorded `interrupted`. Meanwhile the command channels and the extensions stop, each
+   * within `closeTimeoutMs`; one that takes longer is logged and left behind, so a broker that
+   * does not answer never keeps the runs going or holds the drain. An extension still opening is
+   * closed when its opening ends; a command channel consumed after the drain is stopped at once.
+   */
+  drain(): Promise<void>;
+  /**
+   * The longest time a drain may take with the settings of the process: the wait for the runs (or
+   * for the channels and extensions, when longer) and the tries of the runs' final writes. What a
+   * shutdown deadline (`INFRA_FORCE_EXIT_AFTER_MS` of the shutdown package) must cover; the host
+   * tells it to `drainNeeds` of `@leyyo/core`.
+   */
+  readonly drainBudgetMs: number;
+  /**
+   * Runs a job now, with a new run id; the record comes when it ends.
+   * @throws {JobNotFoundError} for a class or an id that is no job.
+   * @throws {DryRunRefusedError} for a dry run of a job without `canDryRun`.
+   * @throws {ServiceUnavailableError} while the application drains.
+   */
+  trigger(target: AnyClass | string, options?: TriggerOptions): TriggeredRun;
+  /**
+   * Pauses a job (its scheduled and start runs are skipped), until a time or until resumed.
+   * @throws {JobNotFoundError}
+   */
+  pause(target: AnyClass | string, options: PauseOptions): Promise<void>;
+  /**
+   * Ends a pause.
+   * @throws {JobNotFoundError}
+   */
+  resume(target: AnyClass | string, options?: { readonly by?: string }): Promise<void>;
+  /**
+   * Ends the remote `disable` of a job; a job the code disables (`isEnabled: false`) stays
+   * disabled.
+   * @throws {JobNotFoundError}
+   */
+  enable(
+    target: AnyClass | string,
+    options?: { readonly reason?: string; readonly by?: string },
+  ): Promise<void>;
+  /**
+   * Disables a job from outside, a switch over the code's `isEnabled`: its scheduled and start
+   * runs are skipped (`disabled`) until `enable`.
+   * @throws {JobNotFoundError}
+   */
+  disable(
+    target: AnyClass | string,
+    options?: { readonly reason?: string; readonly by?: string },
+  ): Promise<void>;
+  /**
+   * Plans an activation (end of the pause) or a deactivation (a pause) of a job for a time. It is
+   * kept in the store and done before the first run at or after its time, on any pod; a change
+   * with the same id is replaced.
+   * @throws {JobNotFoundError}
+   */
+  schedule(target: AnyClass | string, change: JobChange): Promise<void>;
+  /**
+   * Removes a timed change that is not done yet; an unknown id changes nothing.
+   * @throws {JobNotFoundError}
+   */
+  unschedule(target: AnyClass | string, changeId: string): Promise<void>;
+  /**
+   * Stops every job of the process: their scheduled and start runs are skipped (`stopped`) until
+   * `startAll`. Runs going on are not aborted.
+   */
+  stopAll(options?: { readonly reason?: string; readonly by?: string }): Promise<void>;
+  /** Ends `stopAll`; pauses and remote disables stay. */
+  startAll(options?: { readonly by?: string }): Promise<void>;
+  /**
+   * Cancels a run of this process: its `ctx.signal` is aborted with a `RunCancelledError`, and the
+   * run ends `cancelled` when its job returns. Until then it keeps its place (`maxConcurrency`)
+   * and its `running` record, so no other run of the job starts beside it; a job that ignores the
+   * signal holds them for one heartbeat more, then its run is closed without it (`_end`).
+   * @throws {RunNotFoundError}
+   * @throws {RunNotActiveError} for a run that is not running in this process.
+   */
+  cancel(
+    runId: string,
+    options?: { readonly reason?: string; readonly by?: string },
+  ): Promise<void>;
+  /**
+   * Clears a stuck run (`running` without a fresh heartbeat): it becomes `abandoned`.
+   * @throws {RunNotFoundError}
+   * @throws {RunNotStuckError} for a finished run, or one whose heartbeat is fresh.
+   */
+  clear(runId: string): Promise<RunRecord>;
+  /**
+   * What a job is now: its declaration, its pause and its newest run.
+   * @throws {JobNotFoundError}
+   */
+  state(target: AnyClass | string): Promise<JobState>;
+  /**
+   * The runs of a job, newest first; `limit` 1 to 100 (20 by default), corrected when out of range.
+   * @throws {JobNotFoundError}
+   */
+  history(
+    target: AnyClass | string,
+    page?: { readonly limit?: number; readonly offset?: number },
+  ): Promise<RunList>;
+  /** The identities of the jobs mounted so far. */
+  readonly jobs: readonly string[];
+  /** Forgets the jobs, the runs and the settings, so a test starts again. Only for tests. */
+  $testReset(): void;
+}
+
+class SchedulerEngineImpl implements SchedulerEngine {
   private readonly _jobs = new Map<string, MountedJob>();
   private readonly _active = new Set<ActiveRun>();
   /** The run whose job is running in the current async context. */
@@ -381,14 +539,6 @@ export class SchedulerEngine {
   /** The jobs already warned of a resumable run without a `key`. */
   private readonly _warnedNoKey = new Set<string>();
 
-  /**
-   * Attaches a hook (leyyo/common-mono's `docs/hooks.md`): a `SchedulerHook`, or a transport whose
-   * `send` takes every event on `scheduler.{event}` and whose command channels
-   * (`scheduler.trigger-job`, ...) the scheduler consumes from its start until it drains. Only the
-   * application attaches.
-   * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
-   * `leyyo.core.pool.attach-from-package`.
-   */
   hook(value: SchedulerHook | HookTransport, options: SchedulerHookOptions = {}): void {
     this._hooks.add(value, options.digestKey === undefined ? {} : { digestKey: options.digestKey });
     if (options.keepsHistory === true) {
@@ -399,30 +549,14 @@ export class SchedulerEngine {
     }
   }
 
-  /** The commands of the scheduler, with jobs by identity and ISO times: one path for every caller. */
   get commands(): SchedulerCommands {
     return this._commands;
   }
 
-  /**
-   * Runs the data of a command channel (`scheduler.pause-job`, ...) through `commands`: what the
-   * transports and the broker plug hand over. With `HUB_VERIFY_KEY` (or `HUB_SIGNING_KEY`) set, a
-   * command not signed by the central application is dropped (`hubSigning`, as the hub areas);
-   * `stop-all`, `start-all` and `trigger-job` without a `service` are dropped; malformed data is
-   * dropped; a job or a run this process does not have is skipped.
-   * @throws {DeveloperError} for a malformed hub key.
-   */
   runCommand(channel: string, data: unknown): Promise<void> {
     return schedulerCommandRouter.run(this._commands, channel, data);
   }
 
-  /**
-   * Compiles every job (or the given ones) and checks them; the lifecycle does it when the
-   * application gets ready.
-   * @throws {DeveloperError} `leyyo.scheduler.duplicate-job`, `leyyo.scheduler.not-a-job`,
-   * `leyyo.scheduler.invalid-timezone`, `leyyo.scheduler.no-provider`,
-   * `leyyo.scheduler.invalid-pattern` and the errors of `compileHandler`.
-   */
   mount(options: { readonly jobs?: readonly AnyClass[] } = {}): void {
     const classes = options.jobs ?? registry.classesBy(schedulerDef);
     for (const cls of classes) {
@@ -473,23 +607,12 @@ export class SchedulerEngine {
     });
   }
 
-  /**
-   * Whether the process has a scheduler to start: a job (`@Scheduler`, mounted) or a timing
-   * provider (attached with its setup). A process that only imports the package (to read
-   * `SCHEDULER_COMMAND_CHANNELS` or the command types) has neither, and `start` starts nothing.
-   */
   get isConfigured(): boolean {
     return (
       this._jobs.size > 0 || (this._provider ?? provider.find(SchedulerProvider)) !== undefined
     );
   }
 
-  /**
-   * Opens the store and the extensions, starts timing, announces the jobs to the hooks, consumes
-   * the command channels of the transports and runs the start jobs (after `mount`). Without a job
-   * and without a timing provider (`isConfigured`) it starts nothing: no store, no timer, no
-   * heartbeat, no event, no command channel.
-   */
   async start(): Promise<void> {
     if (!this.isConfigured) {
       log.debug('no jobs and no timing provider; the scheduler starts nothing');
@@ -542,29 +665,12 @@ export class SchedulerEngine {
     }
   }
 
-  /**
-   * Runs a job as the run of its pattern at a time and waits for it to end: for a trigger from
-   * outside the process, which times nothing itself (a Kubernetes CronJob,
-   * `@leyyo/scheduler-k8s`). It is claimed like every scheduled run, so a time sent twice runs
-   * once; the control is read first (paused, disabled, stopped skip it), and a job the code
-   * disables is skipped (`disabled`). It opens the store, not the extensions: a process started
-   * for one job takes no commands.
-   * @returns Its record; `undefined` when another process has the time.
-   * @throws {JobNotFoundError} for a class or an id that is no job.
-   */
   async runDue(target: AnyClass | string, scheduledAt: Date): Promise<RunRecord | undefined> {
     const job = this._find(target);
     const at = toSecond(scheduledAt);
     return this._run(job, 'schedule', at, runIds.scheduled(job.id, at), { isStoreOnly: true });
   }
 
-  /**
-   * Stops timing, aborts the running runs and waits for them up to `shutdownWaitMs`; a run still
-   * going is recorded `interrupted`. Meanwhile the command channels and the extensions stop, each
-   * within `closeTimeoutMs`; one that takes longer is logged and left behind, so a broker that
-   * does not answer never keeps the runs going or holds the drain. An extension still opening is
-   * closed when its opening ends; a command channel consumed after the drain is stopped at once.
-   */
   drain(): Promise<void> {
     if (this._ownRun.getStore() !== undefined) {
       // Begun by a running job: it would wait for itself until shutdownWaitMs. The drain goes on
@@ -627,12 +733,6 @@ export class SchedulerEngine {
     }));
   }
 
-  /**
-   * The longest time a drain may take with the settings of the process: the wait for the runs (or
-   * for the channels and extensions, when longer) and the tries of the runs' final writes. What a
-   * shutdown deadline (`INFRA_FORCE_EXIT_AFTER_MS` of the shutdown package) must cover; the host
-   * tells it to `drainNeeds` of `@leyyo/core`.
-   */
   get drainBudgetMs(): number {
     const settings = this._getSettings();
     let finalWritesMs = 0;
@@ -642,12 +742,6 @@ export class SchedulerEngine {
     return Math.max(settings.shutdownWaitMs, settings.closeTimeoutMs) + finalWritesMs;
   }
 
-  /**
-   * Runs a job now, with a new run id; the record comes when it ends.
-   * @throws {JobNotFoundError} for a class or an id that is no job.
-   * @throws {DryRunRefusedError} for a dry run of a job without `canDryRun`.
-   * @throws {ServiceUnavailableError} while the application drains.
-   */
   trigger(target: AnyClass | string, options: TriggerOptions = {}): TriggeredRun {
     const job = this._find(target);
     if (options.isDryRun === true && job.options.canDryRun !== true) {
@@ -670,10 +764,6 @@ export class SchedulerEngine {
     return { runId, finished };
   }
 
-  /**
-   * Pauses a job (its scheduled and start runs are skipped), until a time or until resumed.
-   * @throws {JobNotFoundError}
-   */
   async pause(target: AnyClass | string, options: PauseOptions): Promise<void> {
     const job = this._find(target);
     const pause: JobPause = {
@@ -687,21 +777,12 @@ export class SchedulerEngine {
     log.info('job paused', { job: job.id, ...pause });
   }
 
-  /**
-   * Ends a pause.
-   * @throws {JobNotFoundError}
-   */
   async resume(target: AnyClass | string, options: { readonly by?: string } = {}): Promise<void> {
     const job = this._find(target);
     await this._change(job.id, 'resumed', (c) => ({ ...c, pause: undefined }), byOf(options.by));
     log.info('job resumed', { job: job.id, by: options.by });
   }
 
-  /**
-   * Ends the remote `disable` of a job; a job the code disables (`isEnabled: false`) stays
-   * disabled.
-   * @throws {JobNotFoundError}
-   */
   async enable(
     target: AnyClass | string,
     options: { readonly reason?: string; readonly by?: string } = {},
@@ -711,11 +792,6 @@ export class SchedulerEngine {
     log.info('job enabled', { job: job.id, reason: options.reason, by: options.by });
   }
 
-  /**
-   * Disables a job from outside, a switch over the code's `isEnabled`: its scheduled and start
-   * runs are skipped (`disabled`) until `enable`.
-   * @throws {JobNotFoundError}
-   */
   async disable(
     target: AnyClass | string,
     options: { readonly reason?: string; readonly by?: string } = {},
@@ -726,12 +802,6 @@ export class SchedulerEngine {
     log.info('job disabled', { job: job.id, ...disabled });
   }
 
-  /**
-   * Plans an activation (end of the pause) or a deactivation (a pause) of a job for a time. It is
-   * kept in the store and done before the first run at or after its time, on any pod; a change
-   * with the same id is replaced.
-   * @throws {JobNotFoundError}
-   */
   async schedule(target: AnyClass | string, change: JobChange): Promise<void> {
     const job = this._find(target);
     await this._change(
@@ -743,10 +813,6 @@ export class SchedulerEngine {
     log.info('job change scheduled', { job: job.id, ...change });
   }
 
-  /**
-   * Removes a timed change that is not done yet; an unknown id changes nothing.
-   * @throws {JobNotFoundError}
-   */
   async unschedule(target: AnyClass | string, changeId: string): Promise<void> {
     const job = this._find(target);
     await this._open();
@@ -763,10 +829,6 @@ export class SchedulerEngine {
     log.info('job change unscheduled', { job: job.id, changeId });
   }
 
-  /**
-   * Stops every job of the process: their scheduled and start runs are skipped (`stopped`) until
-   * `startAll`. Runs going on are not aborted.
-   */
   async stopAll(options: { readonly reason?: string; readonly by?: string } = {}): Promise<void> {
     const stopped = this._switchOf(options);
     for (const job of this._jobs.values()) {
@@ -775,7 +837,6 @@ export class SchedulerEngine {
     log.info('jobs stopped', { ...stopped, jobs: this.jobs });
   }
 
-  /** Ends `stopAll`; pauses and remote disables stay. */
   async startAll(options: { readonly by?: string } = {}): Promise<void> {
     for (const job of this._jobs.values()) {
       await this._change(
@@ -788,14 +849,6 @@ export class SchedulerEngine {
     log.info('jobs started', { by: options.by, jobs: this.jobs });
   }
 
-  /**
-   * Cancels a run of this process: its `ctx.signal` is aborted with a `RunCancelledError`, and the
-   * run ends `cancelled` when its job returns. Until then it keeps its place (`maxConcurrency`)
-   * and its `running` record, so no other run of the job starts beside it; a job that ignores the
-   * signal holds them for one heartbeat more, then its run is closed without it (`_end`).
-   * @throws {RunNotFoundError}
-   * @throws {RunNotActiveError} for a run that is not running in this process.
-   */
   async cancel(
     runId: string,
     options: { readonly reason?: string; readonly by?: string } = {},
@@ -865,11 +918,6 @@ export class SchedulerEngine {
     run.grace.unref();
   }
 
-  /**
-   * Clears a stuck run (`running` without a fresh heartbeat): it becomes `abandoned`.
-   * @throws {RunNotFoundError}
-   * @throws {RunNotStuckError} for a finished run, or one whose heartbeat is fresh.
-   */
   async clear(runId: string): Promise<RunRecord> {
     await this._open();
     const settings = this._getSettings();
@@ -896,10 +944,6 @@ export class SchedulerEngine {
     return cleared;
   }
 
-  /**
-   * What a job is now: its declaration, its pause and its newest run.
-   * @throws {JobNotFoundError}
-   */
   async state(target: AnyClass | string): Promise<JobState> {
     const job = this._find(target);
     await this._open();
@@ -924,10 +968,6 @@ export class SchedulerEngine {
     };
   }
 
-  /**
-   * The runs of a job, newest first; `limit` 1 to 100 (20 by default), corrected when out of range.
-   * @throws {JobNotFoundError}
-   */
   async history(
     target: AnyClass | string,
     page: { readonly limit?: number; readonly offset?: number } = {},
@@ -940,12 +980,10 @@ export class SchedulerEngine {
     return { items, pagination: { limit, offset, total } };
   }
 
-  /** The identities of the jobs mounted so far. */
   get jobs(): readonly string[] {
     return [...this._jobs.keys()];
   }
 
-  /** Forgets the jobs, the runs and the settings, so a test starts again. Only for tests. */
   $testReset(): void {
     this._jobs.clear();
     this._active.clear();
@@ -2247,7 +2285,7 @@ export class SchedulerEngine {
 }
 
 /** The jobs of the process: `scheduler.trigger(InvoiceScheduler)`, `scheduler.pause(...)`. */
-export const scheduler = new SchedulerEngine();
+export const scheduler: SchedulerEngine = new SchedulerEngineImpl();
 
 // Back to the start in a test: testResets.$testRun() of @leyyo/core.
 testResets.register('leyyo.scheduler.scheduler', () => {
