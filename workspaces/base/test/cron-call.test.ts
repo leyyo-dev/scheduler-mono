@@ -30,8 +30,8 @@ class FieldsScheduler extends BaseScheduler<{ seen: Seen }> {
   }
 }
 
-describe('[5.1] call fields (ctx.9)', () => {
-  test('[5.1.1] a run writes job, runId, attempt and scheduledAt in its cron context', async () => {
+describe('call fields (ctx.9)', () => {
+  test('[scheduler-t70] a run writes job, runId, attempt and scheduledAt in its cron context', async () => {
     const record = await schedulerTesting.run(FieldsScheduler);
     const seen = record.result?.['seen'] as Seen;
     testMatch.same(seen, {
@@ -45,7 +45,7 @@ describe('[5.1] call fields (ctx.9)', () => {
     schedulerTesting.reset();
   });
 
-  test('[5.1.2] the fields are cron only and never propagated', () => {
+  test('[scheduler-t71] the fields are cron only and never propagated', () => {
     testMatch.same(
       cronCall.fields.map((f) => [f.name, f.rule.kinds, f.rule.propagate ?? false]),
       [

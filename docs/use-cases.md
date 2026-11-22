@@ -45,6 +45,8 @@ every pod computes the same id and the first insert wins (`INSERT ... ON CONFLIC
 SQL, `insert` failing on a taken key in a document store). Redis is not used: it is a cache only,
 and a restart would lose the claim. The default guarantee is at most once per time.
 
+**scheduler-u18**
+
 ## A job that must not overlap, across pods (2026-11-06)
 
 **Situation.** A job sometimes runs longer than its interval. The next run starts on another pod
@@ -62,6 +64,8 @@ as `skipped` (`overlap`).
 - No two runs of a job at once in the whole service, with a skipped record that says why.
 - On SQL it is one conditional upsert, so of two pods exactly one runs. On a document store two
   different times of one job claimed at the same moment may both run; the README says so.
+
+**scheduler-u19**
 
 ## History, progress and errors of each run (2026-11-06)
 
@@ -103,6 +107,8 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
   with the default `stop`.
 - The progress is written on the heartbeat, so a panel sees where a long run is.
 
+**scheduler-u20**
+
 ## Taking over a dead pod's run and resuming where it stopped (2026-11-13)
 
 **Situation.** A pod is killed in the middle of a two-hour import. The run is lost until the next
@@ -136,6 +142,8 @@ export class ImportScheduler extends BaseScheduler<{ imported: number }> {
 for at-least-once, and it needs a store the pods share (with the store in memory it is a
 developer error at start).
 
+**scheduler-u21**
+
 ## A time missed while no pod ran (decided 2026-11-06, built 2026-11-13)
 
 **Situation.** A deploy took the service down from 02:55 to 03:10. The 03:00 run never happened,
@@ -156,6 +164,8 @@ and a time that did run is not run again.
 **Why it is shaped this way.** It needs a shared store that keeps the last planned time and a
 timing provider that can tell the times of a pattern (croner; node-cron within 31 days). Skipping
 stays the default, as most jobs do not want an old run.
+
+**scheduler-u22**
 
 ## Timeout, cancel, manual runs with a payload, dry runs (2026-11-06)
 
@@ -181,6 +191,8 @@ const { runId, finished } = scheduler.trigger(InvoiceScheduler, {
 - A manual run is a recorded run like the others, with `triggeredBy`.
 - A dry run is refused for a job that did not declare `canDryRun`, so it never writes by surprise.
 - A timed-out run keeps its place until its job returns, so no second run starts beside it.
+
+**scheduler-u23**
 
 ## Pausing, switching off and stopping jobs from outside (2026-11-06)
 
@@ -209,6 +221,8 @@ await scheduler.pause(SyncScheduler, {
 - The code still wins: a job whose `isEnabled` is `false` is never timed, and `enable` does not
   change it.
 - A due timed change is claimed in the store, so the hooks hear `applied` once, not once per pod.
+
+**scheduler-u24**
 
 ## Remote control over HTTP, never open, with a live feed (2026-11-06)
 
@@ -241,6 +255,8 @@ CronerProvider.create()
 required (`leyyo.scheduler.http.no-authorize` without it); a service that trusts every caller
 writes `authorize: () => true` and says so.
 
+**scheduler-u25**
+
 ## Commands over a broker or a hook, aimed at one service and signed (2026-11-08, 2026-11-15)
 
 **Situation.** A central manager controls the jobs of twenty services. Over HTTP it would need the
@@ -270,6 +286,8 @@ CronerProvider.create()
 topics is trusted, and a trigger's payload reaches the job unchecked, so a job that takes one
 checks it.
 
+**scheduler-u26**
+
 ## Hooks and metrics for every run (2026-11-08)
 
 **Situation.** A team wants an alert when the invoice job fails, and a dashboard of run durations.
@@ -293,6 +311,8 @@ scheduler.hook(transport, { keepsHistory: true }); // a server of your own keeps
 - A failing hook never fails a run; it is logged and dropped.
 - `SchedulerHost` reports its drain budget to the core, so the shutdown of `@leyyo/app-infra` warns
   when its force exit would cut the jobs short.
+
+**scheduler-u27**
 
 ## Kubernetes times the jobs: the one job mode (2026-11-13)
 
@@ -326,6 +346,8 @@ time is the one of the minute the pod started; `concurrencyPolicy: Forbid` keeps
 CronJob apart. `misfirePolicy: 'run-once'` is refused here: missed times are the CronJob's
 `startingDeadlineSeconds`.
 
+**scheduler-u28**
+
 ## The CronJob yaml from the code (planned, todo [8])
 
 **Situation.** The CronJob yaml repeats what the code already says (the pattern, the time zone, the
@@ -337,6 +359,8 @@ job's FQN), and the two drift apart.
 chart of the devops topic.
 
 **In NestJS.** Nothing generates it; the yaml is written by hand.
+
+**scheduler-u29**
 
 ## Testing a job without waiting for its time (2026-11-06)
 
@@ -359,6 +383,8 @@ const run = await schedulerTesting.run(InvoiceScheduler, { payload: { customerId
 - The test runs the same path as production: context, progress, errors, status.
 - A new timing provider proves itself against the same suite.
 
+**scheduler-u30**
+
 ## At parity with NestJS
 
 - `@Scheduler` with a cron pattern and a time zone, timed in the process by croner
@@ -367,3 +393,5 @@ const run = await schedulerTesting.run(InvoiceScheduler, { payload: { customerId
   the HTTP plug is added.
 - Repeatable jobs inside a queue (BullMQ `repeat`, through `@nestjs/bullmq`): Leyyo keeps them in
   the scheduler instead; here NestJS with BullMQ is closer to the queue.
+
+**scheduler-u31**

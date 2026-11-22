@@ -100,8 +100,8 @@ afterAll(async () => {
   httpClients.$testReset();
 });
 
-describe('[2.1] the endpoints', () => {
-  test('[2.1.1] list the jobs and give a job', async () => {
+describe('the endpoints', () => {
+  test('[scheduler-t170] list the jobs and give a job', async () => {
     const list = (await (await call('/jobs')).json()) as { items: { job: string }[] };
     testMatch.same(list.items.map((j) => j.job).sort(), [
       'InvoiceScheduler',
@@ -115,7 +115,7 @@ describe('[2.1] the endpoints', () => {
     testMatch.like(job, { description: 'Sends the invoices', isPaused: false });
   });
 
-  test('[2.1.2] a trigger answers 202 with the run id; the run is in the history', async () => {
+  test('[scheduler-t171] a trigger answers 202 with the run id; the run is in the history', async () => {
     const response = await post('/jobs/InvoiceScheduler/trigger', { payload: { upTo: 4 } });
     assert.equal(response.status, 202);
     const { runId } = (await response.json()) as { runId: string };
@@ -128,13 +128,13 @@ describe('[2.1] the endpoints', () => {
     testMatch.like(runs.pagination, { limit: 1, offset: 0 });
   });
 
-  test('[2.1.3] a dry run of a job without canDryRun is 400, an unknown job 404', async () => {
+  test('[scheduler-t172] a dry run of a job without canDryRun is 400, an unknown job 404', async () => {
     assert.equal((await post('/jobs/ReportScheduler/trigger', { isDryRun: true })).status, 400);
     assert.equal((await post('/jobs/NoSuchJob/trigger')).status, 404);
     assert.equal((await call('/jobs/NoSuchJob')).status, 404);
   });
 
-  test('[2.1.4] pause and resume answer 204 and change the state', async () => {
+  test('[scheduler-t173] pause and resume answer 204 and change the state', async () => {
     const paused = await post('/jobs/ReportScheduler/pause', {
       reason: 'maintenance',
       until: '2099-01-01T00:00:00Z',
@@ -146,12 +146,12 @@ describe('[2.1] the endpoints', () => {
     assert.equal((await scheduler.state(ReportScheduler)).isPaused, false);
   });
 
-  test('[2.1.5] clearing an unknown run is 404; a pause without a reason is 422', async () => {
+  test('[scheduler-t174] clearing an unknown run is 404; a pause without a reason is 422', async () => {
     assert.equal((await post('/runs/no-such-run/clear')).status, 404);
     assert.equal((await post('/jobs/ReportScheduler/pause', {})).status, 422);
   });
 
-  test('[2.1.6] another service calls them through @Remote', async () => {
+  test('[scheduler-t175] another service calls them through @Remote', async () => {
     const { runId } = await api.trigger(
       Object.assign(new TriggerJobInput(), {
         job: 'InvoiceScheduler',
@@ -165,10 +165,10 @@ describe('[2.1] the endpoints', () => {
   });
 });
 
-describe('[2.3] the remote control under /leyyo/scheduler', () => {
+describe('the remote control under /leyyo/scheduler', () => {
   const del = (path: string): Promise<Response> => call(path, { method: 'DELETE' });
 
-  test('[2.3.1] enable and disable answer 204 and switch the job', async () => {
+  test('[scheduler-t176] enable and disable answer 204 and switch the job', async () => {
     assert.equal(
       (await post('/jobs/ReportScheduler/disable', { reason: 'broken', by: 'ops' })).status,
       204,
@@ -178,7 +178,7 @@ describe('[2.3] the remote control under /leyyo/scheduler', () => {
     testMatch.like(await scheduler.state(ReportScheduler), { isDisabled: false });
   });
 
-  test('[2.3.2] a timed change is set and removed; an invalid one is 400', async () => {
+  test('[scheduler-t177] a timed change is set and removed; an invalid one is 400', async () => {
     const at = new Date(Date.now() + 3_600_000).toISOString();
     const set = await post('/jobs/ReportScheduler/changes', {
       id: 'c-1',
@@ -196,7 +196,7 @@ describe('[2.3] the remote control under /leyyo/scheduler', () => {
     assert.equal(bad.status, 400);
   });
 
-  test('[2.3.3] a cancel ends the run cancelled; a finished run is 409', async () => {
+  test('[scheduler-t178] a cancel ends the run cancelled; a finished run is 409', async () => {
     const { runId } = (await (await post('/jobs/WaitingScheduler/trigger', {})).json()) as {
       runId: string;
     };
@@ -208,19 +208,19 @@ describe('[2.3] the remote control under /leyyo/scheduler', () => {
     assert.equal((await post(`/runs/${runId}/cancel`, {})).status, 409);
   });
 
-  test('[2.3.4] stop-all and start-all switch every job', async () => {
+  test('[scheduler-t179] stop-all and start-all switch every job', async () => {
     assert.equal((await post('/stop-all', { reason: 'incident' })).status, 204);
     assert.equal((await scheduler.state(InvoiceScheduler)).isStopped, true);
     assert.equal((await post('/start-all', {})).status, 204);
     assert.equal((await scheduler.state(InvoiceScheduler)).isStopped, false);
   });
 
-  test('[2.3.5] the old path without /leyyo is gone', async () => {
+  test('[scheduler-t180] the old path without /leyyo is gone', async () => {
     assert.equal((await fetch(`${base}/billing/scheduler/jobs`)).status, 404);
   });
 });
 
-describe('[2.4] the event stream', () => {
+describe('the event stream', () => {
   /** The events of the stream until `isEnough` says so; the loop is broken off then. */
   const until = async (
     events: AsyncIterable<SchedulerRunEvent>,
@@ -236,7 +236,7 @@ describe('[2.4] the event stream', () => {
     return got;
   };
 
-  test('[2.4.1] gives the state of every job, then the runs as they start and finish', async () => {
+  test('[scheduler-t181] gives the state of every job, then the runs as they start and finish', async () => {
     const events = api.events({ job: 'WaitingScheduler' });
     const reading = until(events, (got) =>
       got.some((e) => e.type === 'finished' && e.run.status === 'cancelled'),
@@ -263,7 +263,7 @@ describe('[2.4] the event stream', () => {
     assert.equal(got[0]?.type, 'state');
   });
 
-  test('[2.4.2] a client that connects again gets what it missed; ids of another pod get the state', async () => {
+  test('[scheduler-t182] a client that connects again gets what it missed; ids of another pod get the state', async () => {
     const first = await until(api.events({}), (got) => got.length > 0);
     const last = first.at(-1)?.id ?? '';
     await api.trigger(Object.assign(new TriggerJobInput(), { job: 'ReportScheduler' }));
@@ -283,7 +283,7 @@ describe('[2.4] the event stream', () => {
   });
 });
 
-describe('[2.5] callers and streams', () => {
+describe('callers and streams', () => {
   const pending = (ms: number): Promise<'pending'> =>
     new Promise((resolve) => {
       setTimeout(() => {
@@ -291,7 +291,7 @@ describe('[2.5] callers and streams', () => {
       }, ms);
     });
 
-  test('[2.5.1] who did a command is the authenticated caller, never a field of the body', async () => {
+  test('[scheduler-t183] who did a command is the authenticated caller, never a field of the body', async () => {
     const extension = httpSchedulerApi({ authorize });
     const controller = new (extension.controller as new () => SchedulerApi)();
     await asl.$test({}, async () => {
@@ -313,7 +313,7 @@ describe('[2.5] callers and streams', () => {
     await post('/jobs/ReportScheduler/resume');
   });
 
-  test('[2.5.2] a stream broken off while it waits for an event ends at once', async () => {
+  test('[scheduler-t184] a stream broken off while it waits for an event ends at once', async () => {
     const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
     const next = events.next();
     assert.equal(await Promise.race([next, pending(30)]), 'pending');
@@ -322,7 +322,7 @@ describe('[2.5] callers and streams', () => {
     testMatch.same(await next, { done: true, value: undefined });
   });
 
-  test('[2.5.3] a client that falls too far behind is ended', async () => {
+  test('[scheduler-t185] a client that falls too far behind is ended', async () => {
     schedulerRunFeed.configure({ eventPollMs: 5, maxQueuedEvents: 1 });
     try {
       const events = schedulerRunFeed.events(undefined, 'ReportScheduler');
@@ -341,7 +341,7 @@ describe('[2.5] callers and streams', () => {
     }
   });
 
-  test('[2.5.4] closing the feed (the drain) ends every stream', async () => {
+  test('[scheduler-t186] closing the feed (the drain) ends every stream', async () => {
     const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
     const next = events.next();
     await testTool.settle(10);
@@ -350,20 +350,20 @@ describe('[2.5] callers and streams', () => {
   });
 });
 
-describe('[2.6] authorization', () => {
+describe('authorization', () => {
   afterEach(() => {
     isAllowed = true;
     asked.length = 0;
   });
 
-  test('[2.6.1] without authorize the endpoints are never made', () => {
+  test('[scheduler-t187] without authorize the endpoints are never made', () => {
     assert.throws(
       () => httpSchedulerApi({} as Parameters<typeof httpSchedulerApi>[0]),
       testMatch.error({ code: 'leyyo.scheduler.http.no-authorize' }),
     );
   });
 
-  test('[2.6.2] a refused caller gets 403 on every route and changes nothing', async () => {
+  test('[scheduler-t188] a refused caller gets 403 on every route and changes nothing', async () => {
     isAllowed = false;
     assert.equal((await post('/stop-all', { reason: 'mallory' })).status, 403);
     assert.equal((await scheduler.state(InvoiceScheduler)).isStopped, false);
@@ -375,7 +375,7 @@ describe('[2.6] authorization', () => {
     assert.equal((await call('/events')).status, 403);
   });
 
-  test('[2.6.3] authorize sees the action and the job of the call', async () => {
+  test('[scheduler-t189] authorize sees the action and the job of the call', async () => {
     const before = (await scheduler.history(ReportScheduler, { limit: 100 })).pagination.total;
     isAllowed = false;
     assert.equal((await post('/jobs/ReportScheduler/trigger', {})).status, 403);

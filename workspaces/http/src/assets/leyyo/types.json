@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "package": {
+    "name": "@leyyo/scheduler-http",
+    "version": "2.0.4"
+  },
+  "packages": {
+    "leyyo.scheduler": "@leyyo/scheduler"
+  },
+  "versions": {
+    "@leyyo/scheduler": "2.0.12"
+  },
+  "types": {
+    "leyyo.scheduler.http.HttpSchedulerApiOptions": {
+      "extends": [
+        "leyyo.scheduler.http.SchedulerRunFeedOptions"
+      ],
+      "fields": {}
+    },
+    "leyyo.scheduler.http.SchedulerHttpCall": {
+      "fields": {
+        "action": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string | undefined"
+        },
+        "runId": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.http.SchedulerRunEvent": {
+      "fields": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "leyyo.scheduler.http.SchedulerRunEventType"
+        },
+        "run": {
+          "type": "leyyo.scheduler.RunRecord"
+        }
+      }
+    },
+    "leyyo.scheduler.http.SchedulerRunFeed": {
+      "fields": {}
+    },
+    "leyyo.scheduler.http.SchedulerRunFeedOptions": {
+      "fields": {
+        "eventPollMs": {
+          "type": "number | undefined"
+        },
+        "maxQueuedEvents": {
+          "type": "number | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.http.TriggeredJob": {
+      "fields": {
+        "runId": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "handlers": {
+    "leyyo.scheduler.http.SchedulerApi.clear": {
+      "output": "leyyo.scheduler.RunRecord"
+    },
+    "leyyo.scheduler.http.SchedulerApi.job": {
+      "output": "leyyo.scheduler.JobState"
+    },
+    "leyyo.scheduler.http.SchedulerApi.jobs": {
+      "output": "leyyo.http.HttpList<leyyo.scheduler.JobState>"
+    },
+    "leyyo.scheduler.http.SchedulerApi.runs": {
+      "output": "leyyo.http.HttpList<leyyo.scheduler.RunRecord>"
+    },
+    "leyyo.scheduler.http.SchedulerApi.trigger": {
+      "output": "leyyo.scheduler.http.TriggeredJob"
+    }
+  }
+}

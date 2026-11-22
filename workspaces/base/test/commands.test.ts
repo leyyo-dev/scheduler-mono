@@ -78,8 +78,8 @@ afterEach(() => {
   schedulerTesting.reset();
 });
 
-describe('[9.1] commands from a transport', () => {
-  test('[9.1.1] every command channel is consumed and runs its command', async () => {
+describe('commands from a transport', () => {
+  test('[scheduler-t51] every command channel is consumed and runs its command', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     const fake = await start();
@@ -126,13 +126,17 @@ describe('[9.1] commands from a transport', () => {
     const { runId } = await scheduler.commands.trigger('WaitingScheduler');
     await testTool.settle(20);
     await transport.deliver(ch.cancelRun, { runId, by: 'ops' });
-    const cancelled = await scheduler.commands.state('WaitingScheduler');
+    // The record is closed when the job returns, a few ticks after the command.
+    const cancelled = await testTool.until(async () => {
+      const state = await scheduler.commands.state('WaitingScheduler');
+      return state.last?.status === 'cancelled' ? state : undefined;
+    });
     testMatch.like(cancelled.last, { runId, status: 'cancelled', cancelledBy: 'ops' });
 
     await transport.deliver(ch.clearRun, { runId: 'no-such-run' });
   });
 
-  test('[9.1.2] malformed commands and those of other services are dropped', async () => {
+  test('[scheduler-t52] malformed commands and those of other services are dropped', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     await start();
@@ -147,7 +151,7 @@ describe('[9.1] commands from a transport', () => {
     testMatch.same((await scheduler.history(NightlyScheduler)).items, []);
   });
 
-  test('[9.1.3] the channels are consumed from start until the drain', async () => {
+  test('[scheduler-t53] the channels are consumed from start until the drain', async () => {
     const early = new FakeTransport();
     scheduler.hook(early);
     assert.equal(early.handlers.size, 0);
@@ -162,13 +166,13 @@ describe('[9.1] commands from a transport', () => {
     assert.equal(late.stopped.length, 11);
   });
 
-  test('[9.1.4] runCommand runs a command without a transport', async () => {
+  test('[scheduler-t54] runCommand runs a command without a transport', async () => {
     await start();
     await scheduler.runCommand('scheduler.pause-job', { job: 'NightlyScheduler', reason: 'x' });
     assert.equal((await scheduler.state(NightlyScheduler)).isPaused, true);
   });
 
-  test('[9.1.5] a trigger and a clear go to one pod, every other command to every pod', async () => {
+  test('[scheduler-t55] a trigger and a clear go to one pod, every other command to every pod', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     await start();
@@ -191,7 +195,7 @@ describe('[9.1] commands from a transport', () => {
     );
   });
 
-  test('[9.1.6] a command naming another service is skipped; one naming this service runs', async () => {
+  test('[scheduler-t56] a command naming another service is skipped; one naming this service runs', async () => {
     const service = systemInfo.serviceName;
     assert.notEqual(service, undefined, 'the tests know their service name');
     const transport = new FakeTransport();
@@ -227,10 +231,13 @@ describe('[9.1] commands from a transport', () => {
     await transport.deliver(ch.cancelRun, { service: 'billing-service', runId });
     assert.equal((await scheduler.state(WaitingScheduler)).last?.status, 'running');
     await transport.deliver(ch.cancelRun, { service, runId });
-    assert.equal((await scheduler.state(WaitingScheduler)).last?.status, 'cancelled');
+    // The record is closed when the job returns, a few ticks after the command.
+    await testTool.until(
+      async () => (await scheduler.state(WaitingScheduler)).last?.status === 'cancelled',
+    );
   });
 
-  test('[9.1.7] runCommand skips a command for another service, also one without a text service', async () => {
+  test('[scheduler-t57] runCommand skips a command for another service, also one without a text service', async () => {
     await start();
     await scheduler.runCommand('scheduler.stop-all', { service: 'billing-service' });
     await scheduler.runCommand('scheduler.stop-all', { service: 42 });
@@ -242,7 +249,7 @@ describe('[9.1] commands from a transport', () => {
     assert.equal((await scheduler.state(NightlyScheduler)).isStopped, true);
   });
 
-  test('[9.1.8] a command with malformed data is dropped, not rejected for redelivery', async () => {
+  test('[scheduler-t58] a command with malformed data is dropped, not rejected for redelivery', async () => {
     await start();
     await assert.doesNotReject(
       scheduler.runCommand('scheduler.pause-job', {
@@ -260,7 +267,7 @@ describe('[9.1] commands from a transport', () => {
     assert.equal((await scheduler.state(NightlyScheduler)).isPaused, false);
   });
 
-  test('[9.1.9] stop-all, start-all and a trigger without a service are dropped on every path, with a warning', async () => {
+  test('[scheduler-t59] stop-all, start-all and a trigger without a service are dropped on every path, with a warning', async () => {
     const lines = logger.$testCapture();
     try {
       const transport = new FakeTransport();
@@ -293,7 +300,7 @@ describe('[9.1] commands from a transport', () => {
     }
   });
 
-  test('[9.1.10] with HUB_VERIFY_KEY only commands signed by the central application run', async () => {
+  test('[scheduler-t60] with HUB_VERIFY_KEY only commands signed by the central application run', async () => {
     const pair = generateKeyPairSync('ed25519');
     const privateKey = pair.privateKey.export({ type: 'pkcs8', format: 'pem' });
     const publicKey = pair.publicKey.export({ type: 'spki', format: 'pem' });
@@ -349,8 +356,8 @@ describe('[9.1] commands from a transport', () => {
   });
 });
 
-describe('[9.2] timed changes', () => {
-  test('[9.2.1] a deactivation and an activation take effect at their times', async () => {
+describe('timed changes', () => {
+  test('[scheduler-t61] a deactivation and an activation take effect at their times', async () => {
     const changed: JobControlChanged[] = [];
     scheduler.hook({ controlChanged: (e) => void changed.push(e) });
     const fake = await start();
@@ -385,7 +392,7 @@ describe('[9.2] timed changes', () => {
     );
   });
 
-  test('[9.2.2] a pause with a later from holds only from then', async () => {
+  test('[scheduler-t62] a pause with a later from holds only from then', async () => {
     const fake = await start();
     await scheduler.commands.pause('NightlyScheduler', {
       reason: 'later',
@@ -397,7 +404,7 @@ describe('[9.2] timed changes', () => {
     assert.equal(outcome(await tick(fake)), 'skipped:paused');
   });
 
-  test('[9.2.3] invalid times and changes are refused', async () => {
+  test('[scheduler-t63] invalid times and changes are refused', async () => {
     await start();
     await assert.rejects(
       scheduler.commands.pause('NightlyScheduler', { reason: 'x', until: 'tomorrow' }),
@@ -425,7 +432,7 @@ describe('[9.2] timed changes', () => {
     );
   });
 
-  test('[9.2.4] a due change another pod claimed takes effect here without being written or announced', async () => {
+  test('[scheduler-t64] a due change another pod claimed takes effect here without being written or announced', async () => {
     const memory = memorySchedulerStore();
     // Every claim of a change is lost, as when another pod claimed it first.
     const store: SchedulerStore = {
@@ -466,8 +473,8 @@ describe('[9.2] timed changes', () => {
   });
 });
 
-describe('[9.3] cancel', () => {
-  test('[9.3.1] cancel aborts the signal and the run ends cancelled', async () => {
+describe('cancel', () => {
+  test('[scheduler-t65] cancel aborts the signal and the run ends cancelled', async () => {
     await start();
     const run = scheduler.trigger(WaitingScheduler, { by: 'alice' });
     await testTool.settle(20);
@@ -483,7 +490,7 @@ describe('[9.3] cancel', () => {
     assert.equal((await scheduler.state(WaitingScheduler)).last?.status, 'cancelled');
   });
 
-  test('[9.3.2] an unknown run and a finished one cannot be cancelled', async () => {
+  test('[scheduler-t66] an unknown run and a finished one cannot be cancelled', async () => {
     await start();
     await assert.rejects(scheduler.commands.cancel('no-such-run'), RunNotFoundError);
     const done = await schedulerTesting.run(NightlyScheduler);
@@ -491,8 +498,8 @@ describe('[9.3] cancel', () => {
   });
 });
 
-describe('[9.4] the remote switch and the code', () => {
-  test('[9.4.1] disable skips the runs of an enabled job until enable', async () => {
+describe('the remote switch and the code', () => {
+  test('[scheduler-t67] disable skips the runs of an enabled job until enable', async () => {
     const fake = await start();
     await scheduler.commands.disable('NightlyScheduler', { reason: 'broken', by: 'ops' });
     const state = await scheduler.commands.state('NightlyScheduler');
@@ -503,7 +510,7 @@ describe('[9.4] the remote switch and the code', () => {
     assert.equal(outcome(await tick(fake)), 'success:');
   });
 
-  test('[9.4.2] enable does not turn on a job the code disables', async () => {
+  test('[scheduler-t68] enable does not turn on a job the code disables', async () => {
     const fake = await start();
     assert.equal(fake.jobs.has('OffScheduler'), false);
     await scheduler.commands.enable('OffScheduler', { by: 'ops' });
@@ -512,7 +519,7 @@ describe('[9.4] the remote switch and the code', () => {
     assert.equal(fake.jobs.has('OffScheduler'), false);
   });
 
-  test('[9.4.3] jobs lists every job with its state', async () => {
+  test('[scheduler-t69] jobs lists every job with its state', async () => {
     await start();
     const jobs = await scheduler.commands.jobs();
     testMatch.same(jobs.map((j) => j.job).sort(), [

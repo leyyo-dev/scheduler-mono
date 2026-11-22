@@ -102,8 +102,8 @@ afterEach(() => {
   schedulerTesting.reset();
 });
 
-describe('[2.1] limits and the lifecycle', () => {
-  test('[2.1.1] maxConcurrency makes runs wait for a place', async () => {
+describe('limits and the lifecycle', () => {
+  test('[scheduler-t82] maxConcurrency makes runs wait for a place', async () => {
     ManualSchedulerProvider.create().scheduler({ maxConcurrency: 2 }).attach();
     running = 0;
     most = 0;
@@ -116,7 +116,7 @@ describe('[2.1] limits and the lifecycle', () => {
     assert.equal(most, 2);
   });
 
-  test('[2.1.2] a start job runs once when the scheduler starts', async () => {
+  test('[scheduler-t83] a start job runs once when the scheduler starts', async () => {
     ManualSchedulerProvider.create().attach();
     scheduler.mount({ jobs: [WarmScheduler] });
     await scheduler.start();
@@ -128,7 +128,7 @@ describe('[2.1] limits and the lifecycle', () => {
     );
   });
 
-  test('[2.1.3] a drain aborts the runs; one that listens ends interrupted', async () => {
+  test('[scheduler-t84] a drain aborts the runs; one that listens ends interrupted', async () => {
     ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
     const run = scheduler.trigger(EndlessScheduler);
     await testTool.settle(20);
@@ -137,7 +137,7 @@ describe('[2.1] limits and the lifecycle', () => {
     assert.throws(() => scheduler.trigger(EndlessScheduler), { message: /shutting down/ });
   });
 
-  test('[2.1.4] a run that does not end within shutdownWaitMs is recorded interrupted', async () => {
+  test('[scheduler-t85] a run that does not end within shutdownWaitMs is recorded interrupted', async () => {
     ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 20 }).attach();
     const run = scheduler.trigger(DeafScheduler);
     await testTool.settle(5);
@@ -147,18 +147,18 @@ describe('[2.1] limits and the lifecycle', () => {
     assert.equal((await scheduler.history(DeafScheduler)).items[0]?.status, 'interrupted');
   });
 
-  test('[2.1.5] invalid setup options are developer errors', () => {
+  test('[scheduler-t86] invalid setup options are developer errors', () => {
     assert.throws(
       () => ManualSchedulerProvider.create().scheduler({ maxConcurrency: 0 }).attach(),
       testMatch.error({ code: 'leyyo.scheduler.invalid-options' }),
     );
   });
 
-  test('[2.1.6] clearing an unknown run is refused', async () => {
+  test('[scheduler-t87] clearing an unknown run is refused', async () => {
     await assert.rejects(scheduler.clear('no-such-run'), RunNotFoundError);
   });
 
-  test('[2.1.7] a timed out run keeps its place and its running record until its job returns', async () => {
+  test('[scheduler-t88] a timed out run keeps its place and its running record until its job returns', async () => {
     const store = memorySchedulerStore();
     ManualSchedulerProvider.create().scheduler({ maxConcurrency: 1, store }).attach();
     lateRuns = 0;
@@ -176,7 +176,7 @@ describe('[2.1] limits and the lifecycle', () => {
     assert.equal(lateRuns, 1);
   });
 
-  test('[2.1.8] a run waiting for a place when a drain begins never starts', async () => {
+  test('[scheduler-t89] a run waiting for a place when a drain begins never starts', async () => {
     ManualSchedulerProvider.create()
       .scheduler({ maxConcurrency: 1, shutdownWaitMs: 1_000 })
       .attach();
@@ -193,7 +193,7 @@ describe('[2.1] limits and the lifecycle', () => {
     assert.equal(lateRuns, 0);
   });
 
-  test('[2.1.9] the log of a finished run carries the shape of its result, never its values', async () => {
+  test('[scheduler-t90] the log of a finished run carries the shape of its result, never its values', async () => {
     const lines: string[] = [];
     const keep = (...args: unknown[]): void => {
       lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
@@ -220,7 +220,7 @@ describe('[2.1] limits and the lifecycle', () => {
     assert.ok(!finished.join('\n').includes('private-value-123'));
   });
 
-  test('[2.1.10] timer options longer than a Node.js timer are refused', () => {
+  test('[scheduler-t91] timer options longer than a Node.js timer are refused', () => {
     assert.throws(
       () => ManualSchedulerProvider.create().scheduler({ heartbeatMs: 2_147_483_648 }).attach(),
       testMatch.error({ code: 'leyyo.scheduler.invalid-options' }),
@@ -243,8 +243,8 @@ describe('[2.1] limits and the lifecycle', () => {
 // Every exported literal value and error class has an en text (the leyyo `txt` rule).
 const texts = en as Record<string, Record<string, string> | undefined>;
 
-describe('[2.2] en texts', () => {
-  test('[2.2.1] every literal value has a text', () => {
+describe('en texts', () => {
+  test('[scheduler-t92] every literal value has a text', () => {
     const check = (fqn: string, items: readonly string[]): void => {
       assert.equal(getFqn(items), fqn, fqn);
       testMatch.same(Object.keys(texts[fqn] ?? {}).sort(), [...items].sort(), fqn);
@@ -258,7 +258,7 @@ describe('[2.2] en texts', () => {
     check('leyyo.scheduler.JobControlAction', JobControlActionItems);
   });
 
-  test('[2.2.2] every error class has a text', () => {
+  test('[scheduler-t93] every error class has a text', () => {
     const errors = texts['leyyo.scheduler.error'] ?? {};
     for (const cls of [
       DryRunRefusedError,

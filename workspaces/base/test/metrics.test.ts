@@ -65,8 +65,8 @@ function totals(infra: RecordingInfra, name: string): Map<string, number> {
   return found;
 }
 
-describe('[6.1] metrics', () => {
-  test('[6.1.1] runs are counted by status, executed runs measured, errors counted by name', async () => {
+describe('metrics', () => {
+  test('[scheduler-t94] runs are counted by status, executed runs measured, errors counted by name', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     assert.equal((await schedulerTesting.run(MeteredScheduler)).status, 'success');
@@ -85,8 +85,8 @@ describe('[6.1] metrics', () => {
   });
 });
 
-describe('[6.2] drain needs', () => {
-  test('[6.2.1] the host tells drainNeeds the drain budget of the scheduler at start', async () => {
+describe('drain needs', () => {
+  test('[scheduler-t95] the host tells drainNeeds the drain budget of the scheduler at start', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     ManualSchedulerProvider.create().attach();
@@ -99,7 +99,7 @@ describe('[6.2] drain needs', () => {
     }
   });
 
-  test('[6.2.2] a job that listens to its signal ends at the drain; the drain need is told at start (site card drain-time)', async () => {
+  test('[scheduler-t96] a job that listens to its signal ends at the drain; the drain need is told at start (site card drain-time)', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();

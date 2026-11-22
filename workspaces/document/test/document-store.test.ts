@@ -32,22 +32,22 @@ schedulerStoreSuite(2, async () => {
   return store;
 });
 
-describe('[4.1] opening', () => {
-  test('[4.1.1] the store is found by name', async () => {
+describe('opening', () => {
+  test('[scheduler-t165] the store is found by name', async () => {
     await memory('billing');
     const store = documentSchedulerStore('billing');
     await store.open();
     assert.equal(store.name, 'document:billing');
   });
 
-  test('[4.1.2] an unknown store name is a developer error', async () => {
+  test('[scheduler-t166] an unknown store name is a developer error', async () => {
     await assert.rejects(
       documentSchedulerStore('nope').open(),
       testMatch.error({ code: 'leyyo.scheduler.plug-not-found' }),
     );
   });
 
-  test('[4.1.3] a function in place of the store is resolved at every use', async () => {
+  test('[scheduler-t167] a function in place of the store is resolved at every use', async () => {
     let tenant = 'tenant-a';
     const store = documentSchedulerStore(() => tenant);
     // Nothing is resolved at start: the stores do not exist yet.
@@ -78,8 +78,8 @@ const runOf = (runId: string): RunRecord => ({
   timezone: 'UTC',
 });
 
-describe('[4.2] closing a run', () => {
-  test('[4.2.1] the lock is freed also when a heartbeat changed it between the read and the remove', async () => {
+describe('closing a run', () => {
+  test('[scheduler-t168] the lock is freed also when a heartbeat changed it between the read and the remove', async () => {
     const db = await memory();
     let shouldInterfere = false;
     const original = db.collection.bind(db);
@@ -117,7 +117,7 @@ describe('[4.2] closing a run', () => {
     assert.equal(await store.claim(runOf('run-2'), options), 'claimed');
   });
 
-  test('[4.2.2] a write that keeps meeting other writes fails with the conflict and a warning, never lost silently', async () => {
+  test('[scheduler-t169] a write that keeps meeting other writes fails with the conflict and a warning, never lost silently', async () => {
     const db = await memory();
     let shouldConflict = false;
     let replaces = 0;

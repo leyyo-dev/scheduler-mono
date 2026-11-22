@@ -1,4 +1,4 @@
-import { Field, Input } from '@leyyo/core';
+import { Field, Fqn, Input, Output } from '@leyyo/core';
 import type { HttpList } from '@leyyo/common-http';
 import {
   Body,
@@ -15,6 +15,7 @@ import {
   Status,
 } from '@leyyo/common-http';
 import type { JobState, RunRecord } from '@leyyo/scheduler';
+import { FQN } from './namespace.ts';
 import type { SchedulerRunEvent } from './run-feed.ts';
 
 /** A job named in the path by its identity (its class's FQN). */
@@ -111,6 +112,7 @@ export interface TriggeredJob {
  * Every command goes through `SchedulerCommands` of `@leyyo/scheduler`.
  */
 // claude-ignore sty.3 -- remote contract of the scheduler panel; clients extend it whole with @Remote
+@Fqn(FQN)
 @HttpApi('/leyyo/scheduler')
 export class SchedulerApi {
   /** Every job of the service with its state; not paged. */
@@ -128,6 +130,8 @@ export class SchedulerApi {
   @Get('/events')
   @EventStream({ id: 'id' })
   @Input(SchedulerEventsQuery)
+  // The type of an item: leyyo gen records no AsyncIterable return type.
+  @Output(FQN.of('SchedulerRunEvent'))
   events(input: SchedulerEventsQuery): AsyncIterable<SchedulerRunEvent> {
     return contract(input);
   }
@@ -158,6 +162,7 @@ export class SchedulerApi {
   @Post('/jobs/:job/pause')
   @Input(PauseJobInput)
   @Status(204)
+  @Output('undefined')
   pause(input: PauseJobInput): Promise<void> {
     return contract(input);
   }
@@ -166,6 +171,7 @@ export class SchedulerApi {
   @Post('/jobs/:job/resume')
   @Input(ResumeJobInput)
   @Status(204)
+  @Output('undefined')
   resume(input: ResumeJobInput): Promise<void> {
     return contract(input);
   }
@@ -174,6 +180,7 @@ export class SchedulerApi {
   @Post('/jobs/:job/enable')
   @Input(SwitchJobInput)
   @Status(204)
+  @Output('undefined')
   enable(input: SwitchJobInput): Promise<void> {
     return contract(input);
   }
@@ -182,6 +189,7 @@ export class SchedulerApi {
   @Post('/jobs/:job/disable')
   @Input(SwitchJobInput)
   @Status(204)
+  @Output('undefined')
   disable(input: SwitchJobInput): Promise<void> {
     return contract(input);
   }
@@ -190,6 +198,7 @@ export class SchedulerApi {
   @Post('/jobs/:job/changes')
   @Input(ScheduleChangeInput)
   @Status(204)
+  @Output('undefined')
   schedule(input: ScheduleChangeInput): Promise<void> {
     return contract(input);
   }
@@ -198,6 +207,7 @@ export class SchedulerApi {
   @Delete('/jobs/:job/changes/:changeId')
   @Input(ChangePath)
   @Status(204)
+  @Output('undefined')
   unschedule(input: ChangePath): Promise<void> {
     return contract(input);
   }
@@ -206,6 +216,7 @@ export class SchedulerApi {
   @Post('/runs/:runId/cancel')
   @Input(CancelRunInput)
   @Status(204)
+  @Output('undefined')
   cancel(input: CancelRunInput): Promise<void> {
     return contract(input);
   }
@@ -214,6 +225,7 @@ export class SchedulerApi {
   @Post('/stop-all')
   @Input(AllJobsInput)
   @Status(204)
+  @Output('undefined')
   stopAll(input: AllJobsInput): Promise<void> {
     return contract(input);
   }
@@ -222,6 +234,7 @@ export class SchedulerApi {
   @Post('/start-all')
   @Input(AllJobsInput)
   @Status(204)
+  @Output('undefined')
   startAll(input: AllJobsInput): Promise<void> {
     return contract(input);
   }

@@ -18,8 +18,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe('[10.1] importing the package', () => {
-  test('[10.1.1] without a job and a timing provider the lifecycle starts nothing', async () => {
+describe('importing the package', () => {
+  test('[scheduler-t79] without a job and a timing provider the lifecycle starts nothing', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     const timers = vi.spyOn(globalThis, 'setInterval');
@@ -38,7 +38,7 @@ describe('[10.1] importing the package', () => {
     testMatch.same(transport.channels, [], 'no drained event');
   });
 
-  test('[10.1.2] with a timing provider and no job the scheduler starts', async () => {
+  test('[scheduler-t80] with a timing provider and no job the scheduler starts', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     const fake = ManualSchedulerProvider.create().attach();
@@ -52,7 +52,7 @@ describe('[10.1] importing the package', () => {
     testMatch.same(transport.channels, ['scheduler.announced', 'scheduler.drained']);
   });
 
-  test('[10.1.3] with a job and no timing provider the scheduler starts for manual runs', async () => {
+  test('[scheduler-t81] with a job and no timing provider the scheduler starts for manual runs', async () => {
     // Defined here, last: from now on the registry of this file knows a job.
     @Scheduler()
     class ManualScheduler extends BaseScheduler {

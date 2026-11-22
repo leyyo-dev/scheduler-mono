@@ -42,7 +42,8 @@ export interface RunRecord {
   readonly status: RunStatus;
   /** Set when `status` is `skipped`. */
   readonly skipReason?: SkipReason;
-  readonly result?: SchedulerResult;
+  /** A `SchedulerResult`, written out: `leyyo gen` records no alias of `Record`. */
+  readonly result?: Record<string, unknown>;
   readonly progress?: SchedulerProgress;
   readonly errorCount: number;
   readonly error?: RunError;

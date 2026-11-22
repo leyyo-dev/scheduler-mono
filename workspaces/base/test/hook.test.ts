@@ -78,8 +78,8 @@ afterEach(() => {
   schedulerTesting.reset();
 });
 
-describe('[8.1] events', () => {
-  test('[8.1.1] every event reaches a hook object', async () => {
+describe('events', () => {
+  test('[scheduler-t72] every event reaches a hook object', async () => {
     const hook = recordingHook();
     scheduler.hook(hook);
     await start();
@@ -120,7 +120,7 @@ describe('[8.1] events', () => {
     testMatch.like(finished, { job: 'HourlyScheduler', status: 'success' });
   });
 
-  test('[8.1.2] every event reaches a transport on scheduler.{event}, in kebab-case', async () => {
+  test('[scheduler-t73] every event reaches a transport on scheduler.{event}, in kebab-case', async () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     await start();
@@ -143,7 +143,7 @@ describe('[8.1] events', () => {
     testMatch.like(finished?.data, { runId: record.runId, status: 'success' });
   });
 
-  test('[8.1.3] progressed is sent on the heartbeat, only when the progress changed', async () => {
+  test('[scheduler-t74] progressed is sent on the heartbeat, only when the progress changed', async () => {
     const hook = recordingHook();
     scheduler.hook(hook);
     await start();
@@ -159,7 +159,7 @@ describe('[8.1] events', () => {
     );
   });
 
-  test('[8.1.4] a failing hook changes nothing; the others still hear', async () => {
+  test('[scheduler-t75] a failing hook changes nothing; the others still hear', async () => {
     const hook = recordingHook();
     scheduler.hook({
       started: () => Promise.reject(new BadRequestError('down')),
@@ -177,7 +177,7 @@ describe('[8.1] events', () => {
     );
   });
 
-  test('[8.1.5] a hook that keeps the history stops the purge of old runs', async () => {
+  test('[scheduler-t76] a hook that keeps the history stops the purge of old runs', async () => {
     const store = memorySchedulerStore();
     let purged = 0;
     store.purge = () => {
@@ -190,7 +190,7 @@ describe('[8.1] events', () => {
     assert.equal(purged, 0);
   });
 
-  test('[8.1.6] skipped runs are finished events too', async () => {
+  test('[scheduler-t77] skipped runs are finished events too', async () => {
     const hook = recordingHook();
     scheduler.hook(hook);
     const fake = await start(1_000);
@@ -204,7 +204,7 @@ describe('[8.1] events', () => {
     );
   });
 
-  test('[8.1.7] a progress that is not JSON never ends the heartbeat or the process', async () => {
+  test('[scheduler-t78] a progress that is not JSON never ends the heartbeat or the process', async () => {
     const hook = recordingHook();
     scheduler.hook(hook);
     await start();

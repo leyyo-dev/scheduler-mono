@@ -3,6 +3,8 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  Input,
+  RawOutput,
   stereotypes,
   type BaseError,
 } from '@leyyo/core';
@@ -206,7 +208,12 @@ export class BaseScheduler<R extends SchedulerResult = SchedulerResult, P = unde
    * The job's work; every job writes it.
    * @throws {DeveloperError} `leyyo.scheduler.run-not-written` when the job does not.
    */
+  // The input is the run's `SchedulerContext`, built by the engine, never data from outside; the
+  // result is free on purpose (`SchedulerResult`), kept in the run record as it is. Every job
+  // that overrides `run` takes both from here.
   @runDef.decorate()
+  @Input('unknown')
+  @RawOutput()
   run(ctx: SchedulerContext<P>): Promise<R> {
     throw new DeveloperError(
       'leyyo.scheduler.run-not-written',

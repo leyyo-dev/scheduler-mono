@@ -18,8 +18,8 @@ afterEach(() => {
   schedulerTesting.reset();
 });
 
-describe('[3.1] croner with the scheduler', () => {
-  test('[3.1.1] runs a job on its pattern, once per second', async () => {
+describe('croner with the scheduler', () => {
+  test('[scheduler-t163] runs a job on its pattern, once per second', async () => {
     CronerProvider.create().attach();
     scheduler.mount({ jobs: [TickScheduler] });
     await scheduler.start();
@@ -34,7 +34,7 @@ describe('[3.1] croner with the scheduler', () => {
     );
   });
 
-  test('[3.1.2] croner options Leyyo owns are left out; native holds the croner jobs', async () => {
+  test('[scheduler-t164] croner options Leyyo owns are left out; native holds the croner jobs', async () => {
     const timing = CronerProvider.create()
       .croner({ timezone: 'Asia/Tokyo', protect: true })
       .attach();

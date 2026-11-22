@@ -14,7 +14,7 @@ const suffix = Date.now().toString(36);
 const runs = `sched_runs_${suffix}`;
 const controls = `sched_controls_${suffix}`;
 
-describe.skipIf(url === undefined)('[3] couchbase', () => {
+describe.skipIf(url === undefined)('couchbase', () => {
   let store: DocumentCouchbase | undefined;
 
   beforeAll(async () => {

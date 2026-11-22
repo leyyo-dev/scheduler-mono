@@ -46,8 +46,8 @@ afterEach(() => {
   schedulerTesting.reset();
 });
 
-describe('[2.1] Kubernetes schedules', () => {
-  test('[2.1.1] five fields and descriptors pass', () => {
+describe('Kubernetes schedules', () => {
+  test('[scheduler-t191] five fields and descriptors pass', () => {
     const timing = K8sCronJobProvider.create().attach();
     for (const pattern of [
       '0 3 * * *',
@@ -63,7 +63,7 @@ describe('[2.1] Kubernetes schedules', () => {
     }
   });
 
-  test('[2.1.2] seconds, a time zone, values out of range and unknown descriptors fail', () => {
+  test('[scheduler-t192] seconds, a time zone, values out of range and unknown descriptors fail', () => {
     const timing = K8sCronJobProvider.create().attach();
     for (const pattern of [
       '* * * * * *',
@@ -86,8 +86,8 @@ describe('[2.1] Kubernetes schedules', () => {
   });
 });
 
-describe('[2.2] the provider in the scheduler', () => {
-  test('[2.2.1] times nothing and lists the jobs its CronJobs are made from', async () => {
+describe('the provider in the scheduler', () => {
+  test('[scheduler-t193] times nothing and lists the jobs its CronJobs are made from', async () => {
     const timing = K8sCronJobProvider.create().attach();
     scheduler.mount({ jobs: [InvoiceScheduler] });
     await scheduler.start();
@@ -100,15 +100,15 @@ describe('[2.2] the provider in the scheduler', () => {
   });
 });
 
-describe('[2.3] the one job mode', () => {
-  test('[2.3.1] the task is defined with the package', () => {
+describe('the one job mode', () => {
+  test('[scheduler-t194] the task is defined with the package', () => {
     assert.equal(
       tasks.find('scheduler.run-job')?.description,
       'Runs one scheduled job as the run of its time, records it and exits',
     );
   });
 
-  test('[2.3.2] runs the job as the run of its time, once', async () => {
+  test('[scheduler-t195] runs the job as the run of its time, once', async () => {
     K8sCronJobProvider.create().attach();
     scheduler.mount({ jobs: [InvoiceScheduler] });
     const record = await runJobTask.run(['InvoiceScheduler', '2026-11-13T00:00:00Z']);
@@ -118,14 +118,14 @@ describe('[2.3] the one job mode', () => {
     testMatch.same(seen, ['schedule@2026-11-13T00:00:00.000Z']);
   });
 
-  test('[2.3.3] without a time, the run is the one of the minute the pod started', async () => {
+  test('[scheduler-t196] without a time, the run is the one of the minute the pod started', async () => {
     K8sCronJobProvider.create().attach();
     const record = await runJobTask.run(['InvoiceScheduler']);
     assert.equal(record?.scheduledAt.getUTCSeconds(), 0);
     assert.equal(record.scheduledAt.getUTCMilliseconds(), 0);
   });
 
-  test('[2.3.4] a run that fails fails the task', async () => {
+  test('[scheduler-t197] a run that fails fails the task', async () => {
     K8sCronJobProvider.create().attach();
     shouldFail = true;
     await assert.rejects(
@@ -134,7 +134,7 @@ describe('[2.3] the one job mode', () => {
     );
   });
 
-  test('[2.3.5] a missing job, an unknown one and a bad time are refused', async () => {
+  test('[scheduler-t198] a missing job, an unknown one and a bad time are refused', async () => {
     K8sCronJobProvider.create().attach();
     await assert.rejects(
       runJobTask.run([]),
@@ -147,7 +147,7 @@ describe('[2.3] the one job mode', () => {
     await assert.rejects(runJobTask.run(['billing.NoSuchJob']), JobNotFoundError);
   });
 
-  test('[2.3.6] a store that cannot be reached fails the task, so the time is not lost silently', async () => {
+  test('[scheduler-t199] a store that cannot be reached fails the task, so the time is not lost silently', async () => {
     const store = memorySchedulerStore();
     store.claim = () => Promise.reject(new BadRequestError('down'));
     K8sCronJobProvider.create().scheduler({ store }).attach();
@@ -158,7 +158,7 @@ describe('[2.3] the one job mode', () => {
     testMatch.same(seen, []);
   });
 
-  test('[2.3.7] a job that ignores its signal fails the task at its timeout, without waiting for it', async () => {
+  test('[scheduler-t200] a job that ignores its signal fails the task at its timeout, without waiting for it', async () => {
     K8sCronJobProvider.create().attach();
     scheduler.mount({ jobs: [DeafScheduler] });
     const started = Date.now();
@@ -171,8 +171,8 @@ describe('[2.3] the one job mode', () => {
   });
 });
 
-describe('[2.4] en texts', () => {
-  test('[2.4.1] every error class has a text', () => {
+describe('en texts', () => {
+  test('[scheduler-t201] every error class has a text', () => {
     const errors =
       (en as Record<string, Record<string, string> | undefined>)['leyyo.scheduler.k8s.error'] ?? {};
     assert.equal(typeof errors[RunFailedError.name], 'string');

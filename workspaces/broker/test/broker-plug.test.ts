@@ -41,7 +41,7 @@ afterEach(async () => {
   brokers.$testReset();
 });
 
-describe('[2.2] the commands', () => {
+describe('the commands', () => {
   const start = async (): Promise<BrokerMemory> => {
     const broker = await memory();
     ManualSchedulerProvider.create()
@@ -52,7 +52,7 @@ describe('[2.2] the commands', () => {
     return broker;
   };
 
-  test('[2.2.1] a trigger runs the job with its payload', async () => {
+  test('[scheduler-t155] a trigger runs the job with its payload', async () => {
     const broker = await start();
     runs = 0;
     await broker.publish(SCHEDULER_TOPICS.triggerJob, {
@@ -68,7 +68,7 @@ describe('[2.2] the commands', () => {
     testMatch.same(seen, { kind: 'cron', job: 'ReportScheduler', runId: items[0].runId });
   });
 
-  test('[2.2.2] a pause and a resume reach the job', async () => {
+  test('[scheduler-t156] a pause and a resume reach the job', async () => {
     const broker = await start();
     await broker.publish(SCHEDULER_TOPICS.pauseJob, {
       data: { job: 'ReportScheduler', reason: 'maintenance', until: '2099-01-01T00:00:00Z' },
@@ -82,7 +82,7 @@ describe('[2.2] the commands', () => {
     assert.equal((await scheduler.state(ReportScheduler)).isPaused, false);
   });
 
-  test('[2.2.3] a command of another service and a malformed one are skipped, not retried', async () => {
+  test('[scheduler-t157] a command of another service and a malformed one are skipped, not retried', async () => {
     const broker = await start();
     await broker.publish(SCHEDULER_TOPICS.triggerJob, { data: { service, job: 'other.Job' } });
     await broker.publish(SCHEDULER_TOPICS.clearRun, { data: { runId: 'not-ours' } });
@@ -93,7 +93,7 @@ describe('[2.2] the commands', () => {
     assert.equal((await scheduler.state(ReportScheduler)).isPaused, false);
   });
 
-  test('[2.2.4] after a drain no command is taken', async () => {
+  test('[scheduler-t158] after a drain no command is taken', async () => {
     const broker = await start();
     runs = 0;
     await scheduler.drain();
@@ -105,7 +105,7 @@ describe('[2.2] the commands', () => {
     assert.equal(runs, 0);
   });
 
-  test('[2.2.5] an unknown broker name stops the start', async () => {
+  test('[scheduler-t159] an unknown broker name stops the start', async () => {
     ManualSchedulerProvider.create()
       .scheduler({ extensions: [brokerSchedulerCommands('nope')] })
       .attach();
@@ -116,7 +116,7 @@ describe('[2.2] the commands', () => {
     );
   });
 
-  test('[2.2.6] a stop-all naming another service is skipped, one naming this service runs', async () => {
+  test('[scheduler-t160] a stop-all naming another service is skipped, one naming this service runs', async () => {
     const broker = await start();
     await broker.publish(SCHEDULER_TOPICS.stopAll, {
       data: { service: 'billing-service', reason: 'not ours' },
@@ -132,8 +132,8 @@ describe('[2.2] the commands', () => {
   });
 });
 
-describe('[2.3] hooks and the new commands', () => {
-  test('[2.3.2] disable, stop-all and cancel go through the scheduler commands', async () => {
+describe('hooks and the new commands', () => {
+  test('[scheduler-t161] disable, stop-all and cancel go through the scheduler commands', async () => {
     const broker = await memory();
     ManualSchedulerProvider.create()
       .scheduler({ extensions: [brokerSchedulerCommands('events')] })
@@ -154,8 +154,8 @@ describe('[2.3] hooks and the new commands', () => {
   });
 });
 
-describe('[2.4] commands that need their service', () => {
-  test('[2.4.1] stop-all, start-all and a trigger without a service are dropped, not retried', async () => {
+describe('commands that need their service', () => {
+  test('[scheduler-t162] stop-all, start-all and a trigger without a service are dropped, not retried', async () => {
     const lines = logger.$testCapture();
     try {
       const broker = await memory();

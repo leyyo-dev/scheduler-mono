@@ -1,0 +1,777 @@
+{
+  "version": 1,
+  "package": {
+    "name": "@leyyo/scheduler",
+    "version": "2.0.12"
+  },
+  "packages": {},
+  "versions": {},
+  "types": {
+    "leyyo.scheduler.AllJobsCommand": {
+      "extends": [
+        "leyyo.scheduler.SchedulerCommandTarget"
+      ],
+      "fields": {
+        "reason": {
+          "type": "string | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.CancelRunCommand": {
+      "extends": [
+        "leyyo.scheduler.SchedulerCommandTarget"
+      ],
+      "fields": {
+        "runId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.ChangeClaim": {
+      "fields": {
+        "claimId": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "changeId": {
+          "type": "string"
+        },
+        "at": {
+          "type": "date"
+        }
+      }
+    },
+    "leyyo.scheduler.ClaimOptions": {
+      "fields": {
+        "canOverlap": {
+          "type": "boolean"
+        },
+        "staleBefore": {
+          "type": "date"
+        },
+        "staleMs": {
+          "type": "number"
+        }
+      }
+    },
+    "leyyo.scheduler.ClearRunCommand": {
+      "extends": [
+        "leyyo.scheduler.SchedulerCommandTarget"
+      ],
+      "fields": {
+        "runId": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.CronCallFields": {
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "attempt": {
+          "type": "number"
+        },
+        "scheduledAt": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.JobChange": {
+      "fields": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "leyyo.scheduler.ScheduledAction"
+        },
+        "at": {
+          "type": "date"
+        },
+        "reason": {
+          "type": "string | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.JobControl": {
+      "fields": {
+        "pause": {
+          "type": "leyyo.scheduler.JobPause | undefined"
+        },
+        "disabled": {
+          "type": "leyyo.scheduler.JobSwitch | undefined"
+        },
+        "stopped": {
+          "type": "leyyo.scheduler.JobSwitch | undefined"
+        },
+        "changes": {
+          "type": "leyyo.scheduler.JobChange[] | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.JobControlChanged": {
+      "fields": {
+        "service": {
+          "type": "string"
+        },
+        "pod": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "action": {
+          "type": "leyyo.scheduler.JobControlAction"
+        },
+        "control": {
+          "type": "leyyo.scheduler.JobControl"
+        },
+        "changeId": {
+          "type": "string | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        },
+        "at": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.JobDeclaration": {
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string | undefined"
+        },
+        "pattern": {
+          "type": "string | undefined"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "isEnabled": {
+          "type": "boolean"
+        },
+        "shouldRunOnStart": {
+          "type": "boolean"
+        },
+        "canOverlap": {
+          "type": "boolean"
+        },
+        "canDryRun": {
+          "type": "boolean"
+        },
+        "timeoutMs": {
+          "type": "number | undefined"
+        },
+        "onError": {
+          "type": "leyyo.scheduler.ErrorMode"
+        },
+        "misfirePolicy": {
+          "type": "leyyo.scheduler.MisfirePolicy"
+        }
+      }
+    },
+    "leyyo.scheduler.JobOptions": {
+      "fields": {
+        "timezone": {
+          "type": "string | undefined"
+        },
+        "shouldRunOnStart": {
+          "type": "boolean | undefined"
+        },
+        "canOverlap": {
+          "type": "boolean | undefined"
+        },
+        "timeoutMs": {
+          "type": "number | undefined"
+        },
+        "onError": {
+          "type": "leyyo.scheduler.ErrorMode | undefined"
+        },
+        "misfirePolicy": {
+          "type": "leyyo.scheduler.MisfirePolicy | undefined"
+        },
+        "canDryRun": {
+          "type": "boolean | undefined"
+        },
+        "delivery": {
+          "type": "leyyo.scheduler.Delivery | undefined"
+        },
+        "canResume": {
+          "type": "boolean | undefined"
+        },
+        "description": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.JobPause": {
+      "fields": {
+        "from": {
+          "type": "date | undefined"
+        },
+        "until": {
+          "type": "date | undefined"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string | undefined"
+        },
+        "at": {
+          "type": "date"
+        }
+      }
+    },
+    "leyyo.scheduler.JobState": {
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string | undefined"
+        },
+        "pattern": {
+          "type": "string | undefined"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "isEnabled": {
+          "type": "boolean"
+        },
+        "pause": {
+          "type": "leyyo.scheduler.JobPause | undefined"
+        },
+        "isPaused": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "leyyo.scheduler.JobSwitch | undefined"
+        },
+        "isDisabled": {
+          "type": "boolean"
+        },
+        "stopped": {
+          "type": "leyyo.scheduler.JobSwitch | undefined"
+        },
+        "isStopped": {
+          "type": "boolean"
+        },
+        "changes": {
+          "type": "leyyo.scheduler.JobChange[]"
+        },
+        "last": {
+          "type": "leyyo.scheduler.RunRecord | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.JobSwitch": {
+      "fields": {
+        "reason": {
+          "type": "string | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        },
+        "at": {
+          "type": "date"
+        }
+      }
+    },
+    "leyyo.scheduler.PauseJobCommand": {
+      "extends": [
+        "leyyo.scheduler.SchedulerCommandTarget"
+      ],
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string | undefined"
+        },
+        "until": {
+          "type": "string | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.PauseOptions": {
+      "fields": {
+        "from": {
+          "type": "date | undefined"
+        },
+        "until": {
+          "type": "date | undefined"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.PlugKind": {
+      "params": [
+        "T"
+      ],
+      "fields": {
+        "kind": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.ResumeJobCommand": {
+      "extends": [
+        "leyyo.scheduler.SchedulerCommandTarget"
+      ],
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.RunError": {
+      "fields": {
+        "name": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.RunIds": {
+      "fields": {}
+    },
+    "leyyo.scheduler.RunList": {
+      "fields": {
+        "items": {
+          "type": "leyyo.scheduler.RunRecord[]"
+        }
+      }
+    },
+    "leyyo.scheduler.RunPage": {
+      "fields": {
+        "items": {
+          "type": "leyyo.scheduler.RunRecord[]"
+        },
+        "total": {
+          "type": "number"
+        }
+      }
+    },
+    "leyyo.scheduler.RunRecord": {
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "leyyo.scheduler.RunTrigger"
+        },
+        "scheduledAt": {
+          "type": "date"
+        },
+        "startedAt": {
+          "type": "date"
+        },
+        "finishedAt": {
+          "type": "date | undefined"
+        },
+        "durationMs": {
+          "type": "number | undefined"
+        },
+        "pod": {
+          "type": "string"
+        },
+        "status": {
+          "type": "leyyo.scheduler.RunStatus"
+        },
+        "skipReason": {
+          "type": "leyyo.scheduler.SkipReason | undefined"
+        },
+        "result": {
+          "type": "Record<string, unknown> | undefined"
+        },
+        "progress": {
+          "type": "leyyo.scheduler.SchedulerProgress | undefined"
+        },
+        "errorCount": {
+          "type": "number"
+        },
+        "error": {
+          "type": "leyyo.scheduler.RunError | undefined"
+        },
+        "heartbeatAt": {
+          "type": "date | undefined"
+        },
+        "correlationId": {
+          "type": "string"
+        },
+        "isDryRun": {
+          "type": "boolean"
+        },
+        "payload": {
+          "type": "unknown"
+        },
+        "pattern": {
+          "type": "string | undefined"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "triggeredBy": {
+          "type": "string | undefined"
+        },
+        "cancelledBy": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.ScheduleChangeCommand": {
+      "extends": [
+        "leyyo.scheduler.SchedulerCommandTarget"
+      ],
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "change": {
+          "type": "leyyo.scheduler.ScheduledChange"
+        }
+      }
+    },
+    "leyyo.scheduler.ScheduledChange": {
+      "fields": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "leyyo.scheduler.ScheduledAction"
+        },
+        "at": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerAnnounced": {
+      "fields": {
+        "service": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "pod": {
+          "type": "string"
+        },
+        "jobs": {
+          "type": "leyyo.scheduler.JobDeclaration[]"
+        },
+        "at": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerBeat": {
+      "fields": {
+        "service": {
+          "type": "string"
+        },
+        "pod": {
+          "type": "string"
+        },
+        "runIds": {
+          "type": "string[]"
+        },
+        "at": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerCommandRouter": {
+      "fields": {}
+    },
+    "leyyo.scheduler.SchedulerCommands": {
+      "fields": {}
+    },
+    "leyyo.scheduler.SchedulerCommandTarget": {
+      "fields": {
+        "service": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerContext": {
+      "params": [
+        "P"
+      ],
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "leyyo.scheduler.RunTrigger"
+        },
+        "scheduledAt": {
+          "type": "date"
+        },
+        "startedAt": {
+          "type": "date"
+        },
+        "payload": {
+          "type": "P | undefined"
+        },
+        "isDryRun": {
+          "type": "boolean"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerDrained": {
+      "fields": {
+        "service": {
+          "type": "string"
+        },
+        "pod": {
+          "type": "string"
+        },
+        "interruptedRunIds": {
+          "type": "string[]"
+        },
+        "at": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerEngine": {
+      "fields": {
+        "commands": {
+          "type": "leyyo.scheduler.SchedulerCommands"
+        },
+        "isConfigured": {
+          "type": "boolean"
+        },
+        "drainBudgetMs": {
+          "type": "number"
+        },
+        "jobs": {
+          "type": "string[]"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerExtension": {
+      "fields": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerHook": {
+      "fields": {}
+    },
+    "leyyo.scheduler.SchedulerHookOptions": {
+      "fields": {
+        "keepsHistory": {
+          "type": "boolean | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerMetrics": {
+      "fields": {}
+    },
+    "leyyo.scheduler.SchedulerOptions": {
+      "fields": {
+        "store": {
+          "type": "leyyo.scheduler.SchedulerStore | undefined"
+        },
+        "extensions": {
+          "type": "leyyo.scheduler.SchedulerExtension[] | undefined"
+        },
+        "maxConcurrency": {
+          "type": "number | undefined"
+        },
+        "shutdownWaitMs": {
+          "type": "number | undefined"
+        },
+        "closeTimeoutMs": {
+          "type": "number | undefined"
+        },
+        "openTimeoutMs": {
+          "type": "number | undefined"
+        },
+        "heartbeatMs": {
+          "type": "number | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerProgress": {
+      "fields": {
+        "current": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number | undefined"
+        },
+        "key": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerProviderJob": {
+      "fields": {
+        "id": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerSetupOptions": {
+      "fields": {
+        "scheduler": {
+          "type": "leyyo.scheduler.SchedulerOptions | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.SchedulerStore": {
+      "fields": {
+        "name": {
+          "type": "string"
+        },
+        "isShared": {
+          "type": "boolean | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.StoredControlCodec": {
+      "fields": {}
+    },
+    "leyyo.scheduler.StoredControlParts": {
+      "fields": {}
+    },
+    "leyyo.scheduler.SwitchJobCommand": {
+      "extends": [
+        "leyyo.scheduler.SchedulerCommandTarget"
+      ],
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.TriggeredRun": {
+      "fields": {
+        "runId": {
+          "type": "string"
+        },
+        "finished": {
+          "type": "leyyo.scheduler.RunRecord"
+        }
+      }
+    },
+    "leyyo.scheduler.TriggerJobCommand": {
+      "extends": [
+        "leyyo.scheduler.SchedulerCommandTarget"
+      ],
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "unknown"
+        },
+        "isDryRun": {
+          "type": "boolean | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.TriggerOptions": {
+      "fields": {
+        "payload": {
+          "type": "unknown"
+        },
+        "isDryRun": {
+          "type": "boolean | undefined"
+        },
+        "correlationId": {
+          "type": "string | undefined"
+        },
+        "by": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.UnscheduleChangeCommand": {
+      "extends": [
+        "leyyo.scheduler.SchedulerCommandTarget"
+      ],
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "changeId": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "handlers": {}
+}

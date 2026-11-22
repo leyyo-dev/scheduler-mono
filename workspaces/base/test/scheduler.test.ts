@@ -143,8 +143,8 @@ afterEach(() => {
   schedulerTesting.reset();
 });
 
-describe('[1.1] a manual run', () => {
-  test('[1.1.1] runs the job and records its result, progress and ids', async () => {
+describe('a manual run', () => {
+  test('[scheduler-t103] runs the job and records its result, progress and ids', async () => {
     const record = await schedulerTesting.run(CountScheduler, { payload: { upTo: 5 } });
     assert.equal(record.status, 'success');
     testMatch.same(record.result, { counted: 5 });
@@ -156,30 +156,30 @@ describe('[1.1] a manual run', () => {
     assert.equal(record.errorCount, 0);
   });
 
-  test('[1.1.2] takes the correlation id of the call that triggered it', async () => {
+  test('[scheduler-t104] takes the correlation id of the call that triggered it', async () => {
     const record = await schedulerTesting.run(CountScheduler, { correlationId: 'panel-click-1' });
     assert.equal(record.correlationId, 'panel-click-1');
   });
 
-  test('[1.1.3] gives the run id at once', async () => {
+  test('[scheduler-t105] gives the run id at once', async () => {
     const run = scheduler.trigger(CountScheduler);
     assert.match(run.runId, UUID_V7);
     assert.equal((await run.finished).runId, run.runId);
   });
 
-  test('[1.1.4] an unknown job is refused', () => {
+  test('[scheduler-t106] an unknown job is refused', () => {
     assert.throws(() => scheduler.trigger('NoSuchScheduler'), JobNotFoundError);
   });
 
-  test('[1.1.5] a job that does not write run fails', async () => {
+  test('[scheduler-t107] a job that does not write run fails', async () => {
     const record = await schedulerTesting.run(NoRunScheduler);
     assert.equal(record.status, 'failed');
     assert.equal(record.errorCount, 1);
   });
 });
 
-describe('[1.2] errors', () => {
-  test('[1.2.1] with continue, errors are collected and the run is partial', async () => {
+describe('errors', () => {
+  test('[scheduler-t108] with continue, errors are collected and the run is partial', async () => {
     const record = await schedulerTesting.run(LenientScheduler);
     assert.equal(record.status, 'partial');
     testMatch.same(record.result, { sent: 1 });
@@ -187,7 +187,7 @@ describe('[1.2] errors', () => {
     testMatch.same(record.error, { name: 'BadRequestError', message: 'Bad item', ref: 'a' });
   });
 
-  test('[1.2.2] with stop, the first error ends the run', async () => {
+  test('[scheduler-t109] with stop, the first error ends the run', async () => {
     const record = await schedulerTesting.run(StrictScheduler);
     assert.equal(record.status, 'failed');
     assert.equal(record.errorCount, 1);
@@ -198,7 +198,7 @@ describe('[1.2] errors', () => {
     });
   });
 
-  test('[1.2.3] a thrown error fails the run', async () => {
+  test('[scheduler-t110] a thrown error fails the run', async () => {
     const record = await schedulerTesting.run(ThrowingScheduler);
     assert.equal(record.status, 'failed');
     assert.equal(record.errorCount, 1);
@@ -206,18 +206,18 @@ describe('[1.2] errors', () => {
   });
 });
 
-describe('[1.3] dry runs and time limits', () => {
-  test('[1.3.1] a dry run of a job without canDryRun is refused', () => {
+describe('dry runs and time limits', () => {
+  test('[scheduler-t111] a dry run of a job without canDryRun is refused', () => {
     assert.throws(() => scheduler.trigger(CountScheduler, { isDryRun: true }), DryRunRefusedError);
   });
 
-  test('[1.3.2] a job with canDryRun gets isDryRun', async () => {
+  test('[scheduler-t112] a job with canDryRun gets isDryRun', async () => {
     const record = await schedulerTesting.run(DryScheduler, { isDryRun: true });
     testMatch.same(record.result, { isDryRun: true });
     assert.equal(record.isDryRun, true);
   });
 
-  test('[1.3.3] a run past timeoutMs ends timeout and its late end changes nothing', async () => {
+  test('[scheduler-t113] a run past timeoutMs ends timeout and its late end changes nothing', async () => {
     const record = await schedulerTesting.run(SlowScheduler);
     assert.equal(record.status, 'timeout');
     assert.equal(record.error?.name, 'RunTimeoutError');
@@ -227,7 +227,7 @@ describe('[1.3] dry runs and time limits', () => {
   });
 });
 
-describe('[1.4] scheduled runs', () => {
+describe('scheduled runs', () => {
   const start = async (
     options: { store?: SchedulerStore } = {},
   ): Promise<ManualSchedulerProvider> => {
@@ -239,14 +239,14 @@ describe('[1.4] scheduled runs', () => {
     return fake;
   };
 
-  test('[1.4.1] jobs with a pattern are handed to the provider with their time zone', async () => {
+  test('[scheduler-t114] jobs with a pattern are handed to the provider with their time zone', async () => {
     const fake = await start();
     assert.equal(fake.isStarted, true);
     assert.equal(fake.jobs.get('NightlyScheduler')?.timezone, 'Europe/Istanbul');
     assert.equal(fake.jobs.get('NightlyScheduler')?.pattern, '0 3 * * *');
   });
 
-  test('[1.4.2] one tick runs once, also when it comes twice (one claim per time)', async () => {
+  test('[scheduler-t115] one tick runs once, also when it comes twice (one claim per time)', async () => {
     const fake = await start();
     const at = new Date('2026-11-07T00:00:00.400Z');
     fake.tick('NightlyScheduler', at);
@@ -258,7 +258,7 @@ describe('[1.4] scheduled runs', () => {
     assert.equal(items[0].trigger, 'schedule');
   });
 
-  test('[1.4.3] a run due while the previous one goes on is skipped (overlap)', async () => {
+  test('[scheduler-t116] a run due while the previous one goes on is skipped (overlap)', async () => {
     const fake = await start();
     fake.tick('LongScheduler', new Date('2026-11-07T00:00:00Z'));
     await testTool.settle(20);
@@ -271,7 +271,7 @@ describe('[1.4] scheduled runs', () => {
     assert.equal(items.find((r) => r.status === 'skipped')?.skipReason, 'overlap');
   });
 
-  test('[1.4.4] a paused job is skipped until resumed', async () => {
+  test('[scheduler-t117] a paused job is skipped until resumed', async () => {
     const fake = await start();
     await scheduler.pause(NightlyScheduler, { reason: 'maintenance', by: 'ops' });
     assert.equal((await scheduler.state(NightlyScheduler)).isPaused, true);
@@ -287,7 +287,7 @@ describe('[1.4] scheduled runs', () => {
     ]);
   });
 
-  test('[1.4.5] a pause with a passed until does not hold', async () => {
+  test('[scheduler-t118] a pause with a passed until does not hold', async () => {
     const fake = await start();
     await scheduler.pause(NightlyScheduler, { reason: 'short', until: new Date(Date.now() - 1) });
     fake.tick('NightlyScheduler', new Date('2026-11-07T00:00:00Z'));
@@ -295,7 +295,7 @@ describe('[1.4] scheduled runs', () => {
     assert.equal((await scheduler.history(NightlyScheduler)).items[0]?.status, 'success');
   });
 
-  test('[1.4.6] a store that cannot be reached skips the run (store-down)', async () => {
+  test('[scheduler-t119] a store that cannot be reached skips the run (store-down)', async () => {
     const store = memorySchedulerStore();
     store.claim = () => Promise.reject(new BadRequestError('down'));
     const notifier = recording();
@@ -309,7 +309,7 @@ describe('[1.4] scheduled runs', () => {
     testMatch.same(notifier.events, ['finished:skipped']);
   });
 
-  test('[1.4.7] state and history answer as lists do', async () => {
+  test('[scheduler-t120] state and history answer as lists do', async () => {
     const fake = await start();
     for (const day of ['07', '08', '09']) {
       fake.tick('NightlyScheduler', new Date(`2026-11-${day}T00:00:00Z`));
@@ -325,8 +325,8 @@ describe('[1.4] scheduled runs', () => {
   });
 });
 
-describe('[1.5] notifiers and clearing', () => {
-  test('[1.5.1] notifiers hear the start and the end; a failing one changes nothing', async () => {
+describe('notifiers and clearing', () => {
+  test('[scheduler-t121] notifiers hear the start and the end; a failing one changes nothing', async () => {
     const notifier = recording();
     const broken: SchedulerHook = {
       finished: () => Promise.reject(new BadRequestError('down')),
@@ -339,7 +339,7 @@ describe('[1.5] notifiers and clearing', () => {
     testMatch.same(notifier.events, ['started:CountScheduler', 'finished:success']);
   });
 
-  test('[1.5.2] a stuck run is cleared to abandoned; a finished one is not', async () => {
+  test('[scheduler-t122] a stuck run is cleared to abandoned; a finished one is not', async () => {
     const store = memorySchedulerStore();
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
     const stuck: RunRecord = {
@@ -362,8 +362,8 @@ describe('[1.5] notifiers and clearing', () => {
   });
 });
 
-describe('[1.6] checks at start', () => {
-  test('[1.6.1] a job with a pattern needs a provider', () => {
+describe('checks at start', () => {
+  test('[scheduler-t123] a job with a pattern needs a provider', () => {
     assert.throws(
       () => {
         scheduler.mount({ jobs: [NightlyScheduler] });
@@ -372,7 +372,7 @@ describe('[1.6] checks at start', () => {
     );
   });
 
-  test('[1.6.2] the provider checks the patterns', () => {
+  test('[scheduler-t124] the provider checks the patterns', () => {
     ManualSchedulerProvider.create().attach();
     assert.throws(
       () => {
@@ -382,7 +382,7 @@ describe('[1.6] checks at start', () => {
     );
   });
 
-  test('[1.6.3] an unknown time zone fails', () => {
+  test('[scheduler-t125] an unknown time zone fails', () => {
     assert.throws(
       () => {
         scheduler.mount({ jobs: [BadZoneScheduler] });
@@ -391,7 +391,7 @@ describe('[1.6] checks at start', () => {
     );
   });
 
-  test('[1.6.4] two jobs with one identity fail', () => {
+  test('[scheduler-t126] two jobs with one identity fail', () => {
     const make = (): AnyClass => {
       @Fqn('test.SameJob')
       @Scheduler()
@@ -405,7 +405,7 @@ describe('[1.6] checks at start', () => {
     testMatch.same(scheduler.jobs, ['test.SameJob']);
   });
 
-  test('[1.6.5] invalid options of @Scheduler fail when declared', () => {
+  test('[scheduler-t127] invalid options of @Scheduler fail when declared', () => {
     assert.throws(
       () => {
         @Scheduler({ timeoutMs: -1 })
@@ -485,13 +485,13 @@ const deadRun = (job: string, runId: string): RunRecord => ({
   timezone: 'UTC',
 });
 
-describe('[1.7] at least once and resuming', () => {
+describe('at least once and resuming', () => {
   afterEach(() => {
     seen.length = 0;
     shouldFail = false;
   });
 
-  test('[1.7.1] at least once needs a store the pods share', async () => {
+  test('[scheduler-t128] at least once needs a store the pods share', async () => {
     ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [TakeoverScheduler] });
     await assert.rejects(
@@ -502,7 +502,7 @@ describe('[1.7] at least once and resuming', () => {
     );
   });
 
-  test('[1.7.2] a run of a dead pod is taken over and goes on from its progress', async () => {
+  test('[scheduler-t129] a run of a dead pod is taken over and goes on from its progress', async () => {
     const store = sharedStore();
     await store.update(deadRun('TakeoverScheduler', 'dead-1'));
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
@@ -530,7 +530,7 @@ describe('[1.7] at least once and resuming', () => {
     ]);
   });
 
-  test('[1.7.3] at most once (the default) leaves a dead run stuck and gives no previous run', async () => {
+  test('[scheduler-t130] at most once (the default) leaves a dead run stuck and gives no previous run', async () => {
     const store = sharedStore();
     await store.update(deadRun('OnceScheduler', 'dead-2'));
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
@@ -542,7 +542,7 @@ describe('[1.7] at least once and resuming', () => {
     testMatch.same(seen, [{ trigger: 'manual', previous: undefined }]);
   });
 
-  test('[1.7.4] canResume gives the previous run that did not finish; after a finished one, none', async () => {
+  test('[scheduler-t131] canResume gives the previous run that did not finish; after a finished one, none', async () => {
     shouldFail = true;
     assert.equal((await scheduler.trigger(ResumeScheduler).finished).status, 'failed');
     shouldFail = false;
@@ -580,12 +580,12 @@ const plannedRun = (runId: string, at: string): RunRecord => ({
   status: 'success',
 });
 
-describe('[1.8] missed times and outside triggers', () => {
+describe('missed times and outside triggers', () => {
   afterEach(() => {
     ran.length = 0;
   });
 
-  test('[1.8.1] run-once needs a shared store and a provider that knows the times', async () => {
+  test('[scheduler-t132] run-once needs a shared store and a provider that knows the times', async () => {
     ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [MissedScheduler] });
     await assert.rejects(
@@ -606,7 +606,7 @@ describe('[1.8] missed times and outside triggers', () => {
     );
   });
 
-  test('[1.8.2] the latest missed time runs once at start, as that time', async () => {
+  test('[scheduler-t133] the latest missed time runs once at start, as that time', async () => {
     const store = sharedStore();
     await store.update(plannedRun('planned-1', '2026-11-10T06:00:00Z'));
     const fake = ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
@@ -626,7 +626,7 @@ describe('[1.8] missed times and outside triggers', () => {
     );
   });
 
-  test('[1.8.3] a job without planned runs has missed nothing', async () => {
+  test('[scheduler-t134] a job without planned runs has missed nothing', async () => {
     const fake = ManualSchedulerProvider.create()
       .scheduler({ store: sharedStore(), heartbeatMs: 1_000 })
       .attach();
@@ -637,7 +637,7 @@ describe('[1.8] missed times and outside triggers', () => {
     testMatch.same(ran, []);
   });
 
-  test('[1.8.4] runDue runs a job as its scheduled run once and gives its record', async () => {
+  test('[scheduler-t135] runDue runs a job as its scheduled run once and gives its record', async () => {
     ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [MissedScheduler, SwitchedOffScheduler] });
     const at = new Date('2026-11-13T06:00:00.400Z');
@@ -705,14 +705,14 @@ const watchedStore = (
   };
 };
 
-describe('[1.9] closing a run safely', () => {
+describe('closing a run safely', () => {
   afterEach(() => {
     vi.useRealTimers();
     letDeafGo();
     logger.$testReset();
   });
 
-  test('[1.9.1] a failed final write is retried while the heartbeat goes on; no takeover', async () => {
+  test('[scheduler-t136] a failed final write is retried while the heartbeat goes on; no takeover', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const store = watchedStore({ failFinal: 2 });
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
@@ -733,7 +733,7 @@ describe('[1.9] closing a run safely', () => {
     assert.equal(store.writes.length, count);
   });
 
-  test('[1.9.2] after the last try the failure is logged as an error and the heartbeat stops', async () => {
+  test('[scheduler-t137] after the last try the failure is logged as an error and the heartbeat stops', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const lines = logger.$testCapture();
     const store = watchedStore({ failFinal: 99 });
@@ -752,7 +752,7 @@ describe('[1.9] closing a run safely', () => {
     assert.equal(store.writes.length, count);
   });
 
-  test('[1.9.3] a job that ignores its signal loses its place after a grace period', async () => {
+  test('[scheduler-t138] a job that ignores its signal loses its place after a grace period', async () => {
     const lines = logger.$testCapture();
     const store = watchedStore();
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
@@ -775,7 +775,7 @@ describe('[1.9] closing a run safely', () => {
     letDeafGo();
   });
 
-  test('[1.9.4] the final write waits for a heartbeat still on its way', async () => {
+  test('[scheduler-t139] the final write waits for a heartbeat still on its way', async () => {
     // Fake timers: the job ends at 50 ms while the beat of 30 ms is on its way (until 90 ms), and
     // before two beats without a written heartbeat (60 ms) would abort it (1.9.6).
     vi.useFakeTimers({
@@ -795,7 +795,7 @@ describe('[1.9] closing a run safely', () => {
     assert.equal(ended, started);
   });
 
-  test('[1.9.6] a run whose heartbeats the store stops taking is aborted before another pod can take it over; its end is written later', async () => {
+  test('[scheduler-t140] a run whose heartbeats the store stops taking is aborted before another pod can take it over; its end is written later', async () => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
     });
@@ -836,7 +836,7 @@ describe('[1.9] closing a run safely', () => {
     testMatch.like(await store.findRun(runId), { status: 'failed' });
   });
 
-  test('[1.9.5] a failure while a run is closed is logged, never unhandled, and the run still ends', async () => {
+  test('[scheduler-t141] a failure while a run is closed is logged, never unhandled, and the run still ends', async () => {
     const lines = logger.$testCapture();
     vi.spyOn(schedulerMetrics, 'executed').mockImplementation(() => {
       throw new BadRequestError('metrics registry is broken');
@@ -877,12 +877,12 @@ class SelfDrainingScheduler extends BaseScheduler<{ waitedMs: number; aborted: b
   }
 }
 
-describe('[1.10] draining and opening', () => {
+describe('draining and opening', () => {
   afterEach(() => {
     logger.$testReset();
   });
 
-  test('[1.10.1] a drain aborts the runs first; a channel or an extension that never stops is given up', async () => {
+  test('[scheduler-t142] a drain aborts the runs first; a channel or an extension that never stops is given up', async () => {
     const lines = logger.$testCapture();
     const never = (): Promise<void> => new Promise<void>(() => undefined);
     const transport: HookTransport = {
@@ -926,7 +926,7 @@ describe('[1.10] draining and opening', () => {
     );
   });
 
-  test('[1.10.2] a failed opening of the store is forgotten; concurrent callers share one try', async () => {
+  test('[scheduler-t143] a failed opening of the store is forgotten; concurrent callers share one try', async () => {
     let opens = 0;
     const store: SchedulerStore = {
       ...sharedStore(),
@@ -958,7 +958,7 @@ describe('[1.10] draining and opening', () => {
     assert.equal(opens, 2);
   });
 
-  test('[1.10.3] the drain budget covers the wait for the runs and the final writes', () => {
+  test('[scheduler-t144] the drain budget covers the wait for the runs and the final writes', () => {
     ManualSchedulerProvider.create().attach();
     assert.equal(scheduler.drainBudgetMs, 60_000);
     schedulerTesting.reset();
@@ -968,7 +968,7 @@ describe('[1.10] draining and opening', () => {
     assert.equal(scheduler.drainBudgetMs, 38_000);
   });
 
-  test('[1.10.4] a store down for a moment at start is opened again by the retry, with a warning per try', async () => {
+  test('[scheduler-t145] a store down for a moment at start is opened again by the retry, with a warning per try', async () => {
     const lines = logger.$testCapture();
     let opens = 0;
     const store: SchedulerStore = {
@@ -995,7 +995,7 @@ describe('[1.10] draining and opening', () => {
     assert.equal((await schedulerTesting.run(CountScheduler)).status, 'success');
   });
 
-  test('[1.10.5] the tries end with the last error; a drain ends the waits; a bad openRetry is refused', async () => {
+  test('[scheduler-t146] the tries end with the last error; a drain ends the waits; a bad openRetry is refused', async () => {
     let opens = 0;
     const store: SchedulerStore = {
       ...sharedStore(),
@@ -1024,7 +1024,7 @@ describe('[1.10] draining and opening', () => {
       testMatch.error({ code: 'leyyo.util.retry.invalid-options' }),
     );
   });
-  test('[1.10.6] SCHEDULER_* sets what the code leaves out; the code wins; TZ of CommonConfig times the jobs', () => {
+  test('[scheduler-t147] SCHEDULER_* sets what the code leaves out; the code wins; TZ of CommonConfig times the jobs', () => {
     config.load({
       sources: [
         testTool.source({
@@ -1066,7 +1066,7 @@ describe('[1.10] draining and opening', () => {
     }
   });
 
-  test('[1.10.7] a transport that does not answer holds the start once; a late channel takes commands; one after the drain is stopped', async () => {
+  test('[scheduler-t148] a transport that does not answer holds the start once; a late channel takes commands; one after the drain is stopped', async () => {
     const lines = logger.$testCapture();
     const pending: (() => void)[] = [];
     const handlers = new Map<string, (data: unknown) => Promise<void>>();
@@ -1116,7 +1116,7 @@ describe('[1.10] draining and opening', () => {
     testMatch.same([...stopped].sort(), [...channels].sort());
   });
 
-  test('[1.10.8] an extension that does not open in time is left opening; it works when it opens and the drain closes it', async () => {
+  test('[scheduler-t149] an extension that does not open in time is left opening; it works when it opens and the drain closes it', async () => {
     const lines = logger.$testCapture();
     let opened: () => void = () => undefined;
     const events: string[] = [];
@@ -1154,7 +1154,7 @@ describe('[1.10] draining and opening', () => {
     testMatch.same(events, ['open', 'close']);
   });
 
-  test('[1.10.9] an extension that opens after the drain is closed then; one that fails in time fails the start', async () => {
+  test('[scheduler-t150] an extension that opens after the drain is closed then; one that fails in time fails the start', async () => {
     let opened: () => void = () => undefined;
     const events: string[] = [];
     ManualSchedulerProvider.create()
@@ -1198,7 +1198,7 @@ describe('[1.10] draining and opening', () => {
     await assert.rejects(scheduler.start(), ServiceUnavailableError);
   });
 
-  test('[1.10.10] openTimeoutMs 0 waits without a limit; SCHEDULER_OPEN_TIMEOUT_MS sets it; a bad value is refused', async () => {
+  test('[scheduler-t151] openTimeoutMs 0 waits without a limit; SCHEDULER_OPEN_TIMEOUT_MS sets it; a bad value is refused', async () => {
     const lines = logger.$testCapture();
     ManualSchedulerProvider.create()
       .scheduler({
@@ -1234,7 +1234,7 @@ describe('[1.10] draining and opening', () => {
     }
   });
 
-  test('[1.10.11] after a failed opening a slow extension is taken over, never opened twice nor closed by a late close', async () => {
+  test('[scheduler-t152] after a failed opening a slow extension is taken over, never opened twice nor closed by a late close', async () => {
     const lines = logger.$testCapture();
     const events: string[] = [];
     let opened: () => void = () => undefined;
@@ -1275,7 +1275,7 @@ describe('[1.10] draining and opening', () => {
     testMatch.same(events, ['slow open', 'slow close']);
   });
 
-  test('[1.10.12] an extension whose close after a failed opening has not ended is not opened again', async () => {
+  test('[scheduler-t153] an extension whose close after a failed opening has not ended is not opened again', async () => {
     const lines = logger.$testCapture();
     const events: string[] = [];
     let closed: () => void = () => undefined;
@@ -1322,7 +1322,7 @@ describe('[1.10] draining and opening', () => {
     testMatch.same(events, ['open', 'close']);
   });
 
-  test('[1.10.13] a job that drains the scheduler does not wait for itself; the drain ends once it returns', async () => {
+  test('[scheduler-t154] a job that drains the scheduler does not wait for itself; the drain ends once it returns', async () => {
     ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 5_000 }).attach();
     scheduler.mount({ jobs: [SelfDrainingScheduler] });
     await scheduler.start();

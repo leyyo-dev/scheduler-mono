@@ -112,15 +112,15 @@ const wait = (ms: number): Promise<void> =>
  * `schedulerSuite(2, (options) => CronerProvider.create().scheduler(options).attach())`.
  */
 export function schedulerSuite(
-  file: number,
+  _file: number,
   create: (options: SchedulerOptions) => SchedulerProvider,
 ): void {
-  describe(`[${String(file)}.1] timing provider`, () => {
+  describe(`timing provider`, () => {
     afterEach(() => {
       schedulerTesting.reset();
     });
 
-    test(`[${String(file)}.1.1] a job of every second is due at whole seconds`, async () => {
+    test(`[scheduler-t33] a job of every second is due at whole seconds`, async () => {
       const timing = create({});
       const times: Date[] = [];
       timing.check('* * * * * *', 'UTC');
@@ -139,7 +139,7 @@ export function schedulerSuite(
       }
     });
 
-    test(`[${String(file)}.1.2] nothing is due after stop`, async () => {
+    test(`[scheduler-t34] nothing is due after stop`, async () => {
       const timing = create({});
       const times: Date[] = [];
       timing.addJob({
@@ -154,7 +154,7 @@ export function schedulerSuite(
       testMatch.same(times, []);
     });
 
-    test(`[${String(file)}.1.3] an invalid pattern is a developer error`, () => {
+    test(`[scheduler-t35] an invalid pattern is a developer error`, () => {
       const timing = create({});
       let error: unknown;
       try {
@@ -166,7 +166,7 @@ export function schedulerSuite(
       assert.equal(error.code, 'leyyo.scheduler.invalid-pattern');
     });
 
-    test(`[${String(file)}.1.4] the Leyyo options reach the provider`, () => {
+    test(`[scheduler-t36] the Leyyo options reach the provider`, () => {
       const timing = create({ maxConcurrency: 2, shutdownWaitMs: 5_000, heartbeatMs: 1_000 });
       assert.equal(timing.area, 'scheduler');
       assert.equal(timing.maxConcurrency, 2);
@@ -174,7 +174,7 @@ export function schedulerSuite(
       assert.equal(timing.heartbeatMs, 1_000);
     });
 
-    test(`[${String(file)}.1.5] the latest time of a pattern in a span, for missed times`, () => {
+    test(`[scheduler-t37] the latest time of a pattern in a span, for missed times`, () => {
       const timing = create({});
       if (timing.lastDue === undefined) {
         return;
@@ -224,12 +224,9 @@ const record = (overrides: Partial<RunRecord> & Pick<RunRecord, 'runId'>): RunRe
  * The behaviour every store must have: `schedulerStoreSuite(4, () => openedStore())`. The
  * factory gives a new, opened and empty store for each test.
  */
-export function schedulerStoreSuite(file: number, create: () => Promise<SchedulerStore>): void {
-  const id = (suite: number, test?: number): string =>
-    `[${String(file)}.${String(suite)}${test === undefined ? '' : `.${String(test)}`}]`;
-
-  describe(`${id(1)} store`, () => {
-    test(`${id(1, 1)} the first claim of a run id wins; a second one finds it taken`, async () => {
+export function schedulerStoreSuite(_file: number, create: () => Promise<SchedulerStore>): void {
+  describe(`store`, () => {
+    test(`[scheduler-t38] the first claim of a run id wins; a second one finds it taken`, async () => {
       const store = await create();
       const options = { canOverlap: true, staleBefore: new Date(0), staleMs: 30_000 };
       assert.equal(await store.claim(record({ runId: 'r-1' }), options), 'claimed');
@@ -237,7 +234,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       assert.equal((await store.findRun('r-1'))?.pod, 'pod-a');
     });
 
-    test(`${id(1, 2)} a run of a job still going makes the next one an overlap`, async () => {
+    test(`[scheduler-t39] a run of a job still going makes the next one an overlap`, async () => {
       const store = await create();
       const staleBefore = new Date('2026-11-07T03:00:00.000Z');
       const fresh = { canOverlap: false, staleBefore, staleMs: 30_000 };
@@ -253,7 +250,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       );
     });
 
-    test(`${id(1, 3)} a running run without a fresh heartbeat does not count`, async () => {
+    test(`[scheduler-t40] a running run without a fresh heartbeat does not count`, async () => {
       const store = await create();
       await store.claim(record({ runId: 'r-1' }), {
         canOverlap: false,
@@ -273,7 +270,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       );
     });
 
-    test(`${id(1, 4)} a record keeps every field`, async () => {
+    test(`[scheduler-t41] a record keeps every field`, async () => {
       const store = await create();
       const full = record({
         runId: 'r-1',
@@ -301,7 +298,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       assert.equal(await store.findRun('r-3'), undefined);
     });
 
-    test(`${id(1, 5)} runs are listed newest first, a page at a time`, async () => {
+    test(`[scheduler-t42] runs are listed newest first, a page at a time`, async () => {
       const store = await create();
       for (const minute of [1, 3, 2]) {
         const at = new Date(`2026-11-07T03:0${String(minute)}:00.000Z`);
@@ -323,7 +320,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       );
     });
 
-    test(`${id(1, 6)} a control is set, read and replaced`, async () => {
+    test(`[scheduler-t43] a control is set, read and replaced`, async () => {
       const store = await create();
       assert.equal(await store.findControl('suite.StoreJob'), undefined);
       const pause = {
@@ -338,7 +335,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       testMatch.same(await store.findControl('suite.StoreJob'), {});
     });
 
-    test(`${id(1, 7)} purge removes the runs started before a time`, async () => {
+    test(`[scheduler-t44] purge removes the runs started before a time`, async () => {
       const store = await create();
       await store.update(record({ runId: 'old', startedAt: new Date('2026-09-01T00:00:00.000Z') }));
       await store.update(record({ runId: 'new' }));
@@ -347,7 +344,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       assert.notEqual(await store.findRun('new'), undefined);
     });
 
-    test(`${id(1, 8)} a control keeps its switches and timed changes`, async () => {
+    test(`[scheduler-t45] a control keeps its switches and timed changes`, async () => {
       const store = await create();
       const control = {
         pause: {
@@ -377,7 +374,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       });
     });
 
-    test(`${id(1, 9)} a record keeps who triggered and who cancelled it`, async () => {
+    test(`[scheduler-t46] a record keeps who triggered and who cancelled it`, async () => {
       const store = await create();
       const cancelled = record({
         runId: 'r-1',
@@ -395,7 +392,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       testMatch.same(await store.findRun('r-2'), stopped);
     });
 
-    test(`${id(1, 10)} the last planned time is the newest scheduled or missed run`, async () => {
+    test(`[scheduler-t47] the last planned time is the newest scheduled or missed run`, async () => {
       const store = await create();
       if (store.lastScheduled === undefined) {
         return;
@@ -414,7 +411,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       testMatch.same(await store.lastScheduled('suite.StoreJob'), at(5));
     });
 
-    test(`${id(1, 11)} a timed change is claimed once; purge forgets old claims`, async () => {
+    test(`[scheduler-t48] a timed change is claimed once; purge forgets old claims`, async () => {
       const store = await create();
       if (store.claimChange === undefined) {
         return;
@@ -434,7 +431,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       assert.equal(await store.claimChange(claim), true);
     });
 
-    test(`${id(1, 12)} two runs of a job that cannot overlap, claimed at once, give one claim`, async () => {
+    test(`[scheduler-t49] two runs of a job that cannot overlap, claimed at once, give one claim`, async () => {
       const store = await create();
       const options = {
         canOverlap: false,
@@ -452,7 +449,7 @@ export function schedulerStoreSuite(file: number, create: () => Promise<Schedule
       assert.equal(await store.claim(record({ runId: 'r-4' }), options), 'claimed');
     });
 
-    test(`${id(1, 13)} a late heartbeat never turns an ended run back to running`, async () => {
+    test(`[scheduler-t50] a late heartbeat never turns an ended run back to running`, async () => {
       const store = await create();
       const options = { canOverlap: false, staleBefore: new Date(0), staleMs: 30_000 };
       await store.claim(record({ runId: 'r-1' }), options);

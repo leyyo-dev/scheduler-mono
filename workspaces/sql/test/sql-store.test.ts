@@ -57,15 +57,15 @@ if (postgresHost !== undefined) {
   });
 }
 
-describe('[2.2] opening', () => {
-  test('[2.2.1] the connection is found by name', async () => {
+describe('opening', () => {
+  test('[scheduler-t204] the connection is found by name', async () => {
     await sqlite();
     const store = sqlSchedulerStore('scheduler-' + String(count), { shouldCreateTables: true });
     await store.open();
     assert.equal(store.name, `sql:scheduler-${String(count)}`);
   });
 
-  test('[2.2.2] missing tables stop the start unless they may be created', async () => {
+  test('[scheduler-t205] missing tables stop the start unless they may be created', async () => {
     const store = sqlSchedulerStore(await sqlite());
     await assert.rejects(
       store.open(),
@@ -73,14 +73,14 @@ describe('[2.2] opening', () => {
     );
   });
 
-  test('[2.2.3] an unknown connection name is a developer error', async () => {
+  test('[scheduler-t206] an unknown connection name is a developer error', async () => {
     await assert.rejects(
       sqlSchedulerStore('nope').open(),
       testMatch.error({ code: 'leyyo.scheduler.plug-not-found' }),
     );
   });
 
-  test('[2.2.4] a store used before open is a developer error', async () => {
+  test('[scheduler-t207] a store used before open is a developer error', async () => {
     await assert.rejects(
       sqlSchedulerStore('nope').findRun('x'),
       testMatch.error({ code: 'leyyo.scheduler.sql.not-open' }),
@@ -88,7 +88,7 @@ describe('[2.2] opening', () => {
   });
 });
 
-describe('[2.3] tables of an earlier version', () => {
+describe('tables of an earlier version', () => {
   /** The tables as the first version made them, without the columns of the remote control. */
   const oldTables = async (db: SqlSqlite): Promise<void> => {
     await db.execute(
@@ -104,7 +104,7 @@ describe('[2.3] tables of an earlier version', () => {
     );
   };
 
-  test('[2.3.1] the missing columns are added when tables may be created', async () => {
+  test('[scheduler-t208] the missing columns are added when tables may be created', async () => {
     const db = await sqlite();
     await oldTables(db);
     const store = sqlSchedulerStore(db, { shouldCreateTables: true });
@@ -122,7 +122,7 @@ describe('[2.3] tables of an earlier version', () => {
     await sqlSchedulerStore(db, { shouldCreateTables: true }).open();
   });
 
-  test('[2.3.2] without shouldCreateTables, a table that lacks a column stops the start', async () => {
+  test('[scheduler-t209] without shouldCreateTables, a table that lacks a column stops the start', async () => {
     const db = await sqlite();
     await oldTables(db);
     await assert.rejects(
@@ -132,8 +132,8 @@ describe('[2.3] tables of an earlier version', () => {
   });
 });
 
-describe('[2.4] a function in place of the connection', () => {
-  test('[2.4.1] is resolved at every use, so a connection attached after the start serves', async () => {
+describe('a function in place of the connection', () => {
+  test('[scheduler-t210] is resolved at every use, so a connection attached after the start serves', async () => {
     let tenant = 'tenant-a';
     const store = sqlSchedulerStore(() => tenant, { shouldCreateTables: true });
     // Nothing is resolved at start: the connections do not exist yet.
@@ -149,7 +149,7 @@ describe('[2.4] a function in place of the connection', () => {
     assert.equal(await store.findControl('Job'), undefined);
   });
 
-  test('[2.4.2] a name it gives that is not attached fails at that use', async () => {
+  test('[scheduler-t211] a name it gives that is not attached fails at that use', async () => {
     const store = sqlSchedulerStore(() => 'nope');
     await store.open();
     await assert.rejects(
@@ -159,8 +159,8 @@ describe('[2.4] a function in place of the connection', () => {
   });
 });
 
-describe('[2.5] claiming a run', () => {
-  test('[2.5.1] a lock that cannot be taken leaves no running row behind', async () => {
+describe('claiming a run', () => {
+  test('[scheduler-t212] a lock that cannot be taken leaves no running row behind', async () => {
     const db = await sqlite();
     const store = sqlSchedulerStore(db, { shouldCreateTables: true });
     await store.open();
@@ -189,7 +189,7 @@ describe('[2.5] claiming a run', () => {
     assert.equal(await store.findRun('run-1'), undefined);
   });
 
-  test('[2.5.2] heartbeats hold the lease for the whole run; once taken over, a late heartbeat never takes it back', async () => {
+  test('[scheduler-t213] heartbeats hold the lease for the whole run; once taken over, a late heartbeat never takes it back', async () => {
     const db = await sqlite();
     const store = sqlSchedulerStore(db, { shouldCreateTables: true });
     await store.open();

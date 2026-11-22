@@ -18,8 +18,8 @@ afterEach(() => {
   schedulerTesting.reset();
 });
 
-describe('[3.1] node-cron with the scheduler', () => {
-  test('[3.1.1] runs a job on its pattern, once per second', async () => {
+describe('node-cron with the scheduler', () => {
+  test('[scheduler-t202] runs a job on its pattern, once per second', async () => {
     NodeCronProvider.create().attach();
     scheduler.mount({ jobs: [TickScheduler] });
     await scheduler.start();
@@ -34,7 +34,7 @@ describe('[3.1] node-cron with the scheduler', () => {
     );
   });
 
-  test('[3.1.2] node-cron options Leyyo owns are left out; tasks hold the node-cron tasks', async () => {
+  test('[scheduler-t203] node-cron options Leyyo owns are left out; tasks hold the node-cron tasks', async () => {
     const timing = NodeCronProvider.create().nodeCron({ noOverlap: true, name: 'mine' }).attach();
     scheduler.mount({ jobs: [TickScheduler] });
     await scheduler.start();

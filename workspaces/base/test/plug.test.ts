@@ -15,23 +15,23 @@ const kind: PlugKind<Connection> = {
   is: (value): value is Connection => value instanceof Connection,
 };
 
-describe('[3.1] plug references', () => {
-  test('[3.1.1] a name is looked up in the pool of its kind', () => {
+describe('plug references', () => {
+  test('[scheduler-t97] a name is looked up in the pool of its kind', () => {
     assert.equal(plugs.resolve('billing', kind).name, 'billing');
   });
 
-  test('[3.1.2] a token is read from the container', () => {
+  test('[scheduler-t98] a token is read from the container', () => {
     const key = token<Connection>('test.scheduler.Connection');
     container.provide(key, { useValue: new Connection('from-token') });
     assert.equal(plugs.resolve(key, kind).name, 'from-token');
   });
 
-  test('[3.1.3] an object is taken as it is', () => {
+  test('[scheduler-t99] an object is taken as it is', () => {
     const own = new Connection('own');
     assert.equal(plugs.resolve(own, kind), own);
   });
 
-  test('[3.1.4] a missing name and an object of another kind are developer errors', () => {
+  test('[scheduler-t100] a missing name and an object of another kind are developer errors', () => {
     assert.throws(
       () => plugs.resolve('nope', kind),
       testMatch.error({ code: 'leyyo.scheduler.plug-not-found' }),
@@ -43,8 +43,8 @@ describe('[3.1] plug references', () => {
   });
 });
 
-describe('[3.2] functions in place of a reference', () => {
-  test('[3.2.1] a function is called at every use and may give a name, a token or an object', () => {
+describe('functions in place of a reference', () => {
+  test('[scheduler-t101] a function is called at every use and may give a name, a token or an object', () => {
     let calls = 0;
     const later = new Connection('later');
     const factory = (): string | Connection => {
@@ -60,7 +60,7 @@ describe('[3.2] functions in place of a reference', () => {
     assert.equal(plugs.resolve(() => key, kind).name, 'later-token');
   });
 
-  test('[3.2.2] a function that gives another kind or another function is a developer error', () => {
+  test('[scheduler-t102] a function that gives another kind or another function is a developer error', () => {
     assert.throws(
       () => plugs.resolve(() => ({ name: 'fake' }), kind),
       testMatch.error({ code: 'leyyo.scheduler.plug-wrong-kind' }),
