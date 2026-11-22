@@ -4,7 +4,7 @@ Leyyo monorepo of scheduled jobs (the leyyo `mon` rules). The base package `@ley
 lives in `workspaces/base`; every other package is `@leyyo/scheduler-{role}` in
 `workspaces/{role}`: the timing providers (`croner`, `node-cron`, `k8s`) and the plugs (`sql`,
 `document`, `broker`, `http`). The root `workspaces` field lists them in build order. The design and its decisions are
-in `docs/design.md`, the later phases in `docs/todo.md`; `workspaces.md` lists the packages
+in `docs/design.md`, the later phases in `docs/todo.md` of leyyo/common-mono; `workspaces.md` lists the packages
 planned. The developer tools (version, commit, publish, banner) come from the global leyyo CLI
 (`npm i -g @leyyo/cli-runner`); nothing a CI runs needs it.
 
