@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-k8s",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "The Kubernetes CronJob provider of the Leyyo scheduler: Kubernetes times the jobs, and a pod started in the one job mode runs one job, records it and exits",
   "keywords": [
     "leyyo",
@@ -12,13 +12,13 @@
     "x-be-component",
     "x-mr-child"
   ],
-  "homepage": "https://github.com/leyyonet/scheduler-mono#readme",
+  "homepage": "https://github.com/leyyo-dev/scheduler-mono#readme",
   "bugs": {
-    "url": "https://github.com/leyyonet/scheduler-mono/issues"
+    "url": "https://github.com/leyyo-dev/scheduler-mono/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/leyyonet/scheduler-mono.git",
+    "url": "git+https://github.com/leyyo-dev/scheduler-mono.git",
     "directory": "workspaces/k8s"
   },
   "license": "ISC",

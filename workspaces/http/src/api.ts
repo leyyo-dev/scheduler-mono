@@ -161,7 +161,6 @@ export class SchedulerApi {
   /** Pauses a job: its scheduled and start runs are skipped. */
   @Post('/jobs/:job/pause')
   @Input(PauseJobInput)
-  @Status(204)
   @Output('undefined')
   pause(input: PauseJobInput): Promise<void> {
     return contract(input);
@@ -170,7 +169,6 @@ export class SchedulerApi {
   /** Ends the pause of a job. */
   @Post('/jobs/:job/resume')
   @Input(ResumeJobInput)
-  @Status(204)
   @Output('undefined')
   resume(input: ResumeJobInput): Promise<void> {
     return contract(input);
@@ -179,7 +177,6 @@ export class SchedulerApi {
   /** Ends the remote `disable` of a job; a job the code disables stays disabled. */
   @Post('/jobs/:job/enable')
   @Input(SwitchJobInput)
-  @Status(204)
   @Output('undefined')
   enable(input: SwitchJobInput): Promise<void> {
     return contract(input);
@@ -188,7 +185,6 @@ export class SchedulerApi {
   /** Disables a job from outside: its scheduled and start runs are skipped. */
   @Post('/jobs/:job/disable')
   @Input(SwitchJobInput)
-  @Status(204)
   @Output('undefined')
   disable(input: SwitchJobInput): Promise<void> {
     return contract(input);
@@ -197,7 +193,6 @@ export class SchedulerApi {
   /** Plans an activation or a deactivation for a time; done before the first run after it. */
   @Post('/jobs/:job/changes')
   @Input(ScheduleChangeInput)
-  @Status(204)
   @Output('undefined')
   schedule(input: ScheduleChangeInput): Promise<void> {
     return contract(input);
@@ -206,7 +201,6 @@ export class SchedulerApi {
   /** Removes a timed change that is not done yet. */
   @Delete('/jobs/:job/changes/:changeId')
   @Input(ChangePath)
-  @Status(204)
   @Output('undefined')
   unschedule(input: ChangePath): Promise<void> {
     return contract(input);
@@ -215,7 +209,6 @@ export class SchedulerApi {
   /** Aborts a run's signal; it ends `cancelled`. 409 when it is not running on this pod. */
   @Post('/runs/:runId/cancel')
   @Input(CancelRunInput)
-  @Status(204)
   @Output('undefined')
   cancel(input: CancelRunInput): Promise<void> {
     return contract(input);
@@ -224,7 +217,6 @@ export class SchedulerApi {
   /** Stops every job of the service until `start-all`. */
   @Post('/stop-all')
   @Input(AllJobsInput)
-  @Status(204)
   @Output('undefined')
   stopAll(input: AllJobsInput): Promise<void> {
     return contract(input);
@@ -233,7 +225,6 @@ export class SchedulerApi {
   /** Ends `stop-all`. */
   @Post('/start-all')
   @Input(AllJobsInput)
-  @Status(204)
   @Output('undefined')
   startAll(input: AllJobsInput): Promise<void> {
     return contract(input);
