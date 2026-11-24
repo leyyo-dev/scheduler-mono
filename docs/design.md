@@ -629,6 +629,11 @@ Every way in goes through it:
   never by importing the package (user's decision, 2026-11-06; `prv.7.7`). `authorize` is required
   and runs before every route (`false` is 403), as `cqrsHttpReceiver.serve` of leyyo/cqrs-mono
   (2026-11-15).
+  The event stream (`GET /leyyo/scheduler/events`) is bounded per pod (2026-11-24, scheduler-14):
+  at most `maxEventStreams` (100) open at once, a client over it refused with 503
+  `EventStreamLimitError` and `Retry-After: 5`. A 503, not a 429: the limit is the capacity of
+  the pod, not the rate of one caller, and another pod may have room. A poll of the store that
+  comes while one runs is skipped, so a slow store never stacks reads.
 
 Both the transport and the broker plug hand the data to `scheduler.runCommand(channel, data)`: a
 command of a job or a run this process does not have (`JobNotFoundError`, `RunNotFoundError`,

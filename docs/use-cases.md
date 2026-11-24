@@ -247,7 +247,10 @@ CronerProvider.create()
 - Jobs, state, paged history, trigger, pause, resume, enable, disable, timed changes, cancel,
   clear, stop-all and start-all, without a line of controller code.
 - `GET /leyyo/scheduler/events` streams the runs of every pod as server-sent events, read from the
-  store while a client listens.
+  store while a client listens. A pod keeps at most `maxEventStreams` (100) streams open; the one
+  over gets 503 `EventStreamLimitError` with `Retry-After`, so many panels or a client that
+  reconnects in a loop never hold every connection of the pod, and a slow store never stacks
+  reads.
 - Who did it is the authenticated caller (the `sub` of its claims), never a field of the body.
 - Another service calls the endpoints with `@Remote`, extending `SchedulerApi`.
 
@@ -255,7 +258,7 @@ CronerProvider.create()
 required (`leyyo.scheduler.http.no-authorize` without it); a service that trusts every caller
 writes `authorize: () => true` and says so.
 
-**scheduler-u25**
+**scheduler-u25** scheduler-t214, scheduler-t215
 
 ## Commands over a broker or a hook, aimed at one service and signed (2026-11-08, 2026-11-15)
 
