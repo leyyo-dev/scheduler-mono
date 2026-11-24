@@ -1,5 +1,6 @@
 import { logger, systemInfo } from '@leyyo/core';
 import { scheduler, type RunRecord } from '@leyyo/scheduler';
+import { EventStreamLimitError } from './event-stream-limit.error.ts';
 import type { SchedulerRunEventType } from './scheduler-run-event-type.ts';
 
 /** One event of the scheduler's event stream (`GET /leyyo/scheduler/events`). */
@@ -26,6 +27,12 @@ export interface SchedulerRunFeedOptions {
    * never holds the memory of the pod.
    */
   readonly maxQueuedEvents?: number;
+  /**
+   * The most event streams open at once on this pod; 100 by default. A client over it is refused
+   * with 503 `EventStreamLimitError` and `Retry-After`, so many panels (or a client that reconnects
+   * in a loop) never hold every connection and the memory of the pod.
+   */
+  readonly maxEventStreams?: number;
 }
 
 /** The events of the scheduler's runs as clients listen to them. */
@@ -36,6 +43,7 @@ export interface SchedulerRunFeed {
    * The events from now on, after what the client missed (its `Last-Event-ID`) or the state of
    * every job; only of one job when it is given. Ends when the loop breaks off (also while it
    * waits for an event), when the client falls `maxQueuedEvents` behind and when the feed closes.
+   * @throws {EventStreamLimitError} when `maxEventStreams` streams are open already.
    */
   events(lastEventId?: string, job?: string): AsyncIterableIterator<SchedulerRunEvent>;
   /** Ends every stream and stops reading the store; the scheduler's drain does it. */
@@ -50,6 +58,10 @@ const KEPT = 200;
 const SEEN = 1_000;
 /** The events a slow client may fall behind by default. */
 const MAX_QUEUED = 1_000;
+/** The event streams open at once by default. */
+const MAX_STREAMS = 100;
+/** The seconds a refused client waits before it connects again (`Retry-After`). */
+export const EVENT_STREAM_RETRY_AFTER_SECONDS = 5;
 
 /** A client's stream: what it has not read yet, and how to end it. */
 interface Stream {
@@ -62,6 +74,9 @@ const log = logger.named('leyyo.scheduler.http.SchedulerRunFeed');
 class SchedulerRunFeedImpl implements SchedulerRunFeed {
   private _pollMs = 2_000;
   private _maxQueued = MAX_QUEUED;
+  private _maxStreams = MAX_STREAMS;
+  /** A read of the store is under way; a tick that comes meanwhile is skipped. */
+  private _isPolling = false;
   private _sequence = 0;
   private _kept: SchedulerRunEvent[] = [];
   private _seen = new Map<string, string>();
@@ -71,6 +86,7 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
   configure(options: SchedulerRunFeedOptions): void {
     this._pollMs = options.eventPollMs ?? 2_000;
     this._maxQueued = options.maxQueuedEvents ?? MAX_QUEUED;
+    this._maxStreams = options.maxEventStreams ?? MAX_STREAMS;
   }
 
   close(): void {
@@ -81,6 +97,15 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
   }
 
   events(lastEventId?: string, job?: string): AsyncIterableIterator<SchedulerRunEvent> {
+    if (this._streams.size >= this._maxStreams) {
+      log.warn('an event stream was refused; too many are open', {
+        maxEventStreams: this._maxStreams,
+      });
+      throw new EventStreamLimitError({
+        maxEventStreams: this._maxStreams,
+        retryAfterSeconds: EVENT_STREAM_RETRY_AFTER_SECONDS,
+      });
+    }
     // An iterator of its own, not a generator: a generator waiting for an event takes `return()`
     // only at its next `yield`, so a client gone while nothing happens would stay forever.
     const queue: SchedulerRunEvent[] = [];
@@ -160,6 +185,8 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
     this.close();
     this._pollMs = 2_000;
     this._maxQueued = MAX_QUEUED;
+    this._maxStreams = MAX_STREAMS;
+    this._isPolling = false;
     this._sequence = 0;
     this._kept = [];
     this._seen = new Map();
@@ -234,7 +261,14 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
       return;
     }
     this._timer = setInterval(() => {
-      void this._poll();
+      // A slow store never stacks reads: the tick that comes while one runs is skipped.
+      if (this._isPolling) {
+        return;
+      }
+      this._isPolling = true;
+      void this._poll().finally(() => {
+        this._isPolling = false;
+      });
     }, this._pollMs);
     // Reading for clients never keeps the process alive.
     this._timer.unref();

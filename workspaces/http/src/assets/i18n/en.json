@@ -4,5 +4,8 @@
     "started": "Started",
     "progressed": "Progressed",
     "finished": "Finished"
+  },
+  "leyyo.scheduler.http.error": {
+    "EventStreamLimitError": "Too many event streams are open ({{maxEventStreams}}); retry after {{retryAfterSeconds}} s"
   }
 }

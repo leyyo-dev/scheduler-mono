@@ -125,7 +125,8 @@ export class SchedulerApi {
    * The runs as they start, report progress and finish, as server-sent events (a live panel):
    * first the newest run of every job (`state`), or what the client missed when it connects
    * again on the same pod; then the changes of the newest runs, read from the store (every pod's)
-   * every `eventPollMs`.
+   * every `eventPollMs`. Over `maxEventStreams` open streams of the pod it answers 503
+   * `EventStreamLimitError` with `Retry-After`.
    */
   @Get('/events')
   @EventStream({ id: 'id' })

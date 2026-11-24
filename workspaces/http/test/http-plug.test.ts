@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { asl, AUTH_CLAIMS, provider } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
@@ -22,6 +22,7 @@ class WaitingScheduler extends BaseScheduler {
 }
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
 import {
+  EventStreamLimitError,
   httpSchedulerApi,
   PauseJobInput,
   SchedulerApi,
@@ -337,6 +338,67 @@ describe('callers and streams', () => {
         value: undefined,
       });
     } finally {
+      schedulerRunFeed.configure({ eventPollMs: 20 });
+    }
+  });
+
+  test('[scheduler-t214] a poll that comes while one runs is skipped', async () => {
+    let reads = 0;
+    let open = 0;
+    let mostOpen = 0;
+    const original = scheduler.commands.jobs.bind(scheduler.commands);
+    const spy = vi.spyOn(scheduler.commands, 'jobs').mockImplementation(async () => {
+      reads++;
+      open++;
+      mostOpen = Math.max(mostOpen, open);
+      try {
+        // A slow store: each read takes many ticks of the poll.
+        await testTool.settle(60);
+        return await original();
+      } finally {
+        open--;
+      }
+    });
+    schedulerRunFeed.configure({ eventPollMs: 5 });
+    const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
+    try {
+      const next = events.next();
+      await testTool.settle(200);
+      await events.return?.(undefined);
+      await next;
+      // The first read of the stream and the polls; never two polls at once.
+      assert.equal(mostOpen <= 2, true, `most reads at once: ${String(mostOpen)}`);
+      assert.equal(reads < 10, true, `reads: ${String(reads)}`);
+    } finally {
+      spy.mockRestore();
+      schedulerRunFeed.configure({ eventPollMs: 20 });
+    }
+  });
+
+  test('[scheduler-t215] a stream over maxEventStreams is refused with 503 and Retry-After', async () => {
+    schedulerRunFeed.configure({ eventPollMs: 20, maxEventStreams: 1 });
+    // The HTTP streams of the tests above stay open on the server until its next keep-alive
+    // write finds their clients gone; the drain's close ends them.
+    schedulerRunFeed.close();
+    const held = schedulerRunFeed.events(undefined, 'NoSuchJob');
+    try {
+      assert.throws(
+        () => schedulerRunFeed.events(),
+        (e: unknown) => e instanceof EventStreamLimitError,
+      );
+      const refused = await call('/events', { headers: { accept: 'text/event-stream' } });
+      assert.equal(refused.status, 503);
+      assert.equal(refused.headers.get('retry-after'), '5');
+      testMatch.like(await refused.json(), {
+        name: 'leyyo.scheduler.http.EventStreamLimitError',
+        params: { maxEventStreams: 1, retryAfterSeconds: 5 },
+      });
+      await held.return?.(undefined);
+      // A place is free again.
+      const again = schedulerRunFeed.events(undefined, 'NoSuchJob');
+      await again.return?.(undefined);
+    } finally {
+      await held.return?.(undefined);
       schedulerRunFeed.configure({ eventPollMs: 20 });
     }
   });

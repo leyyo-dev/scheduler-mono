@@ -17,6 +17,7 @@ export {
   TriggerJobInput,
   type TriggeredJob,
 } from './api.ts';
+export { EventStreamLimitError } from './event-stream-limit.error.ts';
 export {
   httpSchedulerApi,
   type HttpSchedulerApiOptions,

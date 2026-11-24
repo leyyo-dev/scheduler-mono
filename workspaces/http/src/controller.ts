@@ -9,7 +9,7 @@ import {
   type HandlerContext,
 } from '@leyyo/core';
 import { HttpList } from '@leyyo/common-http';
-import { Controller, HTTP_REQUEST } from '@leyyo/server';
+import { Controller, HTTP_REQUEST, HTTP_RESPONSE } from '@leyyo/server';
 import {
   scheduler,
   type JobState,
@@ -33,7 +33,9 @@ import {
   type TriggeredJob,
   type TriggerJobInput,
 } from './api.ts';
+import { EventStreamLimitError } from './event-stream-limit.error.ts';
 import {
+  EVENT_STREAM_RETRY_AFTER_SECONDS,
   schedulerRunFeed,
   type SchedulerRunEvent,
   type SchedulerRunFeedOptions,
@@ -118,8 +120,21 @@ const makeController = (): AnyClass => {
       return HttpList.of([...(await scheduler.commands.jobs())]);
     }
 
-    override events(input: SchedulerEventsQuery): AsyncIterable<SchedulerRunEvent> {
-      return schedulerRunFeed.events(input.lastEventId, input.job);
+    override events(
+      input: SchedulerEventsQuery,
+      ctx?: HandlerContext,
+    ): AsyncIterable<SchedulerRunEvent> {
+      try {
+        return schedulerRunFeed.events(input.lastEventId, input.job);
+      } catch (e) {
+        // Over `maxEventStreams`: 503, and when to connect again.
+        if (e instanceof EventStreamLimitError) {
+          ctx
+            ?.find(HTTP_RESPONSE)
+            ?.setHeader('Retry-After', String(EVENT_STREAM_RETRY_AFTER_SECONDS));
+        }
+        throw e;
+      }
     }
 
     override job(input: JobPath): Promise<JobState> {
