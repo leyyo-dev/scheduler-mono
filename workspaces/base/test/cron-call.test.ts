@@ -25,6 +25,7 @@ class FieldsScheduler extends BaseScheduler<{ seen: Seen }> {
         attempt: cronCall.attempt,
         scheduledAt: cronCall.scheduledAt,
         handler: callHandler.name,
+        source: callHandler.source,
       },
     });
   }
@@ -41,6 +42,7 @@ describe('call fields (ctx.9)', () => {
       attempt: 1,
       scheduledAt: record.scheduledAt.toISOString(),
       handler: 'FieldsScheduler.run',
+      source: 'FieldsScheduler',
     });
     schedulerTesting.reset();
   });

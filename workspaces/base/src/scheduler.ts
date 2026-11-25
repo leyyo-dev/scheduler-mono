@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   asl,
+  callHandler,
   BaseError,
   CommonConfig,
   compileHandler,
@@ -1948,6 +1949,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
               attempt: 1,
               scheduledAt: base.scheduledAt.toISOString(),
             });
+            callHandler.set('source', base.job);
           }
         }),
       )
