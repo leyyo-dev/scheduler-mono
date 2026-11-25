@@ -555,7 +555,8 @@ The remote state of a job, apart from its declaration (`JobControl`):
 - `disabled: { reason?, by?, at }`: the remote `disable`, a switch over the code's `isEnabled`. The
   code still wins when it says `false`: such a job is never timed, and `enable` does not change it;
 - `stopped: { reason?, by?, at }`: set on every job of the process by `stopAll`, removed by
-  `startAll`;
+  `startAll`. A switch that is cleared (`startAll`, `enable`) is gone from the control, so their
+  `reason` travels in the `controlChanged` event (`reason`), next to `by`;
 - `changes`: timed changes (`{ id, action: 'activate' | 'deactivate', at, reason?, by? }`) not done
   yet. They are kept in the store and done before each scheduled or start run (and when the state
   is read): a `deactivate` sets a pause, an `activate` ends it, and the hooks hear `applied`. So
@@ -581,15 +582,15 @@ options?)`: the scheduler has no pool, so its singleton carries the method every
 '@leyyo/scheduler')`: only the application attaches, several hooks may be attached, nothing is
 built while none is, and a call runs after the work, unawaited; a failure is logged and dropped.
 
-| Event            | When                                               | Data                                      |
-| ---------------- | -------------------------------------------------- | ----------------------------------------- |
-| `announced`      | at start                                           | service, version, pod, `JobDeclaration[]` |
-| `started`        | a run started                                      | the run record                            |
-| `progressed`     | the heartbeat tick, only when the progress changed | the run record                            |
-| `finished`       | a run ended, also skipped, cancelled, abandoned    | the run record                            |
-| `beat`           | every heartbeat (`heartbeatMs`)                    | service, pod, the running run ids         |
-| `controlChanged` | a job's control changed (`JobControlAction`)       | job, action, control, change id, by       |
-| `drained`        | the drain ended                                    | service, pod, the interrupted run ids     |
+| Event            | When                                               | Data                                        |
+| ---------------- | -------------------------------------------------- | ------------------------------------------- |
+| `announced`      | at start                                           | service, version, pod, `JobDeclaration[]`   |
+| `started`        | a run started                                      | the run record                              |
+| `progressed`     | the heartbeat tick, only when the progress changed | the run record                              |
+| `finished`       | a run ended, also skipped, cancelled, abandoned    | the run record                              |
+| `beat`           | every heartbeat (`heartbeatMs`)                    | service, pod, the running run ids           |
+| `controlChanged` | a job's control changed (`JobControlAction`)       | job, action, control, change id, reason, by |
+| `drained`        | the drain ended                                    | service, pod, the interrupted run ids       |
 
 A transport (`HookTransport` of `@leyyo/core`: Leyyo's HTTP or broker transport, or one of the
 application's) gets every event on `scheduler.{event}` in kebab-case (`scheduler.control-changed`).

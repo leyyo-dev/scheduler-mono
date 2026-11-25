@@ -328,6 +328,10 @@ const toSecond = (date: Date): Date => new Date(Math.floor(date.getTime() / 1000
 /** `{ by }` when given, else nothing. */
 const byOf = (by: string | undefined): { readonly by?: string } => (by === undefined ? {} : { by });
 
+/** `{ reason }` when given, else nothing. */
+const reasonOf = (reason: string | undefined): { readonly reason?: string } =>
+  reason === undefined ? {} : { reason };
+
 /** A control being changed: a part set to `undefined` is removed. */
 type ControlDraft = { readonly [K in keyof JobControl]?: JobControl[K] | undefined };
 
@@ -788,7 +792,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
     options: { readonly reason?: string; readonly by?: string } = {},
   ): Promise<void> {
     const job = this._find(target);
-    await this._change(job.id, 'enabled', (c) => ({ ...c, disabled: undefined }), byOf(options.by));
+    await this._change(job.id, 'enabled', (c) => ({ ...c, disabled: undefined }), {
+      ...reasonOf(options.reason),
+      ...byOf(options.by),
+    });
     log.info('job enabled', { job: job.id, reason: options.reason, by: options.by });
   }
 
@@ -839,12 +846,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
 
   async startAll(options: { readonly reason?: string; readonly by?: string } = {}): Promise<void> {
     for (const job of this._jobs.values()) {
-      await this._change(
-        job.id,
-        'started',
-        (c) => ({ ...c, stopped: undefined }),
-        byOf(options.by),
-      );
+      await this._change(job.id, 'started', (c) => ({ ...c, stopped: undefined }), {
+        ...reasonOf(options.reason),
+        ...byOf(options.by),
+      });
     }
     log.info('jobs started', { reason: options.reason, by: options.by, jobs: this.jobs });
   }
@@ -1385,7 +1390,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     job: string,
     action: JobControlAction,
     change: (control: JobControl) => ControlDraft,
-    extra: { readonly changeId?: string; readonly by?: string },
+    extra: { readonly changeId?: string; readonly reason?: string; readonly by?: string },
   ): Promise<void> {
     await this._open();
     const control = tidy(change(await this._controlOf(job)));
@@ -1397,7 +1402,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     job: string,
     action: JobControlAction,
     control: JobControl,
-    extra: { readonly changeId?: string; readonly by?: string },
+    extra: { readonly changeId?: string; readonly reason?: string; readonly by?: string },
   ): void {
     this._emit('controlChanged', () => ({
       service: systemInfo.serviceName ?? '',

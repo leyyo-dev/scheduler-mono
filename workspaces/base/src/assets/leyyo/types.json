@@ -146,6 +146,9 @@
         "changeId": {
           "type": "string | undefined"
         },
+        "reason": {
+          "type": "string | undefined"
+        },
         "by": {
           "type": "string | undefined"
         },

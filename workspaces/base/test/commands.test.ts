@@ -287,6 +287,31 @@ describe('commands from a transport', () => {
     }
   });
 
+  test('[scheduler-t219] start-all and enable keep their reason in the change, as stop-all and disable do', async () => {
+    const changed: JobControlChanged[] = [];
+    scheduler.hook({ controlChanged: (e) => void changed.push(e) });
+    await start();
+    await scheduler.commands.stopAll({ reason: 'incident', by: 'ops' });
+    await scheduler.commands.startAll({ reason: 'incident over', by: 'ops' });
+    await scheduler.commands.disable('NightlyScheduler', { reason: 'broken', by: 'ops' });
+    await scheduler.commands.enable('NightlyScheduler', { reason: 'fixed', by: 'ops' });
+    const of = (action: string, job: string): JobControlChanged | undefined =>
+      changed.find((e) => e.action === action && e.job === job);
+    testMatch.like(of('stopped', 'NightlyScheduler')?.control.stopped, {
+      reason: 'incident',
+      by: 'ops',
+    });
+    testMatch.like(of('started', 'NightlyScheduler'), { reason: 'incident over', by: 'ops' });
+    testMatch.like(of('disabled', 'NightlyScheduler')?.control.disabled, {
+      reason: 'broken',
+      by: 'ops',
+    });
+    testMatch.like(of('enabled', 'NightlyScheduler'), { reason: 'fixed', by: 'ops' });
+    await scheduler.commands.startAll();
+    const bare = changed.filter((e) => e.action === 'started').at(-1);
+    assert.equal(bare !== undefined && 'reason' in bare, false);
+  });
+
   test('[scheduler-t59] stop-all, start-all and a trigger without a service are dropped on every path, with a warning', async () => {
     const lines = logger.$testCapture();
     try {

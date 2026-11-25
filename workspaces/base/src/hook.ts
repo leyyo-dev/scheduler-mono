@@ -60,6 +60,12 @@ export interface JobControlChanged {
   readonly control: JobControl;
   /** The timed change, for `scheduled`, `unscheduled` and `applied`. */
   readonly changeId?: string;
+  /**
+   * Why, when the command said, for `started` and `enabled`: the switch they clear is gone from
+   * `control`, so its reason travels here. The other actions keep theirs in `control`
+   * (`stopped`, `disabled`, `pause`).
+   */
+  readonly reason?: string;
   /** Who changed it, when the command said. */
   readonly by?: string;
   /**
