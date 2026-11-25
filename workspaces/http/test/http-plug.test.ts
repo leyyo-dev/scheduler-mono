@@ -216,6 +216,18 @@ describe('the remote control under /leyyo/scheduler', () => {
     assert.equal((await scheduler.state(InvoiceScheduler)).isStopped, false);
   });
 
+  test('[scheduler-t217] start-all passes its reason on, as stop-all does', async () => {
+    const spy = vi.spyOn(scheduler.commands, 'startAll');
+    try {
+      assert.equal((await post('/stop-all', { reason: 'incident' })).status, 204);
+      assert.equal((await post('/start-all', { reason: 'incident over' })).status, 204);
+      testMatch.like(spy.mock.calls[0]?.[0], { reason: 'incident over' });
+      assert.equal((await scheduler.state(InvoiceScheduler)).isStopped, false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test('[scheduler-t180] the old path without /leyyo is gone', async () => {
     assert.equal((await fetch(`${base}/billing/scheduler/jobs`)).status, 404);
   });

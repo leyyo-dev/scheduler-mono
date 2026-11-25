@@ -60,7 +60,7 @@ CronerProvider.create()
 | `scheduler.unschedule-change` | `{ job, changeId }`                                 | every pod (a broadcast) |
 | `scheduler.cancel-run`        | `{ runId, reason?, by? }`                           | every pod (a broadcast) |
 | `scheduler.stop-all`          | `{ reason?, by? }`                                  | every pod (a broadcast) |
-| `scheduler.start-all`         | `{ by? }`                                           | every pod (a broadcast) |
+| `scheduler.start-all`         | `{ reason?, by? }`                                  | every pod (a broadcast) |
 
 Every command may also carry `service`, the service that runs it; a service runs a command only
 when `service` is missing or equals its own name (`systemInfo.serviceName`), and skips any other.

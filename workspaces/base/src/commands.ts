@@ -102,7 +102,7 @@ export interface SchedulerCommands {
   /** Stops every job of the service: their runs are skipped (`stopped`) until `startAll`. */
   stopAll(options?: { readonly reason?: string; readonly by?: string }): Promise<void>;
   /** Ends `stopAll`. */
-  startAll(options?: { readonly by?: string }): Promise<void>;
+  startAll(options?: { readonly reason?: string; readonly by?: string }): Promise<void>;
   /**
    * What a job is now.
    * @throws {JobNotFoundError}
@@ -336,7 +336,7 @@ export class SchedulerCommandsImpl implements SchedulerCommands {
     return this._engine.stopAll(options);
   }
 
-  startAll(options: { readonly by?: string } = {}): Promise<void> {
+  startAll(options: { readonly reason?: string; readonly by?: string } = {}): Promise<void> {
     return this._engine.startAll(options);
   }
 
@@ -540,7 +540,7 @@ class SchedulerCommandRouterImpl implements SchedulerCommandRouter {
         await commands.stopAll({ ...reason, ...by });
         return true;
       case ch.startAll:
-        await commands.startAll(by);
+        await commands.startAll({ ...reason, ...by });
         return true;
       default:
         return false;

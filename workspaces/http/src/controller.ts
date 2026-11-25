@@ -211,8 +211,11 @@ const makeController = (): AnyClass => {
       });
     }
 
-    override startAll(): Promise<void> {
-      return scheduler.commands.startAll(byCaller());
+    override startAll(input: AllJobsInput): Promise<void> {
+      return scheduler.commands.startAll({
+        ...given('reason', input.reason),
+        ...byCaller(),
+      });
     }
 
     override clear(input: RunPath): Promise<RunRecord> {

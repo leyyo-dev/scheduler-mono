@@ -466,8 +466,8 @@ export interface SchedulerEngine {
    * `startAll`. Runs going on are not aborted.
    */
   stopAll(options?: { readonly reason?: string; readonly by?: string }): Promise<void>;
-  /** Ends `stopAll`; pauses and remote disables stay. */
-  startAll(options?: { readonly by?: string }): Promise<void>;
+  /** Ends `stopAll`; pauses and remote disables stay. The reason is logged. */
+  startAll(options?: { readonly reason?: string; readonly by?: string }): Promise<void>;
   /**
    * Cancels a run of this process: its `ctx.signal` is aborted with a `RunCancelledError`, and the
    * run ends `cancelled` when its job returns. Until then it keeps its place (`maxConcurrency`)
@@ -837,7 +837,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     log.info('jobs stopped', { ...stopped, jobs: this.jobs });
   }
 
-  async startAll(options: { readonly by?: string } = {}): Promise<void> {
+  async startAll(options: { readonly reason?: string; readonly by?: string } = {}): Promise<void> {
     for (const job of this._jobs.values()) {
       await this._change(
         job.id,
@@ -846,7 +846,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         byOf(options.by),
       );
     }
-    log.info('jobs started', { by: options.by, jobs: this.jobs });
+    log.info('jobs started', { reason: options.reason, by: options.by, jobs: this.jobs });
   }
 
   async cancel(

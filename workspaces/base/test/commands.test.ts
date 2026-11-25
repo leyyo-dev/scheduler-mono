@@ -1,4 +1,4 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { generateKeyPairSync } from 'node:crypto';
 import { config, hubSigning, logger, systemInfo } from '@leyyo/core';
@@ -265,6 +265,26 @@ describe('commands from a transport', () => {
       }),
     );
     assert.equal((await scheduler.state(NightlyScheduler)).isPaused, false);
+  });
+
+  test('[scheduler-t218] start-all from a transport passes its reason and its caller on', async () => {
+    const transport = new FakeTransport();
+    scheduler.hook(transport);
+    await start();
+    const service = systemInfo.serviceName;
+    const ch = SCHEDULER_COMMAND_CHANNELS;
+    const spy = vi.spyOn(scheduler.commands, 'startAll');
+    try {
+      await transport.deliver(ch.stopAll, { service, reason: 'incident', by: 'ops' });
+      assert.equal(
+        await transport.deliver(ch.startAll, { service, reason: 'incident over', by: 'ops' }),
+        true,
+      );
+      testMatch.same(spy.mock.calls[0]?.[0], { reason: 'incident over', by: 'ops' });
+      assert.equal((await scheduler.state(WaitingScheduler)).isStopped, false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   test('[scheduler-t59] stop-all, start-all and a trigger without a service are dropped on every path, with a warning', async () => {
