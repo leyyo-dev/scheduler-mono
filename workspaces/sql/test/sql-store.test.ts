@@ -4,7 +4,7 @@ import { sqls } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
 import type { RunRecord } from '@leyyo/scheduler';
-import { schedulerStoreSuite } from '@leyyo/scheduler/testing';
+import { schedulerStoreSuite } from '@leyyo/scheduler/testing/suite';
 import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
 import { testMatch, testTool } from '@leyyo/core/testing';
 

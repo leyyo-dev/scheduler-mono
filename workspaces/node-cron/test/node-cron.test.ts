@@ -1,7 +1,8 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { BaseScheduler, Scheduler, scheduler } from '@leyyo/scheduler';
-import { schedulerSuite, schedulerTesting } from '@leyyo/scheduler/testing';
+import { schedulerTesting } from '@leyyo/scheduler/testing';
+import { schedulerSuite } from '@leyyo/scheduler/testing/suite';
 import { NodeCronProvider } from '@leyyo/scheduler-node-cron';
 import { testTool } from '@leyyo/core/testing';
 

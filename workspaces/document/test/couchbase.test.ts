@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe } from 'vitest';
 import { DocumentCouchbase } from '@leyyo/document-couchbase';
-import { schedulerStoreSuite } from '@leyyo/scheduler/testing';
+import { schedulerStoreSuite } from '@leyyo/scheduler/testing/suite';
 import { documentSchedulerStore } from '@leyyo/scheduler-document';
 import { testTool } from '@leyyo/core/testing';
 

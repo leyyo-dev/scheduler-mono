@@ -117,7 +117,7 @@ and `plugs.isFactory(ref, kind)` serve the plug packages.
 `SchedulerHost` mounts and starts the jobs when the application is ready and drains them at
 shutdown. A process that imports the package without a job and without a timing provider (only to
 read `SCHEDULER_COMMAND_CHANNELS` or the command types) starts nothing: no store, no timer, no
-heartbeat, no event, no command channel (`scheduler.isConfigured`). `@leyyo/scheduler/testing` has `schedulerTesting.run(Job)`, `schedulerSuite`, the tests
+heartbeat, no event, no command channel (`scheduler.isConfigured`). `@leyyo/scheduler/testing` has `schedulerTesting.run(Job)`, `schedulerSuite` (of `@leyyo/scheduler/testing/suite`), the tests
 every timing provider passes, and `ManualSchedulerProvider`, a timing provider that times nothing
 and makes a job due when a test calls `tick(id, at)`. The design is in `docs/design.md` of the monorepo.
 
