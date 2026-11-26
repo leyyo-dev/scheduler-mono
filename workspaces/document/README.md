@@ -54,6 +54,9 @@ claim first looks for a `running` run of the job with a fresh heartbeat and inse
 `skipped` (`overlap`) when there is one; unlike the one SQL statement of `@leyyo/scheduler-sql`,
 two different times of one job claimed at the same moment may both run. The claim of a timed
 change is an `insert` too (`change:<claim id>` in the controls collection).
+A control is written by compare-and-set (`changeControl`, 2026-11-26): inserted when missing,
+else replaced with the CAS read; a write between is read again and the change applied to it (five
+tries, then `JobControlConflictError`), so two pods that change one job at once never lose a change.
 
 | Option                    | Default              | What it does                                                    |
 | ------------------------- | -------------------- | --------------------------------------------------------------- |

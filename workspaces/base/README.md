@@ -58,6 +58,11 @@ pod ran is skipped. Three options of `@Scheduler` change that, each only when th
   another pod; the old record becomes `taken-over`, the new run has the trigger `takeover`. Only
   for a job that may run twice, and only with a store the pods share (`@leyyo/scheduler-sql`);
   with the store in memory it is a developer error at start.
+  A takeover that does not run the job (it is paused, disabled or stopped, or another run of it
+  is going) records itself `skipped` and closes the dead run as `abandoned`, with why in its
+  `skipReason` (2026-11-26); before, the dead run stayed `running` for good, as its takeover id
+  was taken. A drain right after the claim still marks the dead run `taken-over` and the new run
+  `interrupted`.
 - A run whose heartbeats the store has not taken for two beats (store down, or a write that hangs)
   may lose its lease to another pod: its `ctx.signal` is aborted with `RunLeaseLostError`, a
   warning is logged and the run ends `failed`, recorded when the store is back. Pass `ctx.signal`
@@ -108,6 +113,13 @@ with the id given.
 
 A due timed change (`schedule(...)`) is claimed in the store (`claimChange`), so of the pods that
 read it one writes it back and the hooks hear `applied` once; the others take the same result.
+
+Every write of a control (pause, disable, stop, timed changes) is a compare-and-set
+(`changeControl` of the store, 2026-11-26): the change is applied to the control the store holds
+at the write, read again after a write between, so two pods or two commands that change one job at
+once never lose one; past a few tries it fails with `JobControlConflictError` (409). The memory,
+SQL (a `revision` column) and document (the CAS) stores have it; a store written outside Leyyo
+without it gets `findControl` and `setControl`, as before.
 
 A plug (a SQL connection, a document store, a broker, an HTTP client) is given by name, token or
 object, resolved at start, or by a function (`PlugFactory`), called at every use: for a connection

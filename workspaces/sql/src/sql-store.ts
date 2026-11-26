@@ -9,6 +9,7 @@ import {
   type JobControl,
   type JobPause,
   type JobSwitch,
+  JobControlConflictError,
   type PlugRef,
   type RunPage,
   type RunRecord,
@@ -139,7 +140,11 @@ const ADDED_COLUMNS: readonly {
   { table: 'scheduler_controls', column: 'stopped', type: (d) => d.json },
   { table: 'scheduler_controls', column: 'changes', type: (d) => d.json },
   { table: 'scheduler_controls', column: 'run_id', type: () => 'TEXT' },
+  { table: 'scheduler_controls', column: 'revision', type: () => 'BIGINT' },
 ];
+
+/** How often `changeControl` reads again after a write between its read and its write. */
+const CONTROL_TRIES = 5;
 
 type Row = Record<(typeof COLUMNS)[number], unknown>;
 type ControlRow = Record<(typeof CONTROL_COLUMNS)[number], unknown>;
@@ -258,7 +263,7 @@ class SqlSchedulerStore implements SchedulerStore {
     try {
       await db.execute(`SELECT ${COLUMNS.join(', ')} FROM scheduler_runs WHERE 1 = 0`);
       await db.execute(
-        `SELECT job, ${CONTROL_COLUMNS.join(', ')}, run_id FROM scheduler_controls WHERE 1 = 0`,
+        `SELECT job, ${CONTROL_COLUMNS.join(', ')}, run_id, revision FROM scheduler_controls WHERE 1 = 0`,
       );
     } catch (e) {
       if (e instanceof SqlQueryError) {
@@ -369,41 +374,102 @@ class SqlSchedulerStore implements SchedulerStore {
   }
 
   async findControl(job: string): Promise<JobControl | undefined> {
+    return (await this._readControl(job))?.control;
+  }
+
+  /** Replaces the control of a job; its revision moves on, so a `changeControl` between sees it. */
+  async setControl(job: string, control: JobControl): Promise<void> {
     const { db, dialect } = await this._ready();
-    const { rows } = await db.execute<ControlRow>(
-      `SELECT ${CONTROL_COLUMNS.join(', ')} FROM scheduler_controls WHERE job = ${dialect.param(1)}`,
+    const columns = ['job', ...CONTROL_COLUMNS, 'updated_at', 'revision'];
+    const updates = columns
+      .filter((c) => c !== 'job' && c !== 'revision')
+      .map((c) => `${c} = excluded.${c}`);
+    await db.execute(
+      `INSERT INTO scheduler_controls (${columns.join(', ')}) VALUES (${columns.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
+        `ON CONFLICT (job) DO UPDATE SET ${updates.join(', ')}, ` +
+        'revision = COALESCE(scheduler_controls.revision, 0) + 1',
+      [...this._controlValues(job, control, dialect), 1],
+    );
+  }
+
+  /**
+   * Changes the control of a job by compare-and-set on its `revision`: a missing row is inserted
+   * unless another pod inserted it first, an existing one updated only while its revision is the
+   * one read (a row of an earlier version, without one, counts as 0). A write between is read
+   * again, up to `CONTROL_TRIES` times.
+   * @throws {JobControlConflictError} when the control kept changing.
+   */
+  async changeControl(
+    job: string,
+    change: (control: JobControl) => JobControl,
+  ): Promise<JobControl> {
+    const { db, dialect } = await this._ready();
+    const columns = ['job', ...CONTROL_COLUMNS, 'updated_at', 'revision'];
+    for (let attempt = 0; attempt < CONTROL_TRIES; attempt++) {
+      const read = await this._readControl(job);
+      const next = change(read?.control ?? {});
+      const values = this._controlValues(job, next, dialect);
+      if (read === undefined) {
+        const { affected } = await db.execute(
+          `INSERT INTO scheduler_controls (${columns.join(', ')}) VALUES (${columns.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
+            'ON CONFLICT (job) DO NOTHING',
+          [...values, 1],
+        );
+        if (affected === 1) {
+          return next;
+        }
+        continue;
+      }
+      const sets = [...CONTROL_COLUMNS, 'updated_at'].map(
+        (c, i) => `${c} = ${dialect.param(i + 1)}`,
+      );
+      const at = sets.length;
+      const { affected } = await db.execute(
+        `UPDATE scheduler_controls SET ${sets.join(', ')}, revision = ${dialect.param(at + 1)} ` +
+          `WHERE job = ${dialect.param(at + 2)} AND COALESCE(revision, 0) = ${dialect.param(at + 3)}`,
+        [...values.slice(1), read.revision + 1, job, read.revision],
+      );
+      if (affected === 1) {
+        return next;
+      }
+    }
+    throw new JobControlConflictError({ job, tries: CONTROL_TRIES });
+  }
+
+  /** The control of a job and its revision, or `undefined` without a row. */
+  private async _readControl(
+    job: string,
+  ): Promise<{ readonly control: JobControl; readonly revision: number } | undefined> {
+    const { db, dialect } = await this._ready();
+    const { rows } = await db.execute<ControlRow & { revision: unknown }>(
+      `SELECT ${CONTROL_COLUMNS.join(', ')}, revision FROM scheduler_controls WHERE job = ${dialect.param(1)}`,
       [job],
     );
     const row = rows[0];
     if (row === undefined) {
       return undefined;
     }
-    return storedControlCodec.fromStored({
-      pause: parsed(row.pause) as StoredValue<JobPause> | undefined,
-      disabled: parsed(row.disabled) as StoredValue<JobSwitch> | undefined,
-      stopped: parsed(row.stopped) as StoredValue<JobSwitch> | undefined,
-      changes: parsed(row.changes) as readonly StoredValue<JobChange>[] | undefined,
-    });
+    return {
+      control: storedControlCodec.fromStored({
+        pause: parsed(row.pause) as StoredValue<JobPause> | undefined,
+        disabled: parsed(row.disabled) as StoredValue<JobSwitch> | undefined,
+        stopped: parsed(row.stopped) as StoredValue<JobSwitch> | undefined,
+        changes: parsed(row.changes) as readonly StoredValue<JobChange>[] | undefined,
+      }),
+      revision: row.revision === null || row.revision === undefined ? 0 : Number(row.revision),
+    };
   }
 
-  async setControl(job: string, control: JobControl): Promise<void> {
-    const { db, dialect } = await this._ready();
-    const columns = ['job', ...CONTROL_COLUMNS, 'updated_at'];
-    const updates = columns.filter((c) => c !== 'job').map((c) => `${c} = excluded.${c}`);
-    await db.execute(
-      `INSERT INTO scheduler_controls (${columns.join(', ')}) VALUES (${columns.map((_, i) => dialect.param(i + 1)).join(', ')}) ` +
-        `ON CONFLICT (job) DO UPDATE SET ${updates.join(', ')}`,
-      [
-        job,
-        json(control.pause),
-        json(control.disabled),
-        json(control.stopped),
-        control.changes === undefined || control.changes.length === 0
-          ? null
-          : json(control.changes),
-        dialect.toTime(new Date()),
-      ],
-    );
+  /** The values of a control's row: the job, its JSON parts and the time of the write. */
+  private _controlValues(job: string, control: JobControl, dialect: Dialect): unknown[] {
+    return [
+      job,
+      json(control.pause),
+      json(control.disabled),
+      json(control.stopped),
+      control.changes === undefined || control.changes.length === 0 ? null : json(control.changes),
+      dialect.toTime(new Date()),
+    ];
   }
 
   async claimChange(claim: ChangeClaim): Promise<boolean> {
@@ -540,7 +606,7 @@ class SqlSchedulerStore implements SchedulerStore {
       'CREATE INDEX IF NOT EXISTS ix_scheduler_runs_job_status ON scheduler_runs (job, status)',
       'CREATE TABLE IF NOT EXISTS scheduler_controls (job TEXT PRIMARY KEY, ' +
         `pause ${dialect.json}, disabled ${dialect.json}, stopped ${dialect.json}, changes ${dialect.json}, ` +
-        `updated_at ${dialect.time} NOT NULL, run_id TEXT)`,
+        `updated_at ${dialect.time} NOT NULL, run_id TEXT, revision BIGINT)`,
     ];
   }
 }

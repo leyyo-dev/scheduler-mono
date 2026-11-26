@@ -240,6 +240,50 @@ export function schedulerStoreSuite(_file: number, create: () => Promise<Schedul
       testMatch.same(await store.findControl('suite.StoreJob'), {});
     });
 
+    test(`[scheduler-t220] changes of a control at the same time are all kept`, async () => {
+      const store = await create();
+      const changeControl = store.changeControl?.bind(store);
+      if (changeControl === undefined) {
+        // A store without it replaces the control as it is (`setControl`).
+        assert.equal(typeof store.setControl, 'function');
+        return;
+      }
+      const ids = ['c-1', 'c-2', 'c-3', 'c-4', 'c-5'];
+      await Promise.all(
+        ids.map((id, index) =>
+          changeControl('suite.StoreJob', (control) => ({
+            ...control,
+            changes: [
+              ...(control.changes ?? []),
+              {
+                id,
+                action: 'deactivate' as const,
+                at: new Date(Date.UTC(2026, 10, 8, index)),
+              },
+            ],
+          })),
+        ),
+      );
+      const changes = (await store.findControl('suite.StoreJob'))?.changes ?? [];
+      testMatch.same(changes.map((c) => c.id).sort(), ids);
+    });
+
+    test(`[scheduler-t221] a change of a control sees a control replaced before it`, async () => {
+      const store = await create();
+      if (store.changeControl === undefined) {
+        assert.equal(typeof store.setControl, 'function');
+        return;
+      }
+      const at = new Date('2026-11-07T02:00:00.000Z');
+      await store.setControl('suite.StoreJob', { stopped: { at } });
+      const written = await store.changeControl('suite.StoreJob', (control) => ({
+        ...control,
+        disabled: { at },
+      }));
+      testMatch.same(written, { disabled: { at }, stopped: { at } });
+      testMatch.same(await store.findControl('suite.StoreJob'), written);
+    });
+
     test(`[scheduler-t44] purge removes the runs started before a time`, async () => {
       const store = await create();
       await store.update(record({ runId: 'old', startedAt: new Date('2026-09-01T00:00:00.000Z') }));

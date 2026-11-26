@@ -27,6 +27,7 @@ export { RunLeaseLostError } from './run-lease-lost.error.ts';
 export { RunNotActiveError } from './run-not-active.error.ts';
 export { RunNotFoundError } from './run-not-found.error.ts';
 export { RunNotStuckError } from './run-not-stuck.error.ts';
+export { JobControlConflictError } from './job-control-conflict.error.ts';
 export { RunTimeoutError } from './run-timeout.error.ts';
 export { ErrorModeItems, type ErrorMode } from './error-mode.ts';
 export type { SchedulerExtension } from './extension.ts';

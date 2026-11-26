@@ -75,6 +75,16 @@ export interface SchedulerStore {
   /** Replaces the control of a job. */
   setControl(job: string, control: JobControl): Promise<void>;
   /**
+   * Changes the control of a job by compare-and-set: reads it (`{}` when there is none), applies
+   * `change` and writes the result only while the stored control is still the one read (its
+   * revision or CAS); after a write between, it reads again and applies `change` to that, a few
+   * times, then fails with `JobControlConflictError`. Answers the control written. The scheduler
+   * writes every control through it; a store without it gets `findControl` and `setControl`, where
+   * two pods that change one job at once may lose one of the changes.
+   * @throws {JobControlConflictError} when the control kept changing between the read and the write.
+   */
+  changeControl?(job: string, change: (control: JobControl) => JobControl): Promise<JobControl>;
+  /**
    * Claims a due timed change (`JobChange`) for this pod: `true` for the first claim of its id,
    * `false` when another pod has it. Atomic like `claim`: of the pods that read the change, one
    * applies it and the hooks hear `applied` once. A store without it lets every pod that reads a
@@ -163,6 +173,13 @@ class MemorySchedulerStore implements SchedulerStore {
   setControl(job: string, control: JobControl): Promise<void> {
     this._controls.set(job, control);
     return Promise.resolve();
+  }
+
+  changeControl(job: string, change: (control: JobControl) => JobControl): Promise<JobControl> {
+    // One process, no await between the read and the write: nothing comes between.
+    const next = change(this._controls.get(job) ?? {});
+    this._controls.set(job, next);
+    return Promise.resolve(next);
   }
 
   claimChange(claim: ChangeClaim): Promise<boolean> {

@@ -40,7 +40,10 @@ export interface RunRecord {
   /** The process that ran it (its host name). */
   readonly pod: string;
   readonly status: RunStatus;
-  /** Set when `status` is `skipped`. */
+  /**
+   * Set when `status` is `skipped`, and on a run of a dead pod that its takeover did not run again
+   * (`abandoned`): why the takeover was skipped.
+   */
   readonly skipReason?: SkipReason;
   /** A `SchedulerResult`, written out: `leyyo gen` records no alias of `Record`. */
   readonly result?: Record<string, unknown>;

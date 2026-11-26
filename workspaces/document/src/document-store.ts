@@ -15,6 +15,7 @@ import {
   type ClaimOptions,
   type ClaimOutcome,
   type JobControl,
+  JobControlConflictError,
   type PlugRef,
   type RunPage,
   type RunRecord,
@@ -331,19 +332,60 @@ class DocumentSchedulerStore implements SchedulerStore {
 
   async setControl(job: string, control: JobControl): Promise<void> {
     const { controls } = await this._ready();
+    await controls.upsert(job, this._controlDocument(job, control));
+  }
+
+  /**
+   * Changes the control of a job by compare-and-set on its document's CAS: a missing document is
+   * inserted (the first insert wins), an existing one replaced with the CAS read. A write between
+   * is read again, up to `RETRIES` times.
+   * @throws {JobControlConflictError} when the control kept changing.
+   */
+  async changeControl(
+    job: string,
+    change: (control: JobControl) => JobControl,
+  ): Promise<JobControl> {
+    const { controls } = await this._ready();
+    for (let attempt = 0; attempt < RETRIES; attempt++) {
+      const found = await controls.get(job);
+      const next = change(found === undefined ? {} : storedControlCodec.fromStored(found.value));
+      try {
+        if (found === undefined) {
+          await controls.insert(job, this._controlDocument(job, next));
+        } else {
+          await controls.replace(
+            job,
+            this._controlDocument(job, next),
+            found.cas === undefined ? {} : { cas: found.cas },
+          );
+        }
+        return next;
+      } catch (e) {
+        if (!(
+          e instanceof DocumentChangedError ||
+          e instanceof DocumentExistsError ||
+          e instanceof DocumentMissingError
+        )) {
+          throw e;
+        }
+        // Written between the read and the write: read again.
+      }
+    }
+    throw new JobControlConflictError({ job, tries: RETRIES });
+  }
+
+  /** The document of a job's control. */
+  private _controlDocument(job: string, control: JobControl): DocumentValue {
     const changes = control.changes ?? [];
-    await controls.upsert(
+    return toDocument({
+      kind: 'control',
       job,
-      toDocument({
-        kind: 'control',
-        job,
-        pause: control.pause,
-        disabled: control.disabled,
-        stopped: control.stopped,
-        ...(changes.length === 0 ? {} : { changes }),
-        updatedAt: new Date(),
-      }),
-    );
+      pause: control.pause,
+      disabled: control.disabled,
+      stopped: control.stopped,
+      ...(changes.length === 0 ? {} : { changes }),
+      updatedAt: new Date(),
+    });
   }
 
   async claimChange(claim: ChangeClaim): Promise<boolean> {

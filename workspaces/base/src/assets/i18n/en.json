@@ -53,6 +53,7 @@
     "DryRunRefusedError": "Job {{job}} does not support a dry run",
     "RunNotFoundError": "Run {{runId}} was not found",
     "RunNotStuckError": "Run {{runId}} is not stuck; only a running run without a heartbeat can be cleared",
+    "JobControlConflictError": "The control of job {{job}} kept changing; the change was not written after {{tries}} tries",
     "RunTimeoutError": "Run {{runId}} of {{job}} went on longer than {{timeoutMs}} ms",
     "RunNotActiveError": "Run {{runId}} is not running in this process",
     "RunCancelledError": "Run {{runId}} of {{job}} was cancelled",

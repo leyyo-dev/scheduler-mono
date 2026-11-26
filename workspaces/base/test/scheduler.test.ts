@@ -530,6 +530,60 @@ describe('at least once and resuming', () => {
     ]);
   });
 
+  test('[scheduler-t222] a takeover skipped for a disabled job closes the dead run as abandoned', async () => {
+    const store = sharedStore();
+    await store.update(deadRun('TakeoverScheduler', 'dead-3'));
+    const at = new Date('2026-11-02T00:00:00Z');
+    await store.setControl('TakeoverScheduler', { disabled: { at, reason: 'broken' } });
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [TakeoverScheduler] });
+    await scheduler.start();
+    await testTool.settle(150);
+    const dead = await store.findRun('dead-3');
+    // Never left running for good: its takeover id holds a skipped record now.
+    assert.equal(dead?.status, 'abandoned');
+    assert.equal(dead.skipReason, 'disabled');
+    assert.ok(dead.finishedAt !== undefined);
+    const { items } = await scheduler.history(TakeoverScheduler);
+    testMatch.same(
+      items.filter((r) => r.trigger === 'takeover').map((r) => [r.status, r.skipReason]),
+      [['skipped', 'disabled']],
+    );
+    testMatch.same(seen, []);
+  });
+
+  test('[scheduler-t223] the control is written by compare-and-set when the store has it', async () => {
+    const memory = memorySchedulerStore();
+    const at = new Date('2026-11-02T00:00:00Z');
+    let replaced = 0;
+    let isFirst = true;
+    const store: SchedulerStore = {
+      ...sharedStore(),
+      findControl: (job) => memory.findControl(job),
+      setControl: (job, control) => {
+        replaced++;
+        return memory.setControl(job, control);
+      },
+      changeControl: async (job, change) => {
+        if (isFirst) {
+          isFirst = false;
+          // Another pod stops the job between this pod's read and its write.
+          await memory.setControl(job, { stopped: { at } });
+        }
+        return memory.changeControl?.(job, change) ?? Promise.resolve({});
+      },
+    };
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [OnceScheduler] });
+    await scheduler.start();
+    await scheduler.commands.disable('OnceScheduler', { reason: 'broken', by: 'ops' });
+    const control = await memory.findControl('OnceScheduler');
+    // The stop written between stays; only the injected write replaced the control.
+    assert.ok(control?.stopped !== undefined);
+    assert.equal(control.disabled?.reason, 'broken');
+    assert.equal(replaced, 0);
+  });
+
   test('[scheduler-t130] at most once (the default) leaves a dead run stuck and gives no previous run', async () => {
     const store = sharedStore();
     await store.update(deadRun('OnceScheduler', 'dead-2'));

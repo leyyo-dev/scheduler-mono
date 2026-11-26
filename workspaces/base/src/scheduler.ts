@@ -1330,11 +1330,33 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const store = this._getSettings().store;
     const control = (await store.findControl(job)) ?? {};
     const now = new Date();
+    const { done: read, due } = this._applyDue(control, now);
+    if (due.length === 0) {
+      return control;
+    }
+    const mine = await this._claimChanges(job, due);
+    if (mine.length === 0) {
+      return read;
+    }
+    // Applied again to what the store holds at the write: a change made between stays.
+    const done = await this._writeControl(job, control, (c) => this._applyDue(c, now).done);
+    for (const change of mine) {
+      log.info('job change done', { job, ...change });
+      this._controlChanged(job, 'applied', done, { changeId: change.id, ...byOf(change.by) });
+    }
+    return done;
+  }
+
+  /** The control with its timed changes due at `now` done, and those changes in their order. */
+  private _applyDue(
+    control: JobControl,
+    now: Date,
+  ): { readonly done: JobControl; readonly due: readonly JobChange[] } {
     const due = (control.changes ?? [])
       .filter((c) => c.at <= now)
       .sort((a, b) => a.at.getTime() - b.at.getTime());
     if (due.length === 0) {
-      return control;
+      return { done: control, due };
     }
     let next: ControlDraft = {
       ...control,
@@ -1349,17 +1371,26 @@ class SchedulerEngineImpl implements SchedulerEngine {
             }
           : { ...next, pause: undefined };
     }
-    const done = tidy(next);
-    const mine = await this._claimChanges(job, due);
-    if (mine.length === 0) {
-      return done;
+    return { done: tidy(next), due };
+  }
+
+  /**
+   * Writes the control of a job: by compare-and-set when the store has `changeControl` (`change`
+   * applied to the control it holds, again after a write between), else `change` of the control
+   * read, replaced as it is (`setControl`; two pods that change one job at once may lose one).
+   */
+  private async _writeControl(
+    job: string,
+    read: JobControl,
+    change: (control: JobControl) => JobControl,
+  ): Promise<JobControl> {
+    const store = this._getSettings().store;
+    if (store.changeControl !== undefined) {
+      return store.changeControl(job, change);
     }
-    await store.setControl(job, done);
-    for (const change of mine) {
-      log.info('job change done', { job, ...change });
-      this._controlChanged(job, 'applied', done, { changeId: change.id, ...byOf(change.by) });
-    }
-    return done;
+    const next = change(read);
+    await store.setControl(job, next);
+    return next;
   }
 
   /**
@@ -1394,8 +1425,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
     extra: { readonly changeId?: string; readonly reason?: string; readonly by?: string },
   ): Promise<void> {
     await this._open();
-    const control = tidy(change(await this._controlOf(job)));
-    await this._getSettings().store.setControl(job, control);
+    const read = await this._controlOf(job);
+    const now = new Date();
+    const control = await this._writeControl(job, read, (c) =>
+      tidy(change(this._applyDue(c, now).done)),
+    );
     this._controlChanged(job, action, control, extra);
   }
 
@@ -1569,6 +1603,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
         const skipped = this._skipped(base, reason);
         await this._write(skipped);
         this._finished(skipped);
+        if (options.takeover !== undefined) {
+          await this._abandonTakenOver(options.takeover, reason);
+        }
         return skipped;
       }
     }
@@ -1601,14 +1638,14 @@ class SchedulerEngineImpl implements SchedulerEngine {
       const skipped = this._skipped(base, 'overlap');
       log.info('run skipped, the previous one is still going', { job: job.id, runId });
       this._finished(skipped);
+      if (options.takeover !== undefined) {
+        await this._abandonTakenOver(options.takeover, 'overlap');
+      }
       return skipped;
     }
-    if (this._hasDrainBegun()) {
-      // Claimed but not started: the record says so, and the time is not run again.
-      this._slots?.give();
-      return this._notStarted(base);
-    }
     const takeover = options.takeover;
+    // The takeover id is claimed now: the dead run ends here before anything else, so a drain
+    // that stops the new run never leaves it `running` with its takeover id taken.
     if (takeover !== undefined) {
       // This pod won the takeover (the claim of its id is atomic): the dead run ends here.
       const takenOver: RunRecord = {
@@ -1625,6 +1662,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
         takenOver: takeover.runId,
         pod: takeover.pod,
       });
+    }
+    if (this._hasDrainBegun()) {
+      // Claimed but not started: the record says so, and the time is not run again.
+      this._slots?.give();
+      return this._notStarted(base);
     }
     const previous =
       job.options.canResume === true
@@ -1646,6 +1688,31 @@ class SchedulerEngineImpl implements SchedulerEngine {
    */
   private _hasDrainBegun(): boolean {
     return this._isDraining;
+  }
+
+  /**
+   * Closes the dead run of a takeover that does not run it again (the job is paused, disabled or
+   * stopped, or another run of it is going): `abandoned`, with why in `skipReason`. Its takeover
+   * id holds a `skipped` record now, so no later beat could take it over; left `running`, it would
+   * stay so for good.
+   */
+  private async _abandonTakenOver(dead: RunRecord, reason: SkipReason): Promise<void> {
+    const now = new Date();
+    const abandoned: RunRecord = {
+      ...dead,
+      status: 'abandoned',
+      skipReason: reason,
+      finishedAt: now,
+      durationMs: now.getTime() - dead.startedAt.getTime(),
+    };
+    await this._write(abandoned);
+    this._finished(abandoned);
+    log.warn('run of a dead pod abandoned, its takeover was skipped', {
+      job: dead.job,
+      runId: dead.runId,
+      pod: dead.pod,
+      skipReason: reason,
+    });
   }
 
   /** A claimed run that a drain stopped before its job started: recorded `interrupted`. */
