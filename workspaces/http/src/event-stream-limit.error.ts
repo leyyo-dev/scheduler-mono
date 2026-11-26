@@ -4,7 +4,7 @@ import { FQN } from './namespace.ts';
 /**
  * A client asked for the event stream (`GET /leyyo/scheduler/events`) while `maxEventStreams`
  * streams were open on the pod: answered 503 with `Retry-After` (shown as it is, never hidden
- * behind `InternalError`); the client connects again later.
+ * behind `leyyo.core.InternalError`); the client connects again later.
  */
 @ErrorDef(FQN, {
   message:
