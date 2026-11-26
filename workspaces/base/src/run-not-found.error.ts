@@ -1,5 +1,6 @@
 import { ErrorDef, NotFoundError } from '@leyyo/core';
+import { FQN } from './namespace.ts';
 
 /** No run has the id. */
-@ErrorDef({ message: 'Run {{runId}} was not found', fqn: 'leyyo.scheduler.RunNotFoundError' })
+@ErrorDef(FQN, { message: 'Run {{runId}} was not found' })
 export class RunNotFoundError extends NotFoundError {}

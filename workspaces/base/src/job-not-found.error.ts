@@ -1,5 +1,6 @@
 import { ErrorDef, NotFoundError } from '@leyyo/core';
+import { FQN } from './namespace.ts';
 
 /** No `@Scheduler` job has the identity (its class's FQN). */
-@ErrorDef({ message: 'Job {{job}} was not found', fqn: 'leyyo.scheduler.JobNotFoundError' })
+@ErrorDef(FQN, { message: 'Job {{job}} was not found' })
 export class JobNotFoundError extends NotFoundError {}

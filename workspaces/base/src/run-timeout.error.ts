@@ -1,8 +1,8 @@
 import { BaseError, ErrorDef } from '@leyyo/core';
+import { FQN } from './namespace.ts';
 
 /** A run went on longer than its job's `timeoutMs`. */
-@ErrorDef({
+@ErrorDef(FQN, {
   message: 'Run {{runId}} of {{job}} went on longer than {{timeoutMs}} ms',
-  fqn: 'leyyo.scheduler.RunTimeoutError',
 })
 export class RunTimeoutError extends BaseError {}

@@ -1,8 +1,8 @@
 import { BadRequestError, ErrorDef } from '@leyyo/core';
+import { FQN } from './namespace.ts';
 
 /** A dry run was asked of a job without `canDryRun`. */
-@ErrorDef({
+@ErrorDef(FQN, {
   message: 'Job {{job}} does not support a dry run',
-  fqn: 'leyyo.scheduler.DryRunRefusedError',
 })
 export class DryRunRefusedError extends BadRequestError {}

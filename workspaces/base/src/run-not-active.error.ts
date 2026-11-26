@@ -1,8 +1,8 @@
 import { ConflictError, ErrorDef } from '@leyyo/core';
+import { FQN } from './namespace.ts';
 
 /** A cancel names a run that is not running in this process (finished, or on another pod). */
-@ErrorDef({
+@ErrorDef(FQN, {
   message: 'Run {{runId}} is not running in this process',
-  fqn: 'leyyo.scheduler.RunNotActiveError',
 })
 export class RunNotActiveError extends ConflictError {}

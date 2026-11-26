@@ -1,8 +1,8 @@
 import { BaseError, ErrorDef } from '@leyyo/core';
+import { FQN } from './namespace.ts';
 
 /** A run was cancelled (`cancel`); the reason its `ctx.signal` gets. */
-@ErrorDef({
+@ErrorDef(FQN, {
   message: 'Run {{runId}} of {{job}} was cancelled',
-  fqn: 'leyyo.scheduler.RunCancelledError',
 })
 export class RunCancelledError extends BaseError {}
