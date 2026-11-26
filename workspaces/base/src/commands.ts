@@ -392,7 +392,7 @@ class SchedulerCommandRouterImpl implements SchedulerCommandRouter {
   private readonly _refused = new Map<string, { at: number; count: number }>();
 
   async run(commands: SchedulerCommands, channel: string, data: unknown): Promise<void> {
-    const opened = hubSigning.open(channel, data, hubSigning.keysOf());
+    const opened = await hubSigning.open(channel, data, hubSigning.keysOf());
     if (!opened.ok) {
       this._warnRefused(channel, opened.reason);
       return;

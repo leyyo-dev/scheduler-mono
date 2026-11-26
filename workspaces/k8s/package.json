@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-k8s",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "description": "The Kubernetes CronJob provider of the Leyyo scheduler: Kubernetes times the jobs, and a pod started in the one job mode runs one job, records it and exits",
   "keywords": [
     "leyyo",
@@ -56,11 +56,11 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.105",
+    "@leyyo/core": "^2.0.106",
     "@leyyo/scheduler": "^2.0.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.105",
+    "@leyyo/core": "^2.0.106",
     "@leyyo/scheduler": "*"
   }
 }

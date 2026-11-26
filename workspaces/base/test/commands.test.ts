@@ -363,19 +363,19 @@ describe('commands from a transport', () => {
       // Unsigned, signed by a service with the report key, signed for another channel: dropped.
       await transport.deliver(ch.stopAll, stop);
       await transport.deliver(ch.stopAll, stop);
-      await transport.deliver(ch.stopAll, hubSigning.signReport(ch.stopAll, stop));
+      await transport.deliver(ch.stopAll, await hubSigning.signReport(ch.stopAll, stop));
       await transport.deliver(
         ch.stopAll,
-        hubSigning.sign(ch.startAll, stop, { current: privateKey }),
+        await hubSigning.sign(ch.startAll, stop, { current: privateKey }),
       );
       assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
       // Signed by the central application: runs, without its signature; once.
-      const signed = hubSigning.sign(ch.stopAll, stop, { current: privateKey });
+      const signed = await hubSigning.sign(ch.stopAll, stop, { current: privateKey });
       await transport.deliver(ch.stopAll, signed);
       assert.equal((await scheduler.state(NightlyScheduler)).isStopped, true);
       await transport.deliver(
         ch.startAll,
-        hubSigning.sign(ch.startAll, { service }, { current: privateKey }),
+        await hubSigning.sign(ch.startAll, { service }, { current: privateKey }),
       );
       await transport.deliver(ch.stopAll, signed);
       assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);

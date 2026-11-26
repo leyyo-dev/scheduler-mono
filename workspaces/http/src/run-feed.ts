@@ -226,7 +226,7 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
 
   /** The number of an event id of this pod; `undefined` for another pod's or none. */
   private _numberOf(id: string | undefined): number | undefined {
-    const prefix = `${systemInfo.hostname}:`;
+    const prefix = `${systemInfo.instance}:`;
     if (id?.startsWith(prefix) !== true) {
       return undefined;
     }
@@ -252,7 +252,7 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
   }
 
   private _id(n: number): string {
-    return `${systemInfo.hostname}:${String(n)}`;
+    return `${systemInfo.instance}:${String(n)}`;
   }
 
   /** Reads the newest run of every job from the store while a client listens. */

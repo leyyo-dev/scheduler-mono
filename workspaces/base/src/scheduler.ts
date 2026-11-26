@@ -632,7 +632,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       void this._takeOver();
       this._emit('beat', () => ({
         service: systemInfo.serviceName ?? '',
-        pod: systemInfo.hostname,
+        pod: systemInfo.instance,
         runIds: [...this._active].map((r) => r.record.runId),
         at: new Date().toISOString(),
       }));
@@ -732,7 +732,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     );
     this._emit('drained', () => ({
       service: systemInfo.serviceName ?? '',
-      pod: systemInfo.hostname,
+      pod: systemInfo.instance,
       interruptedRunIds: interrupted,
       at: new Date().toISOString(),
     }));
@@ -1441,7 +1441,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
   ): void {
     this._emit('controlChanged', () => ({
       service: systemInfo.serviceName ?? '',
-      pod: systemInfo.hostname,
+      pod: systemInfo.instance,
       job,
       action,
       control,
@@ -1455,7 +1455,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._emit('announced', () => ({
       service: systemInfo.serviceName ?? '',
       version: systemInfo.version ?? '',
-      pod: systemInfo.hostname,
+      pod: systemInfo.instance,
       jobs: [...this._jobs.values()].map((j): JobDeclaration => ({
         job: j.id,
         timezone: j.timezone,
@@ -1569,7 +1569,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       trigger,
       scheduledAt,
       startedAt,
-      pod: systemInfo.hostname,
+      pod: systemInfo.instance,
       status: 'running',
       errorCount: 0,
       heartbeatAt: startedAt,
