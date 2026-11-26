@@ -47,6 +47,8 @@ and a restart would lose the claim. The default guarantee is at most once per ti
 
 **scheduler-u18**
 
+**scheduler-e228** scheduler-t225, scheduler-t226, scheduler-t227 — pods that start together and create the tables (`shouldCreateTables`) all start quietly: an object another pod made in the meantime counts as made
+
 ## A job that must not overlap, across pods (2026-11-06)
 
 **Situation.** A job sometimes runs longer than its interval. The next run starts on another pod

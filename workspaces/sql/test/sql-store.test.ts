@@ -1,6 +1,9 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { sqls } from '@leyyo/sql';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type SqlBase, sqls } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
 import type { RunRecord } from '@leyyo/scheduler';
@@ -36,19 +39,23 @@ schedulerStoreSuite(2, async () => {
 // driver (dsr.7.1); its tables are dropped before each run.
 const env = testTool.envOf('SQL_POSTGRES');
 const postgresHost = env['host'];
+const postgres = async (host: string): Promise<SqlPostgres> => {
+  count++;
+  const db = SqlPostgres.create(`scheduler-pg-${String(count)}`)
+    .configure({
+      host,
+      port: Number(env['port'] ?? 5432),
+      database: env['database'] ?? 'leyyo_test',
+      user: env['user'] ?? '',
+      password: env['password'],
+    })
+    .attach();
+  await db.connect();
+  return db;
+};
 if (postgresHost !== undefined) {
   schedulerStoreSuite(3, async () => {
-    count++;
-    const db = SqlPostgres.create(`scheduler-pg-${String(count)}`)
-      .configure({
-        host: postgresHost,
-        port: Number(env['port'] ?? 5432),
-        database: env['database'] ?? 'leyyo_test',
-        user: env['user'] ?? '',
-        password: env['password'],
-      })
-      .attach();
-    await db.connect();
+    const db = await postgres(postgresHost);
     await db.execute('DROP TABLE IF EXISTS scheduler_runs');
     await db.execute('DROP TABLE IF EXISTS scheduler_controls');
     const store = sqlSchedulerStore(db, { shouldCreateTables: true });
@@ -88,22 +95,22 @@ describe('opening', () => {
   });
 });
 
-describe('tables of an earlier version', () => {
-  /** The tables as the first version made them, without the columns of the remote control. */
-  const oldTables = async (db: SqlSqlite): Promise<void> => {
-    await db.execute(
-      'CREATE TABLE scheduler_runs (run_id TEXT PRIMARY KEY, job TEXT NOT NULL, ' +
-        'trigger_kind TEXT NOT NULL, scheduled_at TEXT NOT NULL, started_at TEXT NOT NULL, ' +
-        'finished_at TEXT, duration_ms BIGINT, pod TEXT NOT NULL, status TEXT NOT NULL, ' +
-        'skip_reason TEXT, result TEXT, progress TEXT, error_count INTEGER NOT NULL, error TEXT, ' +
-        'heartbeat_at TEXT, correlation_id TEXT NOT NULL, is_dry_run INTEGER NOT NULL, ' +
-        'payload TEXT, pattern TEXT, timezone TEXT NOT NULL)',
-    );
-    await db.execute(
-      'CREATE TABLE scheduler_controls (job TEXT PRIMARY KEY, pause TEXT, updated_at TEXT NOT NULL)',
-    );
-  };
+/** The tables as the first version made them, without the columns of the remote control. */
+const oldTables = async (db: SqlBase): Promise<void> => {
+  await db.execute(
+    'CREATE TABLE scheduler_runs (run_id TEXT PRIMARY KEY, job TEXT NOT NULL, ' +
+      'trigger_kind TEXT NOT NULL, scheduled_at TEXT NOT NULL, started_at TEXT NOT NULL, ' +
+      'finished_at TEXT, duration_ms BIGINT, pod TEXT NOT NULL, status TEXT NOT NULL, ' +
+      'skip_reason TEXT, result TEXT, progress TEXT, error_count INTEGER NOT NULL, error TEXT, ' +
+      'heartbeat_at TEXT, correlation_id TEXT NOT NULL, is_dry_run INTEGER NOT NULL, ' +
+      'payload TEXT, pattern TEXT, timezone TEXT NOT NULL)',
+  );
+  await db.execute(
+    'CREATE TABLE scheduler_controls (job TEXT PRIMARY KEY, pause TEXT, updated_at TEXT NOT NULL)',
+  );
+};
 
+describe('tables of an earlier version', () => {
   test('[scheduler-t208] the missing columns are added when tables may be created', async () => {
     const db = await sqlite();
     await oldTables(db);
@@ -232,4 +239,79 @@ describe('claiming a run', () => {
       ['run-3'],
     );
   });
+});
+
+describe('two replicas that open at once', () => {
+  /** Two connections to one SQLite file, as two pods share one database. */
+  const sqliteFile = async (): Promise<[SqlSqlite, SqlSqlite, () => void]> => {
+    const folder = mkdtempSync(join(tmpdir(), 'scheduler-sql-'));
+    const file = join(folder, 'scheduler.db');
+    const connections: SqlSqlite[] = [];
+    for (const side of ['a', 'b']) {
+      count++;
+      const db = SqlSqlite.create(`scheduler-${side}-${String(count)}`)
+        .configure({ file })
+        .attach();
+      await db.connect();
+      connections.push(db);
+    }
+    const [a, b] = connections as [SqlSqlite, SqlSqlite];
+    return [
+      a,
+      b,
+      () => {
+        rmSync(folder, { recursive: true, force: true });
+      },
+    ];
+  };
+
+  const openBoth = async (a: SqlBase, b: SqlBase): Promise<void> => {
+    await Promise.all([
+      sqlSchedulerStore(a, { shouldCreateTables: true }).open(),
+      sqlSchedulerStore(b, { shouldCreateTables: true }).open(),
+    ]);
+  };
+
+  test('[scheduler-t225] on SQLite both create the tables quietly', async () => {
+    const [a, b, remove] = await sqliteFile();
+    try {
+      await openBoth(a, b);
+      const store = sqlSchedulerStore(b);
+      await store.open();
+      assert.equal(await store.findRun('x'), undefined);
+    } finally {
+      remove();
+    }
+  });
+
+  test('[scheduler-t226] on SQLite both add the missing columns of older tables quietly', async () => {
+    const [a, b, remove] = await sqliteFile();
+    try {
+      await oldTables(a);
+      await openBoth(a, b);
+      // Without shouldCreateTables the store checks every column: all of them are there.
+      await assert.doesNotReject(sqlSchedulerStore(a).open());
+    } finally {
+      remove();
+    }
+  });
+
+  test.skipIf(postgresHost === undefined)(
+    '[scheduler-t227] on PostgreSQL both create the tables and add the columns quietly',
+    async () => {
+      const host = postgresHost ?? '';
+      const a = await postgres(host);
+      const b = await postgres(host);
+      // A race does not happen every time: several rounds, from no tables and from older ones.
+      for (let round = 0; round < 6; round++) {
+        await a.execute('DROP TABLE IF EXISTS scheduler_runs');
+        await a.execute('DROP TABLE IF EXISTS scheduler_controls');
+        if (round % 2 === 1) {
+          await oldTables(a);
+        }
+        await openBoth(a, b);
+      }
+      await assert.doesNotReject(sqlSchedulerStore(a).open());
+    },
+  );
 });

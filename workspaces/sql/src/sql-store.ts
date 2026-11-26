@@ -1,5 +1,5 @@
 import { DeveloperError } from '@leyyo/core';
-import { SqlBase, SqlQueryError, sqls } from '@leyyo/sql';
+import { SqlBase, SqlDuplicateError, SqlQueryError, sqls } from '@leyyo/sql';
 import {
   plugs,
   type ChangeClaim,
@@ -22,7 +22,8 @@ import {
 export interface SqlSchedulerStoreOptions {
   /**
    * Creates the tables and indexes when they are missing (`CREATE ... IF NOT EXISTS`); `false` by
-   * default: a missing table then stops the start, and DevOps creates them from the README.
+   * default: a missing table then stops the start, and DevOps creates them from the README. Pods
+   * that start together may all create them; an object another pod made meanwhile counts as made.
    */
   readonly shouldCreateTables?: boolean;
 }
@@ -47,6 +48,20 @@ interface Dialect {
   readonly now: string;
   /** The database's time now less the milliseconds of the n-th parameter. */
   nowLess(n: number): string;
+  /**
+   * The statement that adds a column; `IF NOT EXISTS` where the database has it, so another pod
+   * that added it in the meantime is no failure.
+   */
+  addColumn(table: string, column: string, type: string): string;
+  /** A query that gives one row when the index exists, none when not; its name is parameter 1. */
+  readonly findIndex: string;
+}
+
+/** A statement of `shouldCreateTables`, with the query that tells whether its object is there. */
+interface DdlStep {
+  readonly sql: string;
+  /** Whether the object of the statement exists, read when the statement failed. */
+  exists(db: SqlBase): Promise<boolean>;
 }
 
 /** The PostgreSQL types of the columns that are not text. */
@@ -79,6 +94,9 @@ const DIALECTS: Readonly<Record<string, Dialect>> = {
     now: 'CURRENT_TIMESTAMP',
     nowLess: (n) =>
       `CURRENT_TIMESTAMP - ($${String(n)}::double precision * INTERVAL '1 millisecond')`,
+    addColumn: (table, column, type) =>
+      `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`,
+    findIndex: 'SELECT 1 AS found WHERE to_regclass($1) IS NOT NULL',
   },
   sqlite: {
     // Numbered (`?N`): the claim refers to some parameters twice.
@@ -93,6 +111,10 @@ const DIALECTS: Readonly<Record<string, Dialect>> = {
     now: "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
     nowLess: (n) =>
       `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?${String(n)} / 1000.0) || ' seconds')`,
+    // SQLite has no `ADD COLUMN IF NOT EXISTS`: a column another pod added fails as a duplicate,
+    // and the step reads it as done.
+    addColumn: (table, column, type) => `ALTER TABLE ${table} ADD COLUMN ${column} ${type}`,
+    findIndex: "SELECT 1 AS found FROM sqlite_master WHERE type = 'index' AND name = ?1",
   },
 };
 
@@ -248,14 +270,15 @@ class SqlSchedulerStore implements SchedulerStore {
       );
     }
     if (this._shouldCreateTables) {
-      for (const statement of this._ddl(dialect)) {
-        await db.execute(statement);
+      for (const step of this._ddl(dialect)) {
+        await this._create(db, step);
       }
       for (const added of ADDED_COLUMNS) {
         if (!(await this._hasColumn(db, added.table, added.column))) {
-          await db.execute(
-            `ALTER TABLE ${added.table} ADD COLUMN ${added.column} ${added.type(dialect)}`,
-          );
+          await this._create(db, {
+            sql: dialect.addColumn(added.table, added.column, added.type(dialect)),
+            exists: (d) => this._hasColumn(d, added.table, added.column),
+          });
         }
       }
       return dialect;
@@ -506,10 +529,29 @@ class SqlSchedulerStore implements SchedulerStore {
     return affected;
   }
 
-  /** Whether a table has a column: a query of it fails when it has not. */
-  private async _hasColumn(db: SqlBase, table: string, column: string): Promise<boolean> {
+  /**
+   * Runs a statement of `shouldCreateTables`. Pods that start together race for the same objects:
+   * `IF NOT EXISTS` does not hold against a creation still running (PostgreSQL fails the second on
+   * its catalog, `pg_type_typname_nsp_index`), and SQLite has no `ADD COLUMN IF NOT EXISTS`. So a
+   * failed statement whose object is there now counts as done; any other failure stays.
+   */
+  private async _create(db: SqlBase, step: DdlStep): Promise<void> {
     try {
-      await db.execute(`SELECT ${column} FROM ${table} WHERE 1 = 0`);
+      await db.execute(step.sql);
+    } catch (e) {
+      if (
+        !(e instanceof SqlQueryError || e instanceof SqlDuplicateError) ||
+        !(await step.exists(db))
+      ) {
+        throw e;
+      }
+    }
+  }
+
+  /** Whether a query runs: a query of a missing table or column fails. */
+  private async _canQuery(db: SqlBase, sql: string): Promise<boolean> {
+    try {
+      await db.execute(sql);
       return true;
     } catch (e) {
       if (e instanceof SqlQueryError) {
@@ -517,6 +559,11 @@ class SqlSchedulerStore implements SchedulerStore {
       }
       throw e;
     }
+  }
+
+  /** Whether a table has a column: a query of it fails when it has not. */
+  private _hasColumn(db: SqlBase, table: string, column: string): Promise<boolean> {
+    return this._canQuery(db, `SELECT ${column} FROM ${table} WHERE 1 = 0`);
   }
 
   private async _ready(): Promise<{ readonly db: SqlBase; readonly dialect: Dialect }> {
@@ -593,20 +640,40 @@ class SqlSchedulerStore implements SchedulerStore {
     };
   }
 
-  private _ddl(dialect: Dialect): string[] {
+  private _ddl(dialect: Dialect): DdlStep[] {
+    const table = (name: string, sql: string): DdlStep => ({
+      sql,
+      exists: (db) => this._canQuery(db, `SELECT * FROM ${name} WHERE 1 = 0`),
+    });
+    const index = (name: string, sql: string): DdlStep => ({
+      sql,
+      exists: async (db) => (await db.execute(dialect.findIndex, [name])).rows.length > 0,
+    });
     return [
-      'CREATE TABLE IF NOT EXISTS scheduler_runs (' +
-        'run_id TEXT PRIMARY KEY, job TEXT NOT NULL, trigger_kind TEXT NOT NULL, ' +
-        `scheduled_at ${dialect.time} NOT NULL, started_at ${dialect.time} NOT NULL, finished_at ${dialect.time}, ` +
-        'duration_ms BIGINT, pod TEXT NOT NULL, status TEXT NOT NULL, skip_reason TEXT, ' +
-        `result ${dialect.json}, progress ${dialect.json}, error_count INTEGER NOT NULL, error ${dialect.json}, ` +
-        `heartbeat_at ${dialect.time}, correlation_id TEXT NOT NULL, is_dry_run ${dialect.bool} NOT NULL, ` +
-        `payload ${dialect.json}, pattern TEXT, timezone TEXT NOT NULL, triggered_by TEXT, cancelled_by TEXT)`,
-      'CREATE INDEX IF NOT EXISTS ix_scheduler_runs_job_started ON scheduler_runs (job, started_at)',
-      'CREATE INDEX IF NOT EXISTS ix_scheduler_runs_job_status ON scheduler_runs (job, status)',
-      'CREATE TABLE IF NOT EXISTS scheduler_controls (job TEXT PRIMARY KEY, ' +
-        `pause ${dialect.json}, disabled ${dialect.json}, stopped ${dialect.json}, changes ${dialect.json}, ` +
-        `updated_at ${dialect.time} NOT NULL, run_id TEXT, revision BIGINT)`,
+      table(
+        'scheduler_runs',
+        'CREATE TABLE IF NOT EXISTS scheduler_runs (' +
+          'run_id TEXT PRIMARY KEY, job TEXT NOT NULL, trigger_kind TEXT NOT NULL, ' +
+          `scheduled_at ${dialect.time} NOT NULL, started_at ${dialect.time} NOT NULL, finished_at ${dialect.time}, ` +
+          'duration_ms BIGINT, pod TEXT NOT NULL, status TEXT NOT NULL, skip_reason TEXT, ' +
+          `result ${dialect.json}, progress ${dialect.json}, error_count INTEGER NOT NULL, error ${dialect.json}, ` +
+          `heartbeat_at ${dialect.time}, correlation_id TEXT NOT NULL, is_dry_run ${dialect.bool} NOT NULL, ` +
+          `payload ${dialect.json}, pattern TEXT, timezone TEXT NOT NULL, triggered_by TEXT, cancelled_by TEXT)`,
+      ),
+      index(
+        'ix_scheduler_runs_job_started',
+        'CREATE INDEX IF NOT EXISTS ix_scheduler_runs_job_started ON scheduler_runs (job, started_at)',
+      ),
+      index(
+        'ix_scheduler_runs_job_status',
+        'CREATE INDEX IF NOT EXISTS ix_scheduler_runs_job_status ON scheduler_runs (job, status)',
+      ),
+      table(
+        'scheduler_controls',
+        'CREATE TABLE IF NOT EXISTS scheduler_controls (job TEXT PRIMARY KEY, ' +
+          `pause ${dialect.json}, disabled ${dialect.json}, stopped ${dialect.json}, changes ${dialect.json}, ` +
+          `updated_at ${dialect.time} NOT NULL, run_id TEXT, revision BIGINT)`,
+      ),
     ];
   }
 }

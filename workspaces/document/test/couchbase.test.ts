@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe } from 'vitest';
+import { afterAll, beforeAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { DocumentCouchbase } from '@leyyo/document-couchbase';
 import { schedulerStoreSuite } from '@leyyo/scheduler/testing/suite';
 import { documentSchedulerStore } from '@leyyo/scheduler-document';
@@ -13,6 +14,8 @@ const url = env['url'];
 const suffix = Date.now().toString(36);
 const runs = `sched_runs_${suffix}`;
 const controls = `sched_controls_${suffix}`;
+const raceRuns = `sched_race_runs_${suffix}`;
+const raceControls = `sched_race_controls_${suffix}`;
 
 describe.skipIf(url === undefined)('couchbase', () => {
   let store: DocumentCouchbase | undefined;
@@ -61,10 +64,30 @@ describe.skipIf(url === undefined)('couchbase', () => {
     if (store?.isConnected !== true) {
       return;
     }
-    for (const name of [runs, controls]) {
-      await store.connected.bucket.collections().dropCollection(name, '_default');
+    const made = new Set(
+      (await store.connected.bucket.collections().getAllScopes())
+        .find((s) => s.name === '_default')
+        ?.collections.map((c) => c.name) ?? [],
+    );
+    for (const name of [runs, controls, raceRuns, raceControls]) {
+      if (made.has(name)) {
+        await store.connected.bucket.collections().dropCollection(name, '_default');
+      }
     }
     await store.close();
+  }, 300_000);
+
+  test('[scheduler-t229] two pods that open at once create the collections and indexes quietly', async () => {
+    if (store === undefined) {
+      throw new TypeError('the Couchbase store did not open');
+    }
+    const options = { runs: raceRuns, controls: raceControls, shouldCreateCollections: true };
+    await assert.doesNotReject(
+      Promise.all([
+        documentSchedulerStore(store, options).open(),
+        documentSchedulerStore(store, options).open(),
+      ]),
+    );
   }, 300_000);
 
   schedulerStoreSuite(3, async () => {

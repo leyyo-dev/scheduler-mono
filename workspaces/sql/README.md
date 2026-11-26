@@ -57,7 +57,8 @@ the run (`overlap`) when another run of the job is still going with a fresh hear
 ## Tables
 
 `sqlSchedulerStore(ref, { shouldCreateTables: true })` creates them; without it a missing table
-stops the start. For PostgreSQL (SQLite uses `TEXT` for times and JSON, `INTEGER` for booleans):
+stops the start. Pods that start together may all create them: a table, index or column another
+pod made in the meantime counts as made, so none of them fails. For PostgreSQL (SQLite uses `TEXT` for times and JSON, `INTEGER` for booleans):
 
 ```sql
 CREATE TABLE scheduler_runs (
