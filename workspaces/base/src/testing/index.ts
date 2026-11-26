@@ -56,9 +56,7 @@ export class ManualSchedulerProvider extends SchedulerProvider<undefined> {
     }
   }
 
-  /**
-   *
-   */
+  /** The time set in `missed` when it lies in the span asked for, as a missed run would be. */
   override lastDue(
     _pattern: string,
     _timezone: string,
@@ -70,23 +68,17 @@ export class ManualSchedulerProvider extends SchedulerProvider<undefined> {
       : undefined;
   }
 
-  /**
-   *
-   */
+  /** Keeps the job by its id; `tick(id, at)` makes it due. */
   addJob(job: SchedulerProviderJob): void {
     this.jobs.set(job.id, job);
   }
 
-  /**
-   *
-   */
+  /** Marks the provider started; it times nothing. */
   start(): void {
     this.isStarted = true;
   }
 
-  /**
-   *
-   */
+  /** Marks the provider stopped. */
   stop(): void {
     this.isStarted = false;
   }
