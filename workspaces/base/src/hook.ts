@@ -114,8 +114,10 @@ export interface SchedulerHook {
 /** Options of `scheduler.hook(...)`. */
 export interface SchedulerHookOptions extends TransportHookOptions {
   /**
-   * The receiver keeps the history and removes old runs itself; the store then keeps its runs.
-   * `false` by default.
+   * The receiver keeps the history and removes old runs itself; the store then keeps its runs past
+   * the age of 30 days. The memory store still keeps at most `maxRunsPerJob` runs per job
+   * (`SCHEDULER_MAX_RUNS_PER_JOB`): the cap protects the pod's memory, and the receiver has every
+   * run already. `false` by default.
    */
   readonly keepsHistory?: boolean;
 }

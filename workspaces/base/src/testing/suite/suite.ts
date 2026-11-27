@@ -128,6 +128,31 @@ export function schedulerSuite(
         at('2026-11-13T00:00:30Z'),
       );
     });
+
+    test(`[scheduler-t253] whether a time is one of a pattern, in its time zone, for a tick`, () => {
+      const timing = create({});
+      if (timing.matches === undefined) {
+        return;
+      }
+      const at = (iso: string): Date => new Date(iso);
+      // 03:00 in Istanbul is 00:00 UTC; the time is cut to the second.
+      assert.equal(
+        timing.matches('0 3 * * *', 'Europe/Istanbul', at('2026-11-13T00:00:00Z')),
+        true,
+      );
+      assert.equal(
+        timing.matches('0 3 * * *', 'Europe/Istanbul', at('2026-11-13T00:00:00.900Z')),
+        true,
+      );
+      assert.equal(
+        timing.matches('0 3 * * *', 'Europe/Istanbul', at('2026-11-13T03:00:00Z')),
+        false,
+      );
+      assert.equal(timing.matches('0 3 * * *', 'UTC', at('2026-11-13T03:00:00Z')), true);
+      assert.equal(timing.matches('0 3 * * *', 'UTC', at('2026-11-13T03:00:01Z')), false);
+      assert.equal(timing.matches('*/10 * * * * *', 'UTC', at('2026-11-13T00:00:20Z')), true);
+      assert.equal(timing.matches('*/10 * * * * *', 'UTC', at('2026-11-13T00:00:25Z')), false);
+    });
   });
 }
 

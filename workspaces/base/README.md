@@ -26,7 +26,11 @@
 The scheduler base of the Leyyo platform for Node.js. A job is a class with `@Scheduler` that
 extends `BaseScheduler`; a timing provider (`@leyyo/scheduler-croner`, `@leyyo/scheduler-node-cron`)
 says when it is due. Each run is claimed in the store, runs in its own `cron` context, is recorded
-and sent to the hooks. Without a plugged-in store the runs are kept in memory.
+and sent to the hooks. Without a plugged-in store the runs are kept in memory: that store is for
+one pod and for tests. Each pod keeps its own runs and loses them on restart, and it keeps at most
+`SCHEDULER_MAX_RUNS_PER_JOB` runs per job (100; `memorySchedulerStore({ maxRunsPerJob })` when
+given in code), dropping the oldest ended ones first, never a running one. Services with more
+pods plug in a shared store (`@leyyo/scheduler-sql`, `@leyyo/scheduler-document`).
 
 ```ts
 import { BaseScheduler, Scheduler, type SchedulerContext } from '@leyyo/scheduler';
@@ -104,6 +108,7 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 | `clear(runId)`                                                | a stuck run (no heartbeat) becomes `abandoned`                                                                   |
 | `lazy(fqn, { pattern, ... })`                                 | declares a lazy job: its file is imported when a run of it is claimed (below)                                    |
 | `runDue(Job, scheduledAt)`                                    | runs a job as its scheduled run of a time, and waits (a trigger from outside, `@leyyo/scheduler-k8s`)            |
+| `runTick(at, cron?)`                                          | runs every job due at the tick of a platform cron, and waits (below)                                             |
 | `commands`                                                    | the same as `SchedulerCommands`: jobs by id, ISO times                                                           |
 | `hook(hookOrTransport, options?)`                             | attaches a hook (below)                                                                                          |
 
@@ -213,19 +218,60 @@ scheduler.lazy('velo.reports.ReportScheduler', {
 In tests, `ManualSchedulerProvider` gives the time set in its `next` field as `nextDue`, to drive a
 preload.
 
+## Ticks of a platform cron
+
+Where no process keeps a timer (an edge isolate, a function), the platform's cron calls the
+application, and the application calls `scheduler.runTick(at, cron?)` with the time of the tick
+and, when the platform gives it, the pattern that fired (2026-11-27). It runs every job due at that
+time and waits for the runs, so the scheduled handler can await it (or hand it to `waitUntil`).
+
+```ts
+// a Cloudflare Worker, until the scheduled entry point of leyyo/core calls it
+export default {
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(scheduler.runTick(new Date(event.scheduledTime), event.cron));
+  },
+};
+```
+
+- **The minute.** A tick stands for its minute: `at` is cut to the minute, since platform crons
+  tick at most once a minute (`* * * * *` is the usual trigger). A job is due when the timing
+  provider's `matches(pattern, timezone, at)` says its pattern has that minute's first second, in
+  the job's own time zone; a pattern with seconds runs on a tick only at second 0. `matches` is a
+  pure check, no timer: croner and node-cron have it, so `CronerProvider.create().attach()` serves
+  ticks without `start()` ever timing anything.
+- **Once.** Each run is the scheduled run of the minute, with its run id and its claim: a tick sent
+  twice, two isolates or pods, or a pod whose timer fires at the same minute run the job once.
+- **As a timed run.** The control is read first: paused, disabled and stopped jobs are recorded
+  `skipped`. A job the code disables (`isEnabled: false`) is not due. A lazy job is claimed, then
+  imported by the one that won the claim.
+- **One beat.** The tick also does what the beat of a process does: the `beat` event, and the
+  takeover of dead runs of `delivery: 'at-least-once'` jobs, which it waits for too.
+- **Without `matches`** (the Kubernetes CronJob provider), only the jobs whose pattern is `cron`
+  (fields compared) are due, and the platform's time zone stands for the job's, as with a
+  CronJob's `timeZone`; without `cron` too the tick is refused
+  (`leyyo.scheduler.tick-not-supported`).
+- It opens the store only, never the extensions, like `runDue`, and mounts the jobs first when the
+  lifecycle has not. It gives a `TickRound`: the minute (`at`), the jobs due (`due`) and the records
+  of the runs it ran or skipped (`records`); a run another process claimed is left out.
+
+In tests, `ManualSchedulerProvider` answers `matches` with its `matcher` field and keeps every
+question in `matched`.
+
 ## Settings
 
 `SchedulerConfig` reads the numbers of the setup from the environment and the config files; what
 `.scheduler({ ... })` gives in code wins. Read when the scheduler starts. A job's time zone is its
 `timezone`, else `TZ` of `CommonConfig` of `@leyyo/core`, else UTC.
 
-| Variable                     | Default | Meaning                                                                     |
-| ---------------------------- | ------- | --------------------------------------------------------------------------- |
-| `SCHEDULER_MAX_CONCURRENCY`  | none    | the most runs of the process at once                                        |
-| `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | how long a drain waits for the running runs                                 |
-| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | how long a drain waits for each command channel, extension                  |
-| `SCHEDULER_OPEN_TIMEOUT_MS`  | `30000` | how long the start waits for each command channel, extension; `0`: no limit |
-| `SCHEDULER_HEARTBEAT_MS`     | `10000` | how often a running run writes its heartbeat                                |
+| Variable                     | Default | Meaning                                                                      |
+| ---------------------------- | ------- | ---------------------------------------------------------------------------- |
+| `SCHEDULER_MAX_CONCURRENCY`  | none    | the most runs of the process at once                                         |
+| `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | how long a drain waits for the running runs                                  |
+| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | how long a drain waits for each command channel, extension                   |
+| `SCHEDULER_OPEN_TIMEOUT_MS`  | `30000` | how long the start waits for each command channel, extension; `0`: no limit  |
+| `SCHEDULER_HEARTBEAT_MS`     | `10000` | how often a running run writes its heartbeat                                 |
+| `SCHEDULER_MAX_RUNS_PER_JOB` | `100`   | the most runs the memory store keeps per job; the oldest ended ones go first |
 
 ## Hooks
 
@@ -238,6 +284,7 @@ scheduler.hook({
   finished: (run) => alerts.check(run), // never blocks the run; a failure is only logged
 });
 scheduler.hook(transport, { keepsHistory: true }); // the receiver removes old runs itself
+// (the memory store still keeps at most SCHEDULER_MAX_RUNS_PER_JOB runs per job)
 ```
 
 | Event            | Sent                                                                 |

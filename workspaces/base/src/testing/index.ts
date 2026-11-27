@@ -39,6 +39,14 @@ export class ManualSchedulerProvider extends SchedulerProvider<undefined> {
   missed: Date | undefined;
   /** The time `nextDue` gives, when it lies after the time asked for. */
   next: Date | undefined;
+  /**
+   * What `matches` answers for a tick (`scheduler.runTick`); without it no pattern matches. Every
+   * question is kept in `matched`.
+   */
+  matcher: ((pattern: string, timezone: string, at: Date) => boolean) | undefined;
+  /** The questions `matches` was asked, in order. */
+  readonly matched: { readonly pattern: string; readonly timezone: string; readonly at: Date }[] =
+    [];
 
   /** The setup of a manual provider. */
   static create(name?: string): SchedulerSetup<ManualSchedulerProvider> {
@@ -73,6 +81,12 @@ export class ManualSchedulerProvider extends SchedulerProvider<undefined> {
   /** The time set in `next` when it lies after `after`, as the next time of a pattern would be. */
   override nextDue(_pattern: string, _timezone: string, after: Date): Date | undefined {
     return this.next !== undefined && this.next > after ? this.next : undefined;
+  }
+
+  /** What `matcher` answers, the question kept in `matched`; `false` without a matcher. */
+  override matches(pattern: string, timezone: string, at: Date): boolean {
+    this.matched.push({ pattern, timezone, at });
+    return this.matcher?.(pattern, timezone, at) ?? false;
   }
 
   /** Keeps the job by its id; `tick(id, at)` makes it due. */

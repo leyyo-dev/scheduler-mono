@@ -107,6 +107,16 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
     }
   }
 
+  /** Whether `at`, cut to the second, is a time of the pattern, with croner's `match`; for a tick. */
+  override matches(pattern: string, timezone: string, at: Date): boolean {
+    const cron = new Cron(pattern, { ...this._options, timezone, paused: true });
+    try {
+      return cron.match(new Date(Math.floor(at.getTime() / 1000) * 1000));
+    } finally {
+      cron.stop();
+    }
+  }
+
   /** Adds a job; it is timed from `start`. */
   addJob(job: SchedulerProviderJob): void {
     this._jobs.push(job);

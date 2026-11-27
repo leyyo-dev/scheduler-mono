@@ -176,6 +176,16 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
     }
   }
 
+  /** Whether `at`, cut to the second, is a time of the pattern, with node-cron's `match`; for a tick. */
+  override matches(pattern: string, timezone: string, at: Date): boolean {
+    const task = nodeCron.createTask(pattern, () => undefined, { timezone });
+    try {
+      return task.match(new Date(Math.floor(at.getTime() / 1000) * 1000));
+    } finally {
+      void task.destroy();
+    }
+  }
+
   /** Adds a job; it is timed from `start`. */
   addJob(job: SchedulerProviderJob): void {
     this._jobs.push(job);

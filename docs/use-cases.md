@@ -430,6 +430,37 @@ scheduler.lazy('velo.reports.ReportScheduler', { pattern: '0 3 1 * *', timeoutMs
 
 **scheduler-d244** scheduler-t238 — declaring the pattern on the class (`@Scheduler({ pattern })`) of a lazy job: it would be a second source, unknown until the class loads, so it is refused; the class carries `@Scheduler()` only
 
+**scheduler-u255** scheduler-t248, scheduler-t249, scheduler-t250, scheduler-t251, scheduler-t252, scheduler-t253, scheduler-t254
+
+## Jobs run by a platform cron, without a timer (2026-11-27)
+
+**Situation.** A service runs where no process stays up (an edge isolate, a function); the platform
+calls it once a minute and the nightly report must still run at 03:00 in its own time zone, once.
+
+**In NestJS.** `@nestjs/schedule` needs a running process with timers; on a platform cron the team
+writes a handler that decides which jobs are due and has no claim, control or record.
+
+**What Leyyo offers.** The scheduled handler calls `scheduler.runTick(at, cron?)`: the timing
+provider's pure matcher picks the jobs due at that minute, each in its time zone, and every one runs
+as a timed run would.
+
+```ts
+ctx.waitUntil(scheduler.runTick(new Date(event.scheduledTime), event.cron));
+```
+
+**What it brings.**
+
+- Two ticks of one minute, two isolates, or a pod with a timer of the same minute run a job once.
+- Paused, disabled and stopped jobs are skipped and recorded, as at a timed run.
+- A lazy job is imported only by the one that claims its run.
+- The tick is also a beat: a dead run of an at-least-once job is taken over.
+
+**scheduler-e256** scheduler-t250 — a platform calling a few seconds late, or twice in a minute: the tick is cut to the minute, so both are the same scheduled run and the claim keeps one
+
+**scheduler-e257** scheduler-t254 — a provider that cannot match patterns (the Kubernetes CronJob one): only the pattern that fired runs, and a tick without it is refused instead of running nothing silently
+
+**scheduler-d258** scheduler-t254 — taking `cron` as a filter or comparing it with a job's pattern when a matcher exists: the platform's trigger is in its own time zone, so a job of another zone would run at the wrong hour, and a job without its own trigger would never run
+
 ## At parity with NestJS
 
 - `@Scheduler` with a cron pattern and a time zone, timed in the process by croner

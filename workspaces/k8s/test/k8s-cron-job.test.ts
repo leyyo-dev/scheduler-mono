@@ -46,6 +46,26 @@ afterEach(() => {
   schedulerTesting.reset();
 });
 
+describe('a tick without a matcher', () => {
+  test('[scheduler-t254] runs the jobs whose pattern is the cron that fired; without it the tick is refused', async () => {
+    K8sCronJobProvider.create()
+      .scheduler({ store: memorySchedulerStore(), heartbeatMs: 1_000 })
+      .attach();
+    scheduler.mount({ jobs: [InvoiceScheduler] });
+    await assert.rejects(
+      scheduler.runTick(new Date('2026-11-27T00:00:00Z')),
+      testMatch.error({ code: 'leyyo.scheduler.tick-not-supported' }),
+    );
+    testMatch.same(
+      (await scheduler.runTick(new Date('2026-11-27T00:00:00Z'), '0 4 * * *')).due,
+      [],
+    );
+    const round = await scheduler.runTick(new Date('2026-11-27T00:00:30Z'), ' 0  3 * * * ');
+    testMatch.same(round.due, ['InvoiceScheduler']);
+    testMatch.same(seen, ['schedule@2026-11-27T00:00:00.000Z']);
+  });
+});
+
 describe('Kubernetes schedules', () => {
   test('[scheduler-t191] five fields and descriptors pass', () => {
     const timing = K8sCronJobProvider.create().attach();

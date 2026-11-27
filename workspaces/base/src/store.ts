@@ -1,3 +1,4 @@
+import { DeveloperError } from '@leyyo/core';
 import type { JobControl, RunRecord } from './run.ts';
 
 /** How a claim treats a run of the same job that is still going. */
@@ -105,14 +106,36 @@ export interface SchedulerStore {
   purge(before: Date): Promise<number>;
 }
 
+/** Options of `memorySchedulerStore(...)`. */
+export interface MemorySchedulerStoreOptions {
+  /**
+   * The most runs kept per job, besides the age of `purge`; 100 by default. Past it the oldest
+   * ended runs (by `startedAt`) are dropped when a run is claimed or ends; a `running` run is
+   * never dropped, so a job with more runs going at once keeps them all until they end.
+   */
+  readonly maxRunsPerJob?: number;
+}
+
+/** How many runs per job the memory store keeps by default. */
+export const DEFAULT_MAX_RUNS_PER_JOB = 100;
+
 /**
- * The store of a single process, in memory: the default. Every pod keeps its own runs, and
- * loses them on restart.
+ * The store of a single process, in memory: the default, for one pod and for tests. Every pod
+ * keeps its own runs, and loses them on restart. It keeps at most `maxRunsPerJob` runs per job,
+ * also while a hook keeps the history (that receiver has its own copy): the cap protects the
+ * memory of the pod.
  */
 class MemorySchedulerStore implements SchedulerStore {
   readonly name = 'memory';
   readonly isShared = false;
   private readonly _runs = new Map<string, RunRecord>();
+  /** The run ids of each job, in the order they were added. */
+  private readonly _jobRuns = new Map<string, Set<string>>();
+  private readonly _maxRunsPerJob: number;
+
+  constructor(maxRunsPerJob: number) {
+    this._maxRunsPerJob = maxRunsPerJob;
+  }
   private readonly _controls = new Map<string, JobControl>();
   private readonly _claims = new Map<string, Date>();
 
@@ -125,7 +148,7 @@ class MemorySchedulerStore implements SchedulerStore {
       return Promise.resolve('taken');
     }
     if (!options.canOverlap && this._isRunning(record.job, options.staleBefore)) {
-      this._runs.set(record.runId, {
+      this._add({
         ...record,
         status: 'skipped',
         skipReason: 'overlap',
@@ -134,14 +157,20 @@ class MemorySchedulerStore implements SchedulerStore {
       });
       return Promise.resolve('overlap');
     }
-    this._runs.set(record.runId, record);
+    this._add(record);
     return Promise.resolve('claimed');
   }
 
   update(record: RunRecord): Promise<void> {
     const stored = this._runs.get(record.runId);
-    if (stored === undefined || stored.status === 'running') {
+    if (stored === undefined) {
+      this._add(record);
+    } else if (stored.status === 'running') {
       this._runs.set(record.runId, record);
+      if (record.status !== 'running') {
+        // An ended run may be dropped now: the job may be over the cap since its runs overlapped.
+        this._cap(record.job);
+      }
     }
     return Promise.resolve();
   }
@@ -211,13 +240,60 @@ class MemorySchedulerStore implements SchedulerStore {
       }
     }
     let count = 0;
-    for (const [runId, record] of this._runs) {
+    for (const record of this._runs.values()) {
       if (record.startedAt < before) {
-        this._runs.delete(runId);
+        this._remove(record);
         count++;
       }
     }
     return Promise.resolve(count);
+  }
+
+  /** Adds a new record and drops the oldest ended runs of its job past the cap. */
+  private _add(record: RunRecord): void {
+    this._runs.set(record.runId, record);
+    let ids = this._jobRuns.get(record.job);
+    if (ids === undefined) {
+      ids = new Set();
+      this._jobRuns.set(record.job, ids);
+    }
+    ids.add(record.runId);
+    this._cap(record.job);
+  }
+
+  /**
+   * Drops the oldest ended runs of a job (by `startedAt`; of two started in the same millisecond,
+   * the one added first) until it has at most `maxRunsPerJob`; `running` runs stay.
+   */
+  private _cap(job: string): void {
+    const ids = this._jobRuns.get(job);
+    if (ids === undefined || ids.size <= this._maxRunsPerJob) {
+      return;
+    }
+    const ended: RunRecord[] = [];
+    for (const runId of ids) {
+      const record = this._runs.get(runId);
+      if (record !== undefined && record.status !== 'running') {
+        ended.push(record);
+      }
+    }
+    // Stable sort: the order of adding decides between equal times.
+    ended.sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
+    const excess = Math.min(ids.size - this._maxRunsPerJob, ended.length);
+    for (const record of ended.slice(0, excess)) {
+      this._remove(record);
+    }
+  }
+
+  private _remove(record: RunRecord): void {
+    this._runs.delete(record.runId);
+    const ids = this._jobRuns.get(record.job);
+    if (ids !== undefined) {
+      ids.delete(record.runId);
+      if (ids.size === 0) {
+        this._jobRuns.delete(record.job);
+      }
+    }
   }
 
   private _isRunning(job: string, staleBefore: Date): boolean {
@@ -234,7 +310,24 @@ class MemorySchedulerStore implements SchedulerStore {
   }
 }
 
-/** A new store in memory: runs and controls of this process only. */
-export function memorySchedulerStore(): SchedulerStore {
-  return new MemorySchedulerStore();
+/**
+ * A new store in memory: runs and controls of this process only, for one pod and for tests.
+ * @throws {DeveloperError} `leyyo.scheduler.invalid-options` when `maxRunsPerJob` is not a
+ * positive integer.
+ */
+export function memorySchedulerStore(options: MemorySchedulerStoreOptions = {}): SchedulerStore {
+  const maxRunsPerJob = options.maxRunsPerJob ?? DEFAULT_MAX_RUNS_PER_JOB;
+  if (!(Number.isSafeInteger(maxRunsPerJob) && maxRunsPerJob > 0)) {
+    throw new DeveloperError(
+      'leyyo.scheduler.invalid-options',
+      'maxRunsPerJob must be a positive integer',
+      {
+        option: 'maxRunsPerJob',
+        value: maxRunsPerJob,
+        hint: 'maxRunsPerJob is the count of runs the memory store keeps per job; zero, negative and fractional values have no meaning.',
+        fix: 'memorySchedulerStore({ maxRunsPerJob: 100 }), or leave it out for the default.',
+      },
+    );
+  }
+  return new MemorySchedulerStore(maxRunsPerJob);
 }

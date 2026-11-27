@@ -104,6 +104,22 @@ export interface TriggeredRun {
   readonly finished: Promise<RunRecord>;
 }
 
+/**
+ * What a tick did (`scheduler.runTick`): the minute it stood for, the jobs due then and the runs of
+ * this process.
+ */
+export interface TickRound {
+  /** The tick's time cut to the minute: the scheduled time of its runs. */
+  readonly at: Date;
+  /** The jobs due at the tick, by identity; each is claimed, so it runs on one process. */
+  readonly due: readonly string[];
+  /**
+   * The records of the runs this process ran or skipped at the tick (paused, disabled, stopped,
+   * an overlap), the takeovers of its beat among them; a run another process claimed is left out.
+   */
+  readonly records: readonly RunRecord[];
+}
+
 /** Options of a pause. */
 export interface PauseOptions {
   /** Paused at once when left out. */
@@ -227,6 +243,7 @@ interface ActiveRun {
 }
 
 const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
 /** The longest delay of a Node.js timer; a longer one fires at once. */
 const MAX_TIMER_MS = 2_147_483_647;
 /** The reason of a pause a timed `deactivate` sets without one. */
@@ -350,6 +367,9 @@ const runErrorOf = (error: BaseError, ref: string | undefined): RunError => ({
 /** The time cut to the second: every pod gives the same time for one tick. */
 const toSecond = (date: Date): Date => new Date(Math.floor(date.getTime() / 1000) * 1000);
 
+/** A cron pattern with its fields joined by one space, to compare two patterns. */
+const fieldsOf = (pattern: string): string => pattern.trim().split(/\s+/).join(' ');
+
 /** `{ by }` when given, else nothing. */
 const byOf = (by: string | undefined): { readonly by?: string } => (by === undefined ? {} : { by });
 
@@ -447,6 +467,25 @@ export interface SchedulerEngine {
    * @throws {JobNotFoundError} for a class or an id that is no job.
    */
   runDue(target: AnyClass | string, scheduledAt: Date): Promise<RunRecord | undefined>;
+  /**
+   * Runs every job due at the tick of a platform cron, and waits for the runs: for a process that
+   * times nothing itself (an edge isolate, a function), called by the scheduled entry point with
+   * the time of the tick and the pattern that fired. The tick stands for its minute (`at` cut to
+   * the minute; platform crons tick at most once a minute): a job is due when the timing
+   * provider's `matches` says its pattern, in its own time zone, has that minute's first second.
+   * A provider without `matches` runs only the jobs whose pattern is `cron` (fields compared, the
+   * platform's time zone taken as the job's). Each run is the scheduled run of that minute, with
+   * its run id and claim, so a tick sent twice, a second pod, or a timer of the same minute runs
+   * it once; the control is read first (paused, disabled, stopped are skipped) and a lazy job is
+   * imported after its claim. A job the code disables is not due. The tick is also one beat of
+   * the process: the `beat` event, and the takeover of dead runs (`delivery: 'at-least-once'`),
+   * awaited too. Like `runDue` it opens the store only, never the extensions; jobs not mounted yet
+   * are mounted first. During a drain nothing runs.
+   * @throws {DeveloperError} `leyyo.scheduler.invalid-tick` for a time that is no date;
+   * `leyyo.scheduler.tick-not-supported` when the provider has no `matches` and no `cron` is
+   * given; the errors of `mount`.
+   */
+  runTick(at: Date, cron?: string): Promise<TickRound>;
   /**
    * Stops timing, aborts the running runs and waits for them up to `shutdownWaitMs`; a run still
    * going is recorded `interrupted`. Meanwhile the command channels and the extensions stop, each
@@ -577,6 +616,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
   private _beat: NodeJS.Timeout | undefined;
   private _isKeepingHistory = false;
   private _isStarted = false;
+  /** Whether `mount` ran; a tick mounts the jobs once before. */
+  private _isMounted = false;
   private _settings: Settings | undefined;
   private _slots: Slots | undefined;
   private _opened: Promise<void> | undefined;
@@ -687,6 +728,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       found?.check(job.pattern ?? '', job.timezone);
     }
     this._provider = found;
+    this._isMounted = true;
     if (!this.isConfigured) {
       return;
     }
@@ -721,12 +763,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._announce();
     this._beat = setInterval(() => {
       void this._takeOver();
-      this._emit('beat', () => ({
-        service: systemInfo.serviceName ?? '',
-        pod: systemInfo.instance,
-        runIds: [...this._active].map((r) => r.record.runId),
-        at: new Date().toISOString(),
-      }));
+      this._emitBeat();
     }, this._getSettings().heartbeatMs);
     this._beat.unref();
     for (const transport of this._hooks.$leyyo.transports) {
@@ -768,6 +805,40 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const job = this._find(target);
     const at = toSecond(scheduledAt);
     return this._run(job, 'schedule', at, runIds.scheduled(job.id, at), { isStoreOnly: true });
+  }
+
+  async runTick(at: Date, cron?: string): Promise<TickRound> {
+    if (!(at instanceof Date) || Number.isNaN(at.getTime())) {
+      throw new DeveloperError('leyyo.scheduler.invalid-tick', 'The time of a tick is no date', {
+        at: String(at),
+        hint: 'A tick runs the jobs due at its time, which is also the scheduled time of their runs; the scheduled entry point passes the time of the platform cron.',
+        fix: 'await scheduler.runTick(new Date(event.scheduledTime), event.cron)',
+      });
+    }
+    if (!this._isMounted) {
+      this.mount();
+    }
+    const minute = new Date(Math.floor(at.getTime() / MINUTE_MS) * MINUTE_MS);
+    const due = this._dueAt(minute, cron);
+    if (this._isDraining || !this.isConfigured) {
+      return { at: minute, due: [], records: [] };
+    }
+    await this._openStore();
+    const takeovers = await this._takeOver();
+    this._emitBeat();
+    const runs = due.map((job) =>
+      this._run(job, 'schedule', minute, runIds.scheduled(job.id, minute), { isStoreOnly: true }),
+    );
+    const records = await Promise.all([
+      ...runs,
+      // A takeover is detached (logged when it cannot start); the tick only waits for it.
+      ...takeovers.map((t) => t.catch(() => undefined)),
+    ]);
+    return {
+      at: minute,
+      due: due.map((j) => j.id),
+      records: records.filter((r): r is RunRecord => r !== undefined),
+    };
   }
 
   drain(): Promise<void> {
@@ -1110,6 +1181,47 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._beat = undefined;
     this._isKeepingHistory = false;
     this._isStarted = false;
+    this._isMounted = false;
+  }
+
+  /**
+   * The jobs due at the minute of a tick: enabled by the code, with a pattern that the timing
+   * provider matches in the job's time zone, or, without `matches`, that is the tick's `cron`.
+   * @throws {DeveloperError} `leyyo.scheduler.tick-not-supported`.
+   */
+  private _dueAt(minute: Date, cron: string | undefined): MountedJob[] {
+    const timed = [...this._jobs.values()].filter((j) => j.isEnabled && j.pattern !== undefined);
+    const timing = this._provider;
+    if (timing?.matches !== undefined) {
+      return timed.filter((j) => timing.matches?.(j.pattern ?? '', j.timezone, minute) === true);
+    }
+    if (cron === undefined) {
+      if (timed.length === 0) {
+        return [];
+      }
+      throw new DeveloperError(
+        'leyyo.scheduler.tick-not-supported',
+        `The timing provider ${timing?.tech ?? 'none'} cannot tell whether a pattern is due, and the tick names no pattern`,
+        {
+          provider: timing?.tech,
+          jobs: timed.map((j) => j.id),
+          hint: 'A tick runs the jobs whose pattern has its minute; the timing provider tells it (matches). A provider that does no timing, such as a Kubernetes CronJob, cannot, so only the pattern that fired (cron) can say which jobs are due.',
+          fix: 'Attach CronerProvider of @leyyo/scheduler-croner (it times nothing until start), or pass the pattern of the platform cron: scheduler.runTick(at, event.cron).',
+        },
+      );
+    }
+    const fired = fieldsOf(cron);
+    return timed.filter((j) => fieldsOf(j.pattern ?? '') === fired);
+  }
+
+  /** Tells the hooks that the process is alive, with its running runs. */
+  private _emitBeat(): void {
+    this._emit('beat', () => ({
+      service: systemInfo.serviceName ?? '',
+      pod: systemInfo.instance,
+      runIds: [...this._active].map((r) => r.record.runId),
+      at: new Date().toISOString(),
+    }));
   }
 
   private _compile(cls: AnyClass, id: string): MountedJob {
@@ -1371,7 +1483,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       const given = timing?.options;
       const loaded = config.isLoaded ? config.get(SchedulerConfig) : new SchedulerConfig();
       this._settings = {
-        store: timing?.store ?? memorySchedulerStore(),
+        store: timing?.store ?? memorySchedulerStore({ maxRunsPerJob: loaded.maxRunsPerJob }),
         extensions: timing?.extensions ?? [],
         maxConcurrency: given?.maxConcurrency ?? loaded.maxConcurrency,
         shutdownWaitMs: given?.shutdownWaitMs ?? loaded.shutdownWaitMs,
@@ -2199,11 +2311,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
    * Takes over the runs of dead pods, on every beat: for each job with `delivery:
    * 'at-least-once'`, a `running` record whose heartbeat is older than 3 beats and that is not a
    * run of this process is claimed under a takeover id (the same on every pod, so one wins) and
-   * run again.
+   * run again. Gives the runs it started (detached already): a tick waits for them.
    */
-  private async _takeOver(): Promise<void> {
+  private async _takeOver(): Promise<Promise<RunRecord | undefined>[]> {
+    const started: Promise<RunRecord | undefined>[] = [];
     if (this._isDraining) {
-      return;
+      return started;
     }
     const store = this._getSettings().store;
     const staleBefore = this._staleBefore();
@@ -2229,17 +2342,17 @@ class SchedulerEngineImpl implements SchedulerEngine {
           continue;
         }
         this._takingOver.add(old.runId);
-        this._detach(
-          this._run(job, 'takeover', old.scheduledAt, runIds.takeover(old.runId), {
-            takeover: old,
-            ...(old.payload === undefined ? {} : { payload: old.payload }),
-          }).finally(() => {
-            this._takingOver.delete(old.runId);
-          }),
-          job,
-        );
+        const running = this._run(job, 'takeover', old.scheduledAt, runIds.takeover(old.runId), {
+          takeover: old,
+          ...(old.payload === undefined ? {} : { payload: old.payload }),
+        }).finally(() => {
+          this._takingOver.delete(old.runId);
+        });
+        this._detach(running, job);
+        started.push(running);
       }
     }
+    return started;
   }
 
   /**
@@ -2642,7 +2755,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
     }
   }
 
-  /** Removes runs older than 30 days, at most once a day, unless a hook keeps the history. */
+  /**
+   * Removes runs older than 30 days, at most once a day, unless a hook keeps the history. The
+   * memory store's cap per job (`maxRunsPerJob`) is the store's own and applies either way.
+   */
   private async _purge(): Promise<void> {
     const settings = this._getSettings();
     const now = Date.now();

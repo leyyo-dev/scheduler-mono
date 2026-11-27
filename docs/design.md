@@ -88,13 +88,14 @@ environment and the config files. What `.scheduler({ ... })` gives wins; what it
 from the section, whose defaults are the ones above. Read when the scheduler starts; a change needs
 a restart. Without a loaded config (a test, a script without the lifecycle) the defaults apply.
 
-| Key                          | Default | Option           |
-| ---------------------------- | ------- | ---------------- |
-| `SCHEDULER_MAX_CONCURRENCY`  | none    | `maxConcurrency` |
-| `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | `shutdownWaitMs` |
-| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | `closeTimeoutMs` |
-| `SCHEDULER_OPEN_TIMEOUT_MS`  | `30000` | `openTimeoutMs`  |
-| `SCHEDULER_HEARTBEAT_MS`     | `10000` | `heartbeatMs`    |
+| Key                          | Default | Option                                      |
+| ---------------------------- | ------- | ------------------------------------------- |
+| `SCHEDULER_MAX_CONCURRENCY`  | none    | `maxConcurrency`                            |
+| `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | `shutdownWaitMs`                            |
+| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | `closeTimeoutMs`                            |
+| `SCHEDULER_OPEN_TIMEOUT_MS`  | `30000` | `openTimeoutMs`                             |
+| `SCHEDULER_HEARTBEAT_MS`     | `10000` | `heartbeatMs`                               |
+| `SCHEDULER_MAX_RUNS_PER_JOB` | `100`   | `maxRunsPerJob` of the default memory store |
 
 A value that is not a positive integer (a time at most 2 147 483 647; `openTimeoutMs` may also be
 `0`, no limit, `dsr.10.3`) fails the load (`ConfigLoadError`). `openRetry`, the store and the extensions are objects and stay in code.
@@ -451,6 +452,36 @@ a unit of `@leyyo/core` (`defineUnit`, `catalog.resolve`) only when it is due.
   ends. The saving is on the pods that never run the job and in the start time.
 - A unit loads as a whole, so a job that should load alone has a unit of its own.
 
+### 5.5 Ticks of a platform cron (decided and built 2026-11-27)
+
+leyyo/common-mono `docs/edge.md` E11: where no process keeps a timer, a platform cron calls the
+application; `scheduler.runTick(at, cron?)` runs what is due then. The core "scheduled" entry point
+(common-215, not built) is meant to call it, next to `EntityLoop.tick` and `delayedJobs.tick`.
+
+- **A pure matcher on the provider**: the optional `matches(pattern, timezone, at)` of
+  `SchedulerProvider`, like `lastDue` and `nextDue` (croner's `match`, node-cron's task `match`, the
+  manual provider's `matcher`). It starts no timer, so a provider attached without `start()` serves
+  ticks; the time zone is the job's, as for its timer.
+- **The tick is a minute.** `at` is cut to the minute and the matcher asked at its first second:
+  every platform cron (Workers, Vercel, EventBridge, a CronJob) ticks at most once a minute and may
+  call a few seconds late, so two ticks of one minute are one tick. A 6-field pattern runs on a
+  tick only at second 0; covering every second of the minute would run times not come yet.
+- **`cron` is a fallback, not a filter.** With a matcher every job is checked, whatever trigger
+  fired: a platform with several triggers sends several ticks of one minute, and the claim keeps
+  them to one run. Without a matcher (`K8sCronJobProvider`) the job whose pattern is `cron` (fields
+  compared) is due, in the platform's time zone, as a CronJob's `timeZone`; without either the tick
+  is a developer error (`tick-not-supported`). Comparing `cron` with a matcher too was left: a
+  platform trigger is in its own time zone (UTC on Workers), so the same text would run a job of
+  another zone at the wrong hour.
+- **The same run as a timer's**: trigger `schedule`, `runIds.scheduled(job, minute)`, the claim,
+  the control read first, the lazy import after the claim (`_run`, `isStoreOnly` as `runDue`). A
+  pod with croner and an isolate with ticks never run one minute twice.
+- **One beat per tick**: the `beat` event and `_takeOver`, which now gives the runs it started; the
+  beat's timer leaves them detached, the tick awaits them, so an isolate does not end under them.
+  Preloads of lazy jobs are not planned at a tick: an isolate keeps no timer between calls.
+- **It waits** for every run and gives a `TickRound` (`at`, `due`, `records`), so the entry point can
+  `waitUntil` it and log what ran. It mounts the jobs once when the lifecycle has not (`_isMounted`).
+
 ## 6. Store (db)
 
 An interface of `@leyyo/scheduler`; `@leyyo/scheduler-sql` is its first implementation,
@@ -588,6 +619,17 @@ Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with 
   (`scheduler.hook(h, { keepsHistory: true })`, a service that receives the records, section 7),
   that service or the database decides and removes them. Without one, the store removes records older than 30 days itself (a purge after the runs,
   at most once a day per process).
+- The memory store's cap (scheduler-259, 2026-11-27): a job every ten minutes held 4,320 records
+  in a pod before the 30-day purge, so the memory store also keeps at most `maxRunsPerJob` runs
+  per job (`memorySchedulerStore({ maxRunsPerJob })`; the default store takes
+  `SCHEDULER_MAX_RUNS_PER_JOB`, 100). When a run is claimed or ends and its job has more, the
+  oldest ended runs (by `startedAt`, then the order they were added) are dropped; a `running` run
+  never is, so a job with more runs going at once keeps them until they end. `history()` pages
+  over what is kept: `total` is the count kept, newest first. The cap applies also while a hook
+  keeps the history (`keepsHistory` only turns off the age purge): it protects the pod's memory,
+  and the receiver got every run already. The memory store is for one pod and for tests; the
+  shared stores have no cap and keep the age purge only. A store given in code
+  (`.scheduler({ store })`) takes its own options, not the setting.
 
 ### 6.3 The control
 
@@ -752,15 +794,15 @@ are measured for executed runs only (not for skipped or cleared ones); the error
 Everything the scheduler is plugged into is an interface or a contract, so a service of one's
 own fits in without changing this repository:
 
-| To write                           | Implement or extend                                                   | Proved by             |
-| ---------------------------------- | --------------------------------------------------------------------- | --------------------- |
-| a timing library                   | `SchedulerProvider` and `SchedulerSetup` (`lastDue` for `'run-once'`) | `schedulerSuite`      |
-| a store (another database)         | `SchedulerStore` (`claimChange`, `lastScheduled` optional)            | `schedulerStoreSuite` |
-| where the events go                | `SchedulerHook`, or a `HookTransport`                                 | —                     |
-| control from outside               | `SchedulerExtension` (calls `scheduler.commands`)                     | —                     |
-| a panel or manager receiving runs  | the receiver of a hook transport (`/leyyo/hooks/{channel}`)           | —                     |
-| a client of a service's control    | a `@Remote` extending `SchedulerApi`                                  | —                     |
-| commands from another broker topic | publish `TriggerJobCommand`, ... on `SCHEDULER_TOPICS`                | —                     |
+| To write                           | Implement or extend                                                                        | Proved by             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------ | --------------------- |
+| a timing library                   | `SchedulerProvider` and `SchedulerSetup` (`lastDue` for `'run-once'`, `matches` for ticks) | `schedulerSuite`      |
+| a store (another database)         | `SchedulerStore` (`claimChange`, `lastScheduled` optional)                                 | `schedulerStoreSuite` |
+| where the events go                | `SchedulerHook`, or a `HookTransport`                                                      | —                     |
+| control from outside               | `SchedulerExtension` (calls `scheduler.commands`)                                          | —                     |
+| a panel or manager receiving runs  | the receiver of a hook transport (`/leyyo/hooks/{channel}`)                                | —                     |
+| a client of a service's control    | a `@Remote` extending `SchedulerApi`                                                       | —                     |
+| commands from another broker topic | publish `TriggerJobCommand`, ... on `SCHEDULER_TOPICS`                                     | —                     |
 
 The test suites live in `@leyyo/scheduler/testing`. Packages written outside Leyyo are named
 `leyyo-scheduler-<tech>` (`prv.3.4`).

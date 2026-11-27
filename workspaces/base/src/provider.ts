@@ -192,6 +192,14 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
    */
   nextDue?(pattern: string, timezone: string, after: Date): Date | undefined;
 
+  /**
+   * Whether `at`, cut to the second, is a time of the pattern in the time zone: a pure check that
+   * starts no timer, what `scheduler.runTick` asks for each job at the tick of a platform cron. A
+   * provider that cannot tell the times of a pattern leaves it out; a tick then runs only the jobs
+   * whose pattern is the tick's own `cron`.
+   */
+  matches?(pattern: string, timezone: string, at: Date): boolean;
+
   /** Adds a job; called for every job with a pattern before `start`. */
   abstract addJob(job: SchedulerProviderJob): void;
 

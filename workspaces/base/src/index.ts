@@ -82,12 +82,15 @@ export {
   type JobState,
   type PauseOptions,
   type RunList,
+  type TickRound,
   type TriggeredRun,
   type TriggerOptions,
 } from './scheduler.ts';
 export { SkipReasonItems, type SkipReason } from './skip-reason.ts';
 export {
+  DEFAULT_MAX_RUNS_PER_JOB,
   memorySchedulerStore,
+  type MemorySchedulerStoreOptions,
   type ChangeClaim,
   type ClaimOptions,
   type ClaimOutcome,
