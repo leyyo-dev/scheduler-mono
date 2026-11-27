@@ -62,23 +62,24 @@ export interface JobOptions {
   readonly canResume?: boolean;
   /** For people only (logs, reports); nothing depends on it. */
   readonly description?: string;
+  /**
+   * Only for a lazy job (`@Lazy()`, `scheduler.lazy`): imports the job's file this long before its
+   * next time, so the first run does not wait for the import; every pod that times the job imports
+   * it then, not only the one that claims the run. `0` (the default) imports it only on the pod
+   * that claims a run. Needs a timing provider that can tell the next time of a pattern (`nextDue`:
+   * croner, node-cron); without one, and for a job that is not lazy, it is ignored. At most
+   * 2 147 483 647.
+   */
+  readonly preloadMs?: number;
 }
 
 /**
  * The declaration of a lazy job (`scheduler.lazy(fqn, options)`): the options of `@Scheduler`, kept
  * outside the class, so the job's file is imported only when a run of it is claimed. Its class has
- * `@Scheduler()` without options; this is the job's one declaration.
+ * `@Scheduler()` without options; this is the job's one declaration. A job marked `@Lazy()` keeps
+ * its options on the class instead (`leyyo gen` records them).
  */
-export interface LazyJobOptions extends JobOptions {
-  /**
-   * Imports the job's file this long before its next time, so the first run does not wait for the
-   * import; every pod that times the job imports it then, not only the one that claims the run.
-   * `0` (the default) imports it only on the pod that claims a run. Needs a timing provider that
-   * can tell the next time of a pattern (`nextDue`: croner, node-cron); without one it is ignored.
-   * At most 2 147 483 647.
-   */
-  readonly preloadMs?: number;
-}
+export type LazyJobOptions = JobOptions;
 
 /** The previous run of a job that did not finish, as `ctx.previous` gives it (`canResume`). */
 export type PreviousRun = Pick<RunRecord, 'runId' | 'status' | 'startedAt' | 'progress'>;
@@ -140,7 +141,7 @@ const isPositiveInteger = (value: number): boolean => Number.isInteger(value) &&
  * Checks the options of a job, of `@Scheduler` or of a lazy job (`scheduler.lazy`).
  * @throws {DeveloperError} `leyyo.scheduler.invalid-job`.
  */
-export const checkJobOptions = (options: LazyJobOptions | undefined): void => {
+export const checkJobOptions = (options: JobOptions | undefined): void => {
   const preloadMs = options?.preloadMs;
   if (
     preloadMs !== undefined &&

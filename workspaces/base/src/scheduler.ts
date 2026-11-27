@@ -10,6 +10,7 @@ import {
   HookSet,
   isHookTransport,
   lazyHost,
+  lazyRecords,
   logger,
   nameOf,
   provider,
@@ -21,6 +22,7 @@ import {
   type HandlerPlan,
   type HookTransport,
   type LazyHost,
+  type LazyRecord,
   testResets,
 } from '@leyyo/core';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
@@ -150,7 +152,10 @@ export interface JobState {
   readonly isStopped: boolean;
   /** Timed changes not done yet, earliest first. */
   readonly changes: readonly JobChange[];
-  /** Declared with `scheduler.lazy`: its file is imported when a run of it is claimed. */
+  /**
+   * Lazy: marked `@Lazy()` (mounted from its record) or declared with `scheduler.lazy`; its file is
+   * imported when a run of it is claimed.
+   */
   readonly isLazy: boolean;
   /** Whether its class is loaded in this process; always `true` for a job that is not lazy. */
   readonly isLoaded: boolean;
@@ -652,7 +657,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   lazy(fqn: string, options: LazyJobOptions = {}): void {
-    const host = this._lazyHost(fqn);
+    const host = this._lazyHost(fqn, false);
     checkJobOptions(options);
     if (this._isStarted) {
       throw new DeveloperError(
@@ -693,6 +698,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
         this._checkLazyClass(cls, id);
         continue;
       }
+      // A job of `@Lazy()` loaded at start (core warns of it, unless `LEYYO_LAZY=off`) runs as an
+      // eager one, from its class; its record is only compared with the class.
+      lazyRecords.verify(id, this._classOptions(cls) ?? {});
       const known = this._jobs.get(id);
       if (known !== undefined && known.eager?.cls !== cls) {
         throw setupError(
@@ -712,6 +720,13 @@ class SchedulerEngineImpl implements SchedulerEngine {
     for (const fqn of this._lazy.keys()) {
       if (!this._jobs.has(fqn)) {
         this._jobs.set(fqn, this._mountLazy(fqn));
+      }
+    }
+    // The jobs of `@Lazy()` whose class is not loaded: timed from their records, importing nothing.
+    for (const record of lazyRecords.of('scheduler')) {
+      // One declared with `scheduler.lazy` too is refused there.
+      if (!this._jobs.has(record.fqn) || this._lazy.has(record.fqn)) {
+        this._jobs.set(record.fqn, this._mountRecord(record));
       }
     }
     const timed = [...this._jobs.values()].filter((j) => j.isEnabled && j.pattern !== undefined);
@@ -750,6 +765,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     return (
       this._jobs.size > 0 ||
       this._lazy.size > 0 ||
+      lazyRecords.of('scheduler').length > 0 ||
       (this._provider ?? provider.find(SchedulerProvider)) !== undefined
     );
   }
@@ -1271,10 +1287,41 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   /**
-   * The declaration of a lazy job through `lazyHost` of `@leyyo/core`, with the scheduler's errors.
+   * Mounts a job of `@Lazy()` from its record (`src/leyyo.lazy.gen.ts` of `leyyo gen`), importing
+   * nothing: the options of its `@Scheduler` as the record keeps them, checked as the class's would
+   * be. Its class is checked against the record once it is loaded.
+   * @throws {DeveloperError} `leyyo.scheduler.duplicate-job` when `scheduler.lazy` declares it too;
+   * `leyyo.scheduler.invalid-job`, `leyyo.scheduler.invalid-timezone`.
+   */
+  private _mountRecord(record: LazyRecord): MountedJob {
+    if (this._lazy.has(record.fqn)) {
+      throw setupError('leyyo.scheduler.duplicate-job', `Two jobs are known as ${record.fqn}`, {
+        job: record.fqn,
+        file: record.file,
+        hint: 'A job is known by its FQN: runs, pauses and triggers are stored under it, so it is declared once; this one is marked @Lazy() and declared with scheduler.lazy as well.',
+        fix: `Keep @Lazy() on the class and remove scheduler.lazy('${record.fqn}', { ... }), or the other way round.`,
+      });
+    }
+    // The record holds what the decorator was given; the area knows its shape.
+    const options = record.data as JobOptions;
+    checkJobOptions(options);
+    const host = this._lazyHost(record.fqn, true);
+    host.check();
+    return {
+      id: record.fqn,
+      ...this._declare(record.fqn, options),
+      isLazy: true,
+      eager: undefined,
+      lazy: host,
+    };
+  }
+
+  /**
+   * The declaration of a lazy job through `lazyHost` of `@leyyo/core`, with the scheduler's errors;
+   * `isRecorded` for a job of `@Lazy()`, whose class keeps its options.
    * @throws {DeveloperError} `leyyo.scheduler.invalid-job` for a malformed FQN.
    */
-  private _lazyHost(fqn: string): LazyHost<LoadedJob> {
+  private _lazyHost(fqn: string, isRecorded: boolean): LazyHost<LoadedJob> {
     return lazyHost<LoadedJob>(fqn, {
       errors: {
         invalid: (job) =>
@@ -1301,7 +1348,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
             fix: `Check the entry of ${job} in its unit: entries: { '${job}': () => import('./report.scheduler.ts') }, and that the module loads on its own.`,
           }),
       },
-      prepare: (target, job) => this._prepareLazy(target, job),
+      prepare: (target, job) => this._prepareLazy(target, job, isRecorded),
       onLoaded: (_loaded, loadMs) => {
         log.info('lazy job loaded', { job: fqn, loadMs });
       },
@@ -1379,10 +1426,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   /**
-   * Checks that the class the catalog gave for a lazy job is a job, and compiles it.
+   * Checks that the class the catalog gave for a lazy job is a job, and compiles it. The class of a
+   * `@Lazy()` job is compared with its record (a stale one is a developer warning of the core); one
+   * of `scheduler.lazy` declares nothing.
    * @throws {DeveloperError} `leyyo.scheduler.lazy-not-a-job`, `leyyo.scheduler.lazy-declared-twice`.
    */
-  private _prepareLazy(target: object, id: string): LoadedJob {
+  private _prepareLazy(target: object, id: string, isRecorded: boolean): LoadedJob {
     const cls = target as AnyClass;
     if (
       typeof target !== 'function' ||
@@ -1399,7 +1448,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
         },
       );
     }
-    this._checkLazyClass(cls, id);
+    if (isRecorded) {
+      lazyRecords.verify(id, this._classOptions(cls) ?? {});
+    } else {
+      this._checkLazyClass(cls, id);
+    }
     return { cls, plan: compileHandler(cls, 'run') };
   }
 
