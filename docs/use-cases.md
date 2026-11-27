@@ -422,7 +422,7 @@ scheduler.lazy('velo.reports.ReportScheduler', { pattern: '0 3 1 * *', timeoutMs
 - A file that does not load fails its run with a developer error, logged once; the scheduler and the
   other jobs go on.
 
-**scheduler-u241** scheduler-t231, scheduler-t232, scheduler-t234, scheduler-t235, scheduler-t236, scheduler-t237, scheduler-t240, scheduler-t245
+**scheduler-u241** scheduler-t231, scheduler-t232, scheduler-t234, scheduler-t235, scheduler-t236, scheduler-t237, scheduler-t240, scheduler-t245, scheduler-t246, scheduler-t247
 
 **scheduler-e242** scheduler-t239 — a load that fails is forgotten: the next run of the job tries the load again instead of marking the job broken for the life of the pod (a module whose top level threw stays failed in the module cache of Node.js, so that one needs a restart)
 

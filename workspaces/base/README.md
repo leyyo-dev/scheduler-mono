@@ -185,6 +185,11 @@ scheduler.lazy('velo.reports.ReportScheduler', {
   which is what the claim saves. It needs a timing provider that can tell the next time of a pattern
   (`nextDue`: croner, node-cron within 31 days); with another one it is ignored. A failed preload is
   logged as a warning, and the run tries the import again.
+- **A run at start.** `shouldRunOnStart` and `misfirePolicy: 'run-once'` work on a lazy job too:
+  the pod that claims the start run (or the missed time) imports the job at start and runs it; the
+  other pods import nothing. The start run is claimed once per application version
+  (`systemInfo.version`); without a version every pod claims its own, so every pod imports the
+  job (the scheduler warns about it).
 - **Never loaded.** `state`, `history`, `pause`/`resume`, `disable`/`enable`, `schedule` and
   `unschedule`, `stopAll`/`startAll` and their commands work by FQN for a job never loaded; they
   read the declaration and the store only. `state` says `isLazy` and `isLoaded`. A trigger

@@ -79,6 +79,28 @@ const codeOf = (work: () => unknown): string | undefined => {
   return undefined;
 };
 
+/**
+ * A store the pods share, in memory. `isStartTaken` plays another pod that claimed the start run
+ * first: this pod's claim of it is `taken`.
+ */
+const podStore = (isStartTaken = false): SchedulerStore => {
+  const memory = memorySchedulerStore();
+  return new Proxy(memory, {
+    get: (target, key: keyof SchedulerStore) => {
+      if (key === 'isShared') {
+        return true;
+      }
+      if (key === 'claim') {
+        return (record: RunRecord, options: Parameters<SchedulerStore['claim']>[1]) =>
+          isStartTaken && record.trigger === 'start'
+            ? Promise.resolve('taken' as const)
+            : target.claim(record, options);
+      }
+      return Reflect.get(target, key) as unknown;
+    },
+  });
+};
+
 const NIGHT_1 = new Date('2026-11-07T03:00:00Z');
 const NIGHT_2 = new Date('2026-11-08T03:00:00Z');
 
@@ -356,5 +378,61 @@ describe('a lazy job', () => {
     const mismatch = await scheduler.trigger(elsewhere.fqn).finished;
     assert.equal(mismatch.status, 'failed');
     assert.match(mismatch.error?.message ?? '', /defines no target with that FQN/);
+  });
+
+  test('[scheduler-t246] a lazy job that runs at start is imported at start by the pod that claims that run only', async () => {
+    // This pod claims the start run: it imports the file at start and runs it once.
+    const lazy = lazyUnit();
+    ManualSchedulerProvider.create().scheduler({ store: podStore() }).attach();
+    scheduler.lazy(lazy.fqn, { pattern: '0 3 * * *', shouldRunOnStart: true });
+    scheduler.mount({ jobs: [] });
+    await scheduler.start();
+    await testTool.until(async () => (await outcomes(lazy.fqn)).length === 1);
+    assert.equal(lazy.loads, 1);
+    const [run] = (await scheduler.history(lazy.fqn)).items;
+    testMatch.like(run, { trigger: 'start', status: 'success' });
+    testMatch.like(await scheduler.state(lazy.fqn), { isLazy: true, isLoaded: true });
+
+    // Another pod claimed the start run first: this pod imports nothing and runs nothing.
+    schedulerTesting.reset();
+    const other = lazyUnit();
+    ManualSchedulerProvider.create()
+      .scheduler({ store: podStore(true) })
+      .attach();
+    scheduler.lazy(other.fqn, { pattern: '0 3 * * *', shouldRunOnStart: true });
+    scheduler.mount({ jobs: [] });
+    await scheduler.start();
+    await testTool.settle(30);
+    assert.equal(other.loads, 0);
+    testMatch.same(await outcomes(other.fqn), []);
+    testMatch.like(await scheduler.state(other.fqn), { isLoaded: false });
+  });
+
+  test('[scheduler-t247] a missed time of a lazy job runs once at start and imports it then', async () => {
+    const lazy = lazyUnit();
+    const store = podStore();
+    await store.update({
+      job: lazy.fqn,
+      runId: 'planned-1',
+      trigger: 'schedule',
+      scheduledAt: new Date('2026-11-10T03:00:00Z'),
+      startedAt: new Date('2026-11-10T03:00:00Z'),
+      pod: 'gone',
+      status: 'success',
+      errorCount: 0,
+      correlationId: 'planned-1',
+      isDryRun: false,
+      timezone: 'UTC',
+    });
+    const fake = ManualSchedulerProvider.create().scheduler({ store }).attach();
+    fake.missed = new Date('2026-11-12T03:00:00Z');
+    scheduler.lazy(lazy.fqn, { pattern: '0 3 * * *', misfirePolicy: 'run-once' });
+    scheduler.mount({ jobs: [] });
+    await scheduler.start();
+    await testTool.until(async () => (await outcomes(lazy.fqn)).length === 2);
+    assert.equal(lazy.loads, 1);
+    const [missed] = (await scheduler.history(lazy.fqn)).items;
+    testMatch.like(missed, { trigger: 'misfire', status: 'success' });
+    testMatch.same(missed?.scheduledAt, new Date('2026-11-12T03:00:00Z'));
   });
 });
