@@ -450,6 +450,11 @@ a unit of `@leyyo/core` (`defineUnit`, `catalog.resolve`) only when it is due.
   The scheduler goes on.
 - **Unloading.** None: JavaScript cannot unload a module, so loaded code stays until the process
   ends. The saving is on the pods that never run the job and in the start time.
+- **Shared with the other areas.** The FQN check, the check at start that a unit lists it, the one
+  shared load and the retry after a failed load are `lazyHost` of `@leyyo/core`, which the broker's
+  lazy listeners use too; the scheduler gives it its own errors and its `prepare` (the class is a
+  job of `@Scheduler` that declares nothing, compiled once), and keeps the claim, the preload and
+  what a failed load does to a run.
 - A unit loads as a whole, so a job that should load alone has a unit of its own.
 
 ### 5.5 Ticks of a platform cron (decided and built 2026-11-27)

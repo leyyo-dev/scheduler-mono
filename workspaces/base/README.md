@@ -214,6 +214,10 @@ scheduler.lazy('velo.reports.ReportScheduler', {
   should load alone has a unit of its own.
 - With the one job mode of `@leyyo/scheduler-k8s` the process runs one job anyway; a lazy job
   works there too (`runDue` takes its FQN) and is imported when its run is claimed.
+- **The same lazy form as the broker.** `scheduler.lazy` declares the job through `lazyHost` of
+  `@leyyo/core` (the check at start, one shared load, a failed load tried again), the declaration
+  under `listeners.lazy` of `@leyyo/broker` too; the keys stay the scheduler's
+  (`leyyo.scheduler.invalid-job`, `lazy-without-unit`, `lazy-load-failed`).
 
 In tests, `ManualSchedulerProvider` gives the time set in its `next` field as `nextDue`, to drive a
 preload.
