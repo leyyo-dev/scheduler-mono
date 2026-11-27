@@ -107,6 +107,27 @@ export function schedulerSuite(
         at('2026-11-13T00:00:20Z'),
       );
     });
+
+    test(`[scheduler-t240] the next time of a pattern, for the preload of lazy jobs`, () => {
+      const timing = create({});
+      if (timing.nextDue === undefined) {
+        return;
+      }
+      const at = (iso: string): Date => new Date(iso);
+      // 03:00 in Istanbul is 00:00 UTC; the time asked for does not count.
+      testMatch.same(
+        timing.nextDue('0 3 * * *', 'Europe/Istanbul', at('2026-11-12T00:00:00Z')),
+        at('2026-11-13T00:00:00Z'),
+      );
+      testMatch.same(
+        timing.nextDue('0 3 * * *', 'Europe/Istanbul', at('2026-11-12T23:59:59Z')),
+        at('2026-11-13T00:00:00Z'),
+      );
+      testMatch.same(
+        timing.nextDue('*/10 * * * * *', 'UTC', at('2026-11-13T00:00:25.500Z')),
+        at('2026-11-13T00:00:30Z'),
+      );
+    });
   });
 }
 

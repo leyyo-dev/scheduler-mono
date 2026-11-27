@@ -21,8 +21,11 @@ const OWNED: readonly (keyof TaskOptions)[] = [
 ];
 
 const MINUTE_MS = 60_000;
-/** How far back `lastDue` looks: node-cron has no previous times, so they are walked minute by minute. */
-const LOOK_BACK_MS = 31 * 24 * 60 * MINUTE_MS;
+/**
+ * How far back `lastDue` and ahead `nextDue` look: node-cron has no previous times and tells the
+ * next one only from now, so they are walked minute by minute.
+ */
+const LOOK_SPAN_MS = 31 * 24 * 60 * MINUTE_MS;
 
 /** Options a node-cron setup collects. */
 export interface NodeCronSetupOptions extends SchedulerSetupOptions {
@@ -125,7 +128,7 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
     const task = nodeCron.createTask(pattern, () => undefined, { timezone });
     try {
       const end = before.getTime();
-      const start = Math.max(after.getTime(), end - LOOK_BACK_MS);
+      const start = Math.max(after.getTime(), end - LOOK_SPAN_MS);
       for (
         let minute = Math.floor(end / MINUTE_MS) * MINUTE_MS;
         minute > start - MINUTE_MS;
@@ -136,6 +139,33 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
           .map((second) => minute + second * 1000)
           .filter((at) => at <= end && at > after.getTime());
         const first = candidates[0];
+        if (first !== undefined && task.match(new Date(first))) {
+          return new Date(first);
+        }
+      }
+      return undefined;
+    } finally {
+      void task.destroy();
+    }
+  }
+
+  /**
+   * The first time of the pattern after `after`; for the preload of a lazy job. node-cron tells the
+   * next time only from now, so the minutes are walked forward from `after`, at most 31 days: a
+   * later time is not found, and the job is then imported when a run is claimed.
+   */
+  override nextDue(pattern: string, timezone: string, after: Date): Date | undefined {
+    const seconds = [...nodeCron.parse(pattern).second].sort((a, b) => a - b);
+    const task = nodeCron.createTask(pattern, () => undefined, { timezone });
+    try {
+      const start = after.getTime();
+      for (
+        let minute = Math.floor(start / MINUTE_MS) * MINUTE_MS;
+        minute <= start + LOOK_SPAN_MS;
+        minute += MINUTE_MS
+      ) {
+        // Within a minute whose other fields match, every second of the pattern matches.
+        const first = seconds.map((second) => minute + second * 1000).find((at) => at > start);
         if (first !== undefined && task.match(new Date(first))) {
           return new Date(first);
         }

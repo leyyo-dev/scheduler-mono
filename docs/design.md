@@ -376,7 +376,8 @@ not consumed: timed out; ...`, `extension not opened: timed out; ...`) and the s
 
 Like `prv.2.7`, every setup mistake fails at start with a `DeveloperError`, never at the first
 run: an invalid pattern, an unknown time zone, a missing token of a plug, two jobs with the same
-identity, a class that does not extend `BaseScheduler`. At start one log line gives every job with
+identity, a class that does not extend `BaseScheduler`, a lazy job whose FQN no unit lists (section
+5.4). At start one log line gives every job with
 its pattern and time zone; disabled jobs are listed as such.
 
 ### 5.3 Each run
@@ -407,6 +408,48 @@ its pattern and time zone; disabled jobs are listed as such.
   control, the wait for a place, the claim) stops it before its job starts; a run claimed already
   is recorded `interrupted`. `timeoutMs`, `heartbeatMs`, `shutdownWaitMs`, `closeTimeoutMs` and `openTimeoutMs` are at most
   2 147 483 647, the longest Node.js timer.
+
+### 5.4 Lazy jobs (decided and built 2026-11-27)
+
+The user, through leyyo-site: "24 saat sonra çalışacaksa niye yüklüyoruz hemen?" (why load a job
+at start that runs in 24 hours?). A job of `@Scheduler` is imported at start, since its decorator
+must run for the job to be known. A lazy job is known by the FQN of its class and imported through
+a unit of `@leyyo/core` (`defineUnit`, `catalog.resolve`) only when it is due.
+
+- **The API: a scheduler-side declaration.** `scheduler.lazy(fqn, options)`, where `options` are
+  the options of `@Scheduler` plus `preloadMs`; the class has `@Fqn(fqn)` and `@Scheduler()`
+  without options. It is the job's one declaration (one source): a class that declares options too
+  is refused (`leyyo.scheduler.lazy-declared-twice`). The other way, a declaration on the unit's
+  entry, was left: core's entries are `() => import(...)` and know no scheduler; carrying the
+  scheduler's options there would make core keep an opaque bag for one consumer, need a core
+  release, and make the scheduler walk every unit at mount to find its jobs. The scheduler side
+  needs no change in core: `catalog.unitOf` checks the FQN at start, `catalog.resolve` loads it.
+- **At start** the declaration is mounted like a job's (time zone, pattern checked by the timing
+  provider, `isEnabled`), the job is timed and nothing is imported; an FQN that no unit lists stops
+  the start (`leyyo.scheduler.lazy-without-unit`). A lazy class imported before the start by other
+  code is still a lazy job, checked at mount.
+- **Claiming.** The import comes after the claim in `_run` (and after a takeover's bookkeeping), so
+  only the pod that wins a run imports the job; concurrent runs share one load, a loaded job keeps
+  its class and plan. A skipped run (paused, disabled, stopped, an overlap, a claim another pod
+  won) imports nothing.
+- **Preload** (`preloadMs`): the job is imported that long before its next time, told by the new
+  optional `nextDue(pattern, timezone, after)` of `SchedulerProvider` (croner's `nextRun`;
+  node-cron walks the minutes forward, at most 31 days; the manual provider's `next`). Off by
+  default, against the "e.g. one minute" of the plan: a preload runs on every pod that times the
+  job, so a default of a minute would load a daily job on all ten pods and undo the claim's saving.
+  The import is usually milliseconds; a job whose module is heavy turns it on. A preload timer is
+  cleared at the drain; a failed preload is a warning and the run tries again.
+- **Never loaded.** `state`, `history`, the controls and their commands read the declaration and
+  the store only; `JobState` has `isLazy` and `isLoaded`. A trigger (local, `trigger-job`, HTTP)
+  loads the job on the pod that runs it; a dry run is checked against the declaration first.
+- **Failures.** A load that fails (`leyyo.scheduler.lazy-load-failed` with its cause,
+  `leyyo.scheduler.lazy-not-a-job`, `leyyo.core.unit.entry-missing` for a module that defines no
+  class with the FQN, `lazy-declared-twice`) ends that claimed run `failed` with the error, logged
+  once; the load is forgotten, so the next run tries again (the catalog retries a failed unit).
+  The scheduler goes on.
+- **Unloading.** None: JavaScript cannot unload a module, so loaded code stays until the process
+  ends. The saving is on the pods that never run the job and in the start time.
+- A unit loads as a whole, so a job that should load alone has a unit of its own.
 
 ## 6. Store (db)
 

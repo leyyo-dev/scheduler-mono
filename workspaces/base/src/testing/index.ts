@@ -37,6 +37,8 @@ export class ManualSchedulerProvider extends SchedulerProvider<undefined> {
   isStarted = false;
   /** The time `lastDue` finds, when it lies in the span asked for. */
   missed: Date | undefined;
+  /** The time `nextDue` gives, when it lies after the time asked for. */
+  next: Date | undefined;
 
   /** The setup of a manual provider. */
   static create(name?: string): SchedulerSetup<ManualSchedulerProvider> {
@@ -66,6 +68,11 @@ export class ManualSchedulerProvider extends SchedulerProvider<undefined> {
     return this.missed !== undefined && this.missed > after && this.missed <= before
       ? this.missed
       : undefined;
+  }
+
+  /** The time set in `next` when it lies after `after`, as the next time of a pattern would be. */
+  override nextDue(_pattern: string, _timezone: string, after: Date): Date | undefined {
+    return this.next !== undefined && this.next > after ? this.next : undefined;
   }
 
   /** Keeps the job by its id; `tick(id, at)` makes it due. */

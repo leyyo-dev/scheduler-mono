@@ -185,6 +185,13 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
    */
   lastDue?(pattern: string, timezone: string, after: Date, before: Date): Date | undefined;
 
+  /**
+   * The first time of the pattern after `after`, in the time zone, or `undefined` when there is
+   * none: what the preload of a lazy job (`preloadMs`) waits for. A provider that cannot tell the
+   * times of a pattern leaves it out, and a lazy job is then imported only when a run is claimed.
+   */
+  nextDue?(pattern: string, timezone: string, after: Date): Date | undefined;
+
   /** Adds a job; called for every job with a pattern before `start`. */
   abstract addJob(job: SchedulerProviderJob): void;
 

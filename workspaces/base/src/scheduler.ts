@@ -3,12 +3,14 @@ import {
   asl,
   callHandler,
   BaseError,
+  catalog,
   CommonConfig,
   compileHandler,
   config,
   DeveloperError,
   HookSet,
   isHookTransport,
+  isValidFqn,
   logger,
   nameOf,
   provider,
@@ -39,8 +41,10 @@ import { RunTimeoutError } from './run-timeout.error.ts';
 import { cronCall } from './cron-call.ctx.ts';
 import {
   BaseScheduler,
+  checkJobOptions,
   schedulerDef,
   type JobOptions,
+  type LazyJobOptions,
   type PreviousRun,
   type SchedulerContext,
 } from './job.ts';
@@ -130,6 +134,10 @@ export interface JobState {
   readonly isStopped: boolean;
   /** Timed changes not done yet, earliest first. */
   readonly changes: readonly JobChange[];
+  /** Declared with `scheduler.lazy`: its file is imported when a run of it is claimed. */
+  readonly isLazy: boolean;
+  /** Whether its class is loaded in this process; always `true` for a job that is not lazy. */
+  readonly isLoaded: boolean;
   /** The newest run, from the store. */
   readonly last?: RunRecord;
 }
@@ -140,15 +148,29 @@ export interface RunList {
   readonly pagination: { readonly limit: number; readonly offset: number; readonly total: number };
 }
 
-/** A job ready to run: worked out once. */
-interface MountedJob {
+/** The class of a job and its compiled `run`. */
+interface LoadedJob {
   readonly cls: AnyClass;
-  readonly id: string;
-  readonly options: JobOptions;
+  readonly plan: HandlerPlan;
+}
+
+/** What a job declares, worked out once: from `@Scheduler`, or from `scheduler.lazy`. */
+interface JobDeclared {
+  readonly options: LazyJobOptions;
   readonly pattern: string | undefined;
   readonly timezone: string;
   readonly isEnabled: boolean;
-  readonly plan: HandlerPlan;
+}
+
+/** A job ready to run: worked out once. */
+interface MountedJob extends JobDeclared {
+  readonly id: string;
+  /** Declared with `scheduler.lazy`: its class is loaded by its FQN when a run is claimed. */
+  readonly isLazy: boolean;
+  /** Set at mount for a job of `@Scheduler`; for a lazy job once its file is loaded. */
+  loaded: LoadedJob | undefined;
+  /** The load of a lazy job going on; forgotten when it fails, so the next run tries again. */
+  loading: Promise<LoadedJob> | undefined;
 }
 
 /** The settings of the process: the provider's, or the defaults without one. */
@@ -205,6 +227,8 @@ interface ActiveRun {
 }
 
 const DAY_MS = 86_400_000;
+/** The longest delay of a Node.js timer; a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
 /** The reason of a pause a timed `deactivate` sets without one. */
 const TIMED_REASON = 'timed change';
 const KEEP_DAYS = 30;
@@ -361,6 +385,22 @@ export interface SchedulerEngine {
    * `leyyo.core.pool.attach-from-package`.
    */
   hook(value: SchedulerHook | HookTransport, options?: SchedulerHookOptions): void;
+  /**
+   * Declares a lazy job: a job known by the FQN of its class, whose file is imported only when a
+   * run of it is claimed (or `preloadMs` before its next time), never at start. The FQN is an
+   * entry of a unit (`defineUnit` of `@leyyo/core`), loaded through `catalog.resolve`; the class
+   * has `@Fqn(fqn)` and `@Scheduler()` without options, since this is the job's one declaration.
+   * Called before the application gets ready (where the units are defined). Every member of
+   * `scheduler` takes the FQN of a lazy job never loaded: `state`, `history`, `pause`, `trigger`.
+   * Loaded code stays until the process ends.
+   * ```ts
+   * scheduler.lazy('velo.reports.ReportScheduler', { pattern: '0 3 * * *', timeoutMs: 600_000 });
+   * ```
+   * @throws {DeveloperError} `leyyo.scheduler.invalid-job` for a malformed FQN or option;
+   * `leyyo.scheduler.duplicate-job` for an FQN declared or mounted already;
+   * `leyyo.scheduler.lazy-after-start` once the scheduler started.
+   */
+  lazy(fqn: string, options?: LazyJobOptions): void;
   /** The commands of the scheduler, with jobs by identity and ISO times: one path for every caller. */
   readonly commands: SchedulerCommands;
   /**
@@ -375,9 +415,12 @@ export interface SchedulerEngine {
   /**
    * Compiles every job (or the given ones) and checks them; the lifecycle does it when the
    * application gets ready.
+   * A lazy job (`lazy`) is mounted from its declaration: its pattern is checked and nothing is
+   * imported.
    * @throws {DeveloperError} `leyyo.scheduler.duplicate-job`, `leyyo.scheduler.not-a-job`,
    * `leyyo.scheduler.invalid-timezone`, `leyyo.scheduler.no-provider`,
-   * `leyyo.scheduler.invalid-pattern` and the errors of `compileHandler`.
+   * `leyyo.scheduler.invalid-pattern`, `leyyo.scheduler.lazy-without-unit`,
+   * `leyyo.scheduler.lazy-declared-twice` and the errors of `compileHandler`.
    */
   mount(options?: { readonly jobs?: readonly AnyClass[] }): void;
   /**
@@ -512,6 +555,10 @@ export interface SchedulerEngine {
 
 class SchedulerEngineImpl implements SchedulerEngine {
   private readonly _jobs = new Map<string, MountedJob>();
+  /** The lazy jobs declared (`lazy`), by FQN; mounted with the others. */
+  private readonly _lazy = new Map<string, LazyJobOptions>();
+  /** The preload timers of the lazy jobs, by FQN. */
+  private readonly _preloads = new Map<string, NodeJS.Timeout>();
   private readonly _active = new Set<ActiveRun>();
   /** The run whose job is running in the current async context. */
   private readonly _ownRun = new AsyncLocalStorage<ActiveRun>();
@@ -554,6 +601,36 @@ class SchedulerEngineImpl implements SchedulerEngine {
     }
   }
 
+  lazy(fqn: string, options: LazyJobOptions = {}): void {
+    if (!isValidFqn(fqn)) {
+      throw new DeveloperError('leyyo.scheduler.invalid-job', `Invalid FQN of a lazy job: ${fqn}`, {
+        job: fqn,
+        hint: 'A lazy job is known by the FQN of its class, the entry of a unit that imports its file; the FQN is a dotted name.',
+        fix: "scheduler.lazy('velo.reports.ReportScheduler', { pattern: '0 3 * * *' }), with @Fqn('velo.reports.ReportScheduler') on the class.",
+      });
+    }
+    checkJobOptions(options);
+    if (this._isStarted) {
+      throw new DeveloperError(
+        'leyyo.scheduler.lazy-after-start',
+        `The lazy job ${fqn} is declared after the scheduler started`,
+        {
+          job: fqn,
+          hint: 'Jobs are mounted and timed once, when the application gets ready; a job declared later would never be timed.',
+          fix: `Call scheduler.lazy('${fqn}', { ... }) where the units are defined, before the application starts.`,
+        },
+      );
+    }
+    if (this._lazy.has(fqn) || this._jobs.has(fqn)) {
+      throw new DeveloperError('leyyo.scheduler.duplicate-job', `Two jobs are known as ${fqn}`, {
+        job: fqn,
+        hint: 'A job is known by its FQN: runs, pauses and triggers are stored under it, so it is declared once.',
+        fix: `Declare ${fqn} once: either with scheduler.lazy('${fqn}', { ... }) or with @Scheduler({ ... }) on its class, never both.`,
+      });
+    }
+    this._lazy.set(fqn, options);
+  }
+
   get commands(): SchedulerCommands {
     return this._commands;
   }
@@ -566,8 +643,14 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const classes = options.jobs ?? registry.classesBy(schedulerDef);
     for (const cls of classes) {
       const id = nameOf(cls);
+      if (this._lazy.has(id)) {
+        // A lazy job's class imported before the start (by other code): its declaration is still
+        // the lazy one, and the class may declare nothing.
+        this._checkLazyClass(cls, id);
+        continue;
+      }
       const known = this._jobs.get(id);
-      if (known !== undefined && known.cls !== cls) {
+      if (known !== undefined && known.loaded?.cls !== cls) {
         throw setupError(
           'leyyo.scheduler.duplicate-job',
           `Two jobs are known as ${id}; give one of them an @Fqn`,
@@ -580,6 +663,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
       }
       if (known === undefined) {
         this._jobs.set(id, this._compile(cls, id));
+      }
+    }
+    for (const fqn of this._lazy.keys()) {
+      if (!this._jobs.has(fqn)) {
+        this._jobs.set(fqn, this._mountLazy(fqn));
       }
     }
     const timed = [...this._jobs.values()].filter((j) => j.isEnabled && j.pattern !== undefined);
@@ -608,13 +696,16 @@ class SchedulerEngineImpl implements SchedulerEngine {
         pattern: j.pattern,
         timezone: j.timezone,
         isEnabled: j.isEnabled,
+        isLazy: j.isLazy,
       })),
     });
   }
 
   get isConfigured(): boolean {
     return (
-      this._jobs.size > 0 || (this._provider ?? provider.find(SchedulerProvider)) !== undefined
+      this._jobs.size > 0 ||
+      this._lazy.size > 0 ||
+      (this._provider ?? provider.find(SchedulerProvider)) !== undefined
     );
   }
 
@@ -659,6 +750,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
         }
       }
       timing.start();
+      for (const job of this._jobs.values()) {
+        this._planPreload(job, new Date());
+      }
     }
     for (const job of this._jobs.values()) {
       if (job.isEnabled && job.options.shouldRunOnStart === true) {
@@ -697,6 +791,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     }
     this._provider?.stop();
     clearInterval(this._beat);
+    this._clearPreloads();
     // The runs are aborted first: they end while the channels and the extensions stop.
     const active = [...this._active];
     for (const run of active) {
@@ -965,6 +1060,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
       isDisabled: control.disabled !== undefined,
       isStopped: control.stopped !== undefined,
       changes: control.changes ?? [],
+      isLazy: job.isLazy,
+      isLoaded: job.loaded !== undefined,
       ...(job.options.description === undefined ? {} : { description: job.options.description }),
       ...(job.pattern === undefined ? {} : { pattern: job.pattern }),
       ...(control.pause === undefined ? {} : { pause: control.pause }),
@@ -992,6 +1089,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
 
   $testReset(): void {
     this._jobs.clear();
+    this._lazy.clear();
+    this._clearPreloads();
     this._active.clear();
     this._settings = undefined;
     this._slots = undefined;
@@ -1021,8 +1120,73 @@ class SchedulerEngineImpl implements SchedulerEngine {
         fix: `class ${cls.name} extends BaseScheduler { override async run(ctx: SchedulerContext) { ... } }`,
       });
     }
+    const options = this._classOptions(cls) ?? {};
+    return {
+      id,
+      ...this._declare(id, options),
+      isLazy: false,
+      loaded: { cls, plan: compileHandler(cls, 'run') },
+      loading: undefined,
+    };
+  }
+
+  /** The options `@Scheduler` gives a class; `undefined` without any. */
+  private _classOptions(cls: AnyClass): JobOptions | undefined {
     const [host] = registry.decoratorsOf(cls, { def: schedulerDef });
-    const options = (host?.options as JobOptions | undefined) ?? {};
+    return host?.options as JobOptions | undefined;
+  }
+
+  /**
+   * Mounts a lazy job from its declaration, importing nothing; its FQN must be an entry of a unit.
+   * @throws {DeveloperError} `leyyo.scheduler.lazy-without-unit`, `leyyo.scheduler.invalid-timezone`.
+   */
+  private _mountLazy(fqn: string): MountedJob {
+    if (catalog.unitOf(fqn) === undefined) {
+      throw setupError(
+        'leyyo.scheduler.lazy-without-unit',
+        `The lazy job ${fqn} is the entry of no unit`,
+        {
+          job: fqn,
+          hint: 'A lazy job is imported through the catalog of @leyyo/core, which finds its file by the entry of a unit; no defined unit lists the FQN.',
+          fix: `defineUnit('velo.reports.ReportsUnit', { entries: { '${fqn}': () => import('./report.scheduler.ts') } });\nand check both FQNs for a typo.`,
+        },
+      );
+    }
+    return {
+      id: fqn,
+      ...this._declare(fqn, this._lazy.get(fqn) ?? {}),
+      isLazy: true,
+      loaded: undefined,
+      loading: undefined,
+    };
+  }
+
+  /**
+   * A lazy job's class declares nothing: the declaration is `scheduler.lazy` (one source).
+   * @throws {DeveloperError} `leyyo.scheduler.lazy-declared-twice`.
+   */
+  private _checkLazyClass(cls: AnyClass, id: string): void {
+    const declared = this._classOptions(cls);
+    if (declared === undefined || Object.keys(declared).length === 0) {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.scheduler.lazy-declared-twice',
+      `The lazy job ${id} declares ${Object.keys(declared).join(', ')} on its class too`,
+      {
+        job: id,
+        options: Object.keys(declared),
+        hint: 'A lazy job has one declaration, scheduler.lazy(fqn, options), read at start without importing the class; options on the class would be a second source, unknown until it is loaded.',
+        fix: `Move the options into scheduler.lazy('${id}', { ... }) and leave @Scheduler() on the class without them.`,
+      },
+    );
+  }
+
+  /**
+   * What a job declares: its time zone checked, its pattern and switch read.
+   * @throws {DeveloperError} `leyyo.scheduler.invalid-timezone`.
+   */
+  private _declare(id: string, options: LazyJobOptions): JobDeclared {
     // `TZ` of `CommonConfig` (UTC by default); a job mounted before the config is loaded (a test,
     // a script without the lifecycle) takes UTC.
     const timezone =
@@ -1041,7 +1205,141 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const pattern = typeof options.pattern === 'function' ? options.pattern() : options.pattern;
     const isEnabled =
       typeof options.isEnabled === 'function' ? options.isEnabled() : (options.isEnabled ?? true);
-    return { cls, id, options, pattern, timezone, isEnabled, plan: compileHandler(cls, 'run') };
+    return { options, pattern, timezone, isEnabled };
+  }
+
+  /**
+   * The class and plan of a job, loading a lazy one once: concurrent runs share the load, and a
+   * failed load is forgotten, so the next run tries again.
+   */
+  private _load(job: MountedJob): Promise<LoadedJob> {
+    if (job.loaded !== undefined) {
+      return Promise.resolve(job.loaded);
+    }
+    if (job.loading === undefined) {
+      const loading = this._import(job);
+      job.loading = loading;
+      loading.then(
+        (loaded) => {
+          job.loaded = loaded;
+          job.loading = undefined;
+        },
+        () => {
+          if (job.loading === loading) {
+            job.loading = undefined;
+          }
+        },
+      );
+    }
+    return job.loading;
+  }
+
+  /**
+   * Imports a lazy job through the catalog (`catalog.resolve`) and compiles its class.
+   * @throws {DeveloperError} `leyyo.scheduler.lazy-load-failed` (a module that does not load),
+   * `leyyo.scheduler.lazy-not-a-job`, `leyyo.scheduler.lazy-declared-twice`, and the developer
+   * errors of the unit as they are (`leyyo.core.unit.entry-missing` when the module defines no
+   * class with the FQN).
+   */
+  private async _import(job: MountedJob): Promise<LoadedJob> {
+    const begun = Date.now();
+    let target: object;
+    try {
+      target = await catalog.resolve(job.id);
+    } catch (e) {
+      throw DeveloperError.from(e, `The lazy job ${job.id} could not be loaded`, {
+        $code: 'leyyo.scheduler.lazy-load-failed',
+        job: job.id,
+        hint: 'A lazy job is imported through the entry of its unit when a run of it is claimed; the import failed (a missing module, an error at its top level, a dependency of the unit).',
+        fix: `Check the entry of ${job.id} in its unit: entries: { '${job.id}': () => import('./report.scheduler.ts') }, and that the module loads on its own.`,
+      });
+    }
+    const cls = target as AnyClass;
+    if (
+      typeof target !== 'function' ||
+      !(cls.prototype instanceof BaseScheduler) ||
+      !registry.has(cls, schedulerDef)
+    ) {
+      throw new DeveloperError(
+        'leyyo.scheduler.lazy-not-a-job',
+        `The lazy job ${job.id} is not a class of @Scheduler that extends BaseScheduler`,
+        {
+          job: job.id,
+          hint: 'The FQN of a lazy job names the class of its job; the catalog gave a target with that FQN which is no job.',
+          fix: `@Fqn('${job.id}')\n@Scheduler()\nexport class ReportScheduler extends BaseScheduler { override async run(ctx: SchedulerContext) { ... } }`,
+        },
+      );
+    }
+    this._checkLazyClass(cls, job.id);
+    const loaded: LoadedJob = { cls, plan: compileHandler(cls, 'run') };
+    log.info('lazy job loaded', { job: job.id, loadMs: Date.now() - begun });
+    return loaded;
+  }
+
+  /**
+   * Plans the preload of a lazy job, `preloadMs` before its next time after `after`, when the
+   * timing provider can tell it (`nextDue`). A next time within `preloadMs` loads it at once; a
+   * failed preload is logged and planned again for the time after, as the run loads it anyway.
+   */
+  private _planPreload(job: MountedJob, after: Date): void {
+    const preloadMs = job.options.preloadMs ?? 0;
+    if (
+      !job.isLazy ||
+      !job.isEnabled ||
+      job.pattern === undefined ||
+      preloadMs === 0 ||
+      job.loaded !== undefined ||
+      this._isDraining
+    ) {
+      return;
+    }
+    const next = this._provider?.nextDue?.(job.pattern, job.timezone, after);
+    if (next === undefined) {
+      return;
+    }
+    const loadAt = next.getTime() - preloadMs;
+    const timer = setTimeout(
+      () => {
+        this._preloads.delete(job.id);
+        if (Date.now() < loadAt) {
+          // A wait longer than a Node.js timer: planned again from here.
+          this._planPreload(job, after);
+          return;
+        }
+        this._load(job).catch((e: unknown) => {
+          log.warn('lazy job not preloaded; its run loads it', e, { job: job.id });
+          this._planPreload(job, next);
+        });
+      },
+      Math.min(MAX_TIMER_MS, Math.max(0, loadAt - Date.now())),
+    );
+    timer.unref();
+    this._preloads.set(job.id, timer);
+  }
+
+  private _clearPreloads(): void {
+    for (const timer of this._preloads.values()) {
+      clearTimeout(timer);
+    }
+    this._preloads.clear();
+  }
+
+  /** A claimed run whose lazy job did not load: recorded `failed` with the error, logged once. */
+  private async _loadFailed(base: RunRecord, e: unknown): Promise<RunRecord> {
+    const error = BaseError.cast(e);
+    const now = new Date();
+    const record: RunRecord = {
+      ...base,
+      status: 'failed',
+      finishedAt: now,
+      durationMs: now.getTime() - base.startedAt.getTime(),
+      errorCount: 1,
+      error: runErrorOf(error, undefined),
+    };
+    log.error('lazy job not loaded; its run failed', error, { job: base.job, runId: base.runId });
+    await this._write(record);
+    this._finished(record);
+    return record;
   }
 
   private _find(target: AnyClass | string): MountedJob {
@@ -1049,6 +1347,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const known = this._jobs.get(id);
     if (known !== undefined) {
       return known;
+    }
+    // A lazy job not mounted yet is mounted from its declaration, importing nothing.
+    if (this._lazy.has(id)) {
+      const job = this._mountLazy(id);
+      this._jobs.set(id, job);
+      return job;
     }
     // A job not mounted yet (before start, or in a test) is compiled when first asked for.
     if (typeof target !== 'string' && registry.has(target, schedulerDef)) {
@@ -1668,6 +1972,18 @@ class SchedulerEngineImpl implements SchedulerEngine {
       this._slots?.give();
       return this._notStarted(base);
     }
+    // A lazy job is imported here, on the pod that claimed the run, and only once.
+    let loaded: LoadedJob;
+    try {
+      loaded = await this._load(job);
+    } catch (e) {
+      this._slots?.give();
+      return this._loadFailed(base, e);
+    }
+    if (this._hasDrainBegun()) {
+      this._slots?.give();
+      return this._notStarted(base);
+    }
     const previous =
       job.options.canResume === true
         ? takeover !== undefined
@@ -1679,7 +1995,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       return this._notStarted(base);
     }
     this._emit('started', () => base);
-    return this._execute(job, base, previous, options.isStoreOnly === true);
+    return this._execute(job, loaded, base, previous, options.isStoreOnly === true);
   }
 
   /**
@@ -1955,6 +2271,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
 
   private _execute(
     job: MountedJob,
+    loaded: LoadedJob,
     base: RunRecord,
     previous: PreviousRun | undefined,
     shouldCloseAtEnding: boolean,
@@ -2006,7 +2323,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     // The run is known inside its job, so a drain the job begins never waits for the job itself.
     void this._ownRun
       .run(run, () =>
-        job.plan.invoke(ctx, () => {
+        loaded.plan.invoke(ctx, () => {
           if (asl.isActive) {
             asl.setCorrelationId(base.correlationId);
             // The call fields of the run (`ctx.9`), all or none.

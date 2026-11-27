@@ -97,6 +97,16 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
     }
   }
 
+  /** The first time of the pattern after `after`, with croner's `nextRun`; for the preload of a lazy job. */
+  override nextDue(pattern: string, timezone: string, after: Date): Date | undefined {
+    const cron = new Cron(pattern, { ...this._options, timezone, paused: true });
+    try {
+      return cron.nextRun(after) ?? undefined;
+    } finally {
+      cron.stop();
+    }
+  }
+
   /** Adds a job; it is timed from `start`. */
   addJob(job: SchedulerProviderJob): void {
     this._jobs.push(job);

@@ -390,6 +390,46 @@ const run = await schedulerTesting.run(InvoiceScheduler, { payload: { customerId
 
 **scheduler-u30**
 
+## A job loaded only when it is due (2026-11-27)
+
+**Situation.** A service has a monthly billing report and a nightly export, each with its own heavy
+dependencies (a PDF library, a spreadsheet writer). They run once a day or once a month, on one pod
+of ten, yet every pod imports them at start and keeps them in memory all day.
+
+**In NestJS.** `@nestjs/schedule` finds `@Cron` methods on providers when the module is created,
+so the job's module and its dependencies are loaded at start on every pod. `LazyModuleLoader` loads
+a module on demand, but the schedule does not use it; a team writes a timer that imports the module
+itself, outside the scheduler, its locks and its records.
+
+**What Leyyo offers.** A lazy job is declared by the FQN of its class and found through a unit of
+`@leyyo/core`; its file is imported only by the pod that claims a run of it, or a set time before
+its next run.
+
+```ts
+export const reportsUnit = defineUnit('velo.reports.ReportsUnit', {
+  entries: { 'velo.reports.ReportScheduler': () => import('./report.scheduler.ts') },
+});
+scheduler.lazy('velo.reports.ReportScheduler', { pattern: '0 3 1 * *', timeoutMs: 600_000 });
+```
+
+**What it brings.**
+
+- The start does not wait for jobs it will not run, and the pods that never win a claim never load
+  them.
+- The declaration is still checked at start: a broken pattern stops the deploy, not the first run.
+- The panel, the commands and the HTTP plug see the job before it is loaded: its state, its history,
+  pause and trigger work by FQN.
+- A file that does not load fails its run with a developer error, logged once; the scheduler and the
+  other jobs go on.
+
+**scheduler-u241** scheduler-t231, scheduler-t232, scheduler-t234, scheduler-t235, scheduler-t236, scheduler-t237, scheduler-t240, scheduler-t245
+
+**scheduler-e242** scheduler-t239 — a load that fails is forgotten: the next run of the job tries the load again instead of marking the job broken for the life of the pod (a module whose top level threw stays failed in the module cache of Node.js, so that one needs a restart)
+
+**scheduler-e243** scheduler-t233, scheduler-t238 — the checks stay at start: a broken pattern or an FQN no unit lists stops it, and a lazy class imported early that declares options is refused at mount
+
+**scheduler-d244** scheduler-t238 — declaring the pattern on the class (`@Scheduler({ pattern })`) of a lazy job: it would be a second source, unknown until the class loads, so it is refused; the class carries `@Scheduler()` only
+
 ## At parity with NestJS
 
 - `@Scheduler` with a cron pattern and a time zone, timed in the process by croner

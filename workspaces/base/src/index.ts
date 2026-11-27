@@ -47,6 +47,7 @@ export {
   BaseScheduler,
   Scheduler,
   type JobOptions,
+  type LazyJobOptions,
   type PreviousRun,
   type SchedulerContext,
 } from './job.ts';

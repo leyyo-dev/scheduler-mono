@@ -64,6 +64,22 @@ export interface JobOptions {
   readonly description?: string;
 }
 
+/**
+ * The declaration of a lazy job (`scheduler.lazy(fqn, options)`): the options of `@Scheduler`, kept
+ * outside the class, so the job's file is imported only when a run of it is claimed. Its class has
+ * `@Scheduler()` without options; this is the job's one declaration.
+ */
+export interface LazyJobOptions extends JobOptions {
+  /**
+   * Imports the job's file this long before its next time, so the first run does not wait for the
+   * import; every pod that times the job imports it then, not only the one that claims the run.
+   * `0` (the default) imports it only on the pod that claims a run. Needs a timing provider that
+   * can tell the next time of a pattern (`nextDue`: croner, node-cron); without one it is ignored.
+   * At most 2 147 483 647.
+   */
+  readonly preloadMs?: number;
+}
+
 /** The previous run of a job that did not finish, as `ctx.previous` gives it (`canResume`). */
 export type PreviousRun = Pick<RunRecord, 'runId' | 'status' | 'startedAt' | 'progress'>;
 
@@ -120,65 +136,81 @@ const MAX_TIMER_MS = 2_147_483_647;
 
 const isPositiveInteger = (value: number): boolean => Number.isInteger(value) && value > 0;
 
+/**
+ * Checks the options of a job, of `@Scheduler` or of a lazy job (`scheduler.lazy`).
+ * @throws {DeveloperError} `leyyo.scheduler.invalid-job`.
+ */
+export const checkJobOptions = (options: LazyJobOptions | undefined): void => {
+  const preloadMs = options?.preloadMs;
+  if (
+    preloadMs !== undefined &&
+    (!Number.isInteger(preloadMs) || preloadMs < 0 || preloadMs > MAX_TIMER_MS)
+  ) {
+    throw new DeveloperError(
+      'leyyo.scheduler.invalid-job',
+      `preloadMs must be an integer from 0 to ${String(MAX_TIMER_MS)}`,
+      {
+        option: 'preloadMs',
+        value: preloadMs,
+        max: MAX_TIMER_MS,
+        hint: 'preloadMs is how long before its next time a lazy job is imported, in whole milliseconds; 0 imports it only when a run of it is claimed.',
+        fix: "scheduler.lazy('velo.reports.ReportScheduler', { pattern: '0 3 * * *', preloadMs: 60_000 }), or leave it out.",
+      },
+    );
+  }
+  if (
+    options?.timeoutMs !== undefined &&
+    (!isPositiveInteger(options.timeoutMs) || options.timeoutMs > MAX_TIMER_MS)
+  ) {
+    throw new DeveloperError(
+      'leyyo.scheduler.invalid-job',
+      `timeoutMs must be a positive integer, at most ${String(MAX_TIMER_MS)}`,
+      {
+        option: 'timeoutMs',
+        value: options.timeoutMs,
+        max: MAX_TIMER_MS,
+        hint: `timeoutMs is how long a run may take before its signal is aborted, in whole milliseconds; a Node.js timer longer than ${String(MAX_TIMER_MS)} ms (about 24.8 days) fires at once.`,
+        fix: "Give a positive integer, e.g. @Scheduler({ pattern: '0 3 * * *', timeoutMs: 60_000 }), or leave it out for no timeout.",
+      },
+    );
+  }
+  if (options?.onError !== undefined && !ErrorModeItems.includes(options.onError)) {
+    throw new DeveloperError('leyyo.scheduler.invalid-job', 'onError is stop or continue', {
+      option: 'onError',
+      value: options.onError,
+      hint: `onError says what a run does after ctx.addError(...): ${ErrorModeItems.join(' or ')}.`,
+      fix: "@Scheduler({ pattern: '0 3 * * *', onError: 'continue' }), or leave it out for the default.",
+    });
+  }
+  if (options?.delivery !== undefined && !DeliveryItems.includes(options.delivery)) {
+    throw new DeveloperError(
+      'leyyo.scheduler.invalid-job',
+      'delivery is at-most-once or at-least-once',
+      {
+        option: 'delivery',
+        value: options.delivery,
+        hint: `delivery says what happens to a run whose pod died: ${DeliveryItems.join(' or ')}.`,
+        fix: "@Scheduler({ pattern: '0 3 * * *', delivery: 'at-least-once' }) for an idempotent job, or leave it out.",
+      },
+    );
+  }
+  if (options?.misfirePolicy !== undefined && !MisfirePolicyItems.includes(options.misfirePolicy)) {
+    throw new DeveloperError('leyyo.scheduler.invalid-job', 'misfirePolicy is skip or run-once', {
+      option: 'misfirePolicy',
+      value: options.misfirePolicy,
+      hint: `misfirePolicy says what happens to a time missed while the process was down; the policies: ${MisfirePolicyItems.join(', ')}.`,
+      fix: "@Scheduler({ pattern: '0 3 * * *', misfirePolicy: 'run-once' }), or leave it out to skip.",
+    });
+  }
+};
+
 /** The host decorator of jobs. */
 export const schedulerDef = builtin('leyyo.scheduler.Scheduler', () =>
   defineHost<JobOptions | undefined>({
     fqn: 'leyyo.scheduler.Scheduler',
     context: 'cron',
     stereotype: 'scheduler',
-    validate: (options) => {
-      if (
-        options?.timeoutMs !== undefined &&
-        (!isPositiveInteger(options.timeoutMs) || options.timeoutMs > MAX_TIMER_MS)
-      ) {
-        throw new DeveloperError(
-          'leyyo.scheduler.invalid-job',
-          `timeoutMs must be a positive integer, at most ${String(MAX_TIMER_MS)}`,
-          {
-            option: 'timeoutMs',
-            value: options.timeoutMs,
-            max: MAX_TIMER_MS,
-            hint: `timeoutMs is how long a run may take before its signal is aborted, in whole milliseconds; a Node.js timer longer than ${String(MAX_TIMER_MS)} ms (about 24.8 days) fires at once.`,
-            fix: "Give a positive integer, e.g. @Scheduler({ pattern: '0 3 * * *', timeoutMs: 60_000 }), or leave it out for no timeout.",
-          },
-        );
-      }
-      if (options?.onError !== undefined && !ErrorModeItems.includes(options.onError)) {
-        throw new DeveloperError('leyyo.scheduler.invalid-job', 'onError is stop or continue', {
-          option: 'onError',
-          value: options.onError,
-          hint: `onError says what a run does after ctx.addError(...): ${ErrorModeItems.join(' or ')}.`,
-          fix: "@Scheduler({ pattern: '0 3 * * *', onError: 'continue' }), or leave it out for the default.",
-        });
-      }
-      if (options?.delivery !== undefined && !DeliveryItems.includes(options.delivery)) {
-        throw new DeveloperError(
-          'leyyo.scheduler.invalid-job',
-          'delivery is at-most-once or at-least-once',
-          {
-            option: 'delivery',
-            value: options.delivery,
-            hint: `delivery says what happens to a run whose pod died: ${DeliveryItems.join(' or ')}.`,
-            fix: "@Scheduler({ pattern: '0 3 * * *', delivery: 'at-least-once' }) for an idempotent job, or leave it out.",
-          },
-        );
-      }
-      if (
-        options?.misfirePolicy !== undefined &&
-        !MisfirePolicyItems.includes(options.misfirePolicy)
-      ) {
-        throw new DeveloperError(
-          'leyyo.scheduler.invalid-job',
-          'misfirePolicy is skip or run-once',
-          {
-            option: 'misfirePolicy',
-            value: options.misfirePolicy,
-            hint: `misfirePolicy says what happens to a time missed while the process was down; the policies: ${MisfirePolicyItems.join(', ')}.`,
-            fix: "@Scheduler({ pattern: '0 3 * * *', misfirePolicy: 'run-once' }), or leave it out to skip.",
-          },
-        );
-      }
-    },
+    validate: checkJobOptions,
   }),
 );
 

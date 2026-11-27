@@ -6,12 +6,15 @@ import { join } from 'node:path';
 import { type SqlBase, sqls } from '@leyyo/sql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
-import type { RunRecord } from '@leyyo/scheduler';
+import { defineUnit, Fqn } from '@leyyo/core';
+import { BaseScheduler, Scheduler, scheduler, type RunRecord } from '@leyyo/scheduler';
+import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
 import { schedulerStoreSuite } from '@leyyo/scheduler/testing/suite';
 import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
 import { testMatch, testTool } from '@leyyo/core/testing';
 
 afterEach(async () => {
+  schedulerTesting.reset();
   for (const db of sqls.list()) {
     await db.close();
   }
@@ -314,4 +317,72 @@ describe('two replicas that open at once', () => {
       await assert.doesNotReject(sqlSchedulerStore(a).open());
     },
   );
+});
+
+describe('a lazy job on the SQL store', () => {
+  let units = 0;
+  /** A unit whose entry defines a lazy job when imported; `loads` counts the imports. */
+  const lazyUnit = (): { readonly fqn: string; loads: number } => {
+    units++;
+    const fqn = `test.sql.Report${String(units)}Scheduler`;
+    const unit = { fqn, loads: 0 };
+    defineUnit(`test.sql.Report${String(units)}Unit`, {
+      entries: {
+        [fqn]: () => {
+          unit.loads++;
+          @Fqn(fqn)
+          @Scheduler()
+          class ReportScheduler extends BaseScheduler<{ ok: boolean }> {
+            override run(): Promise<{ ok: boolean }> {
+              return Promise.resolve({ ok: true });
+            }
+          }
+          return Promise.resolve(ReportScheduler);
+        },
+      },
+    });
+    return unit;
+  };
+
+  const databases: [string, () => Promise<SqlBase>][] = [['SQLite', sqlite]];
+  if (postgresHost !== undefined) {
+    databases.push([
+      'PostgreSQL',
+      async () => {
+        const db = await postgres(postgresHost);
+        await db.execute('DROP TABLE IF EXISTS scheduler_runs');
+        await db.execute('DROP TABLE IF EXISTS scheduler_controls');
+        return db;
+      },
+    ]);
+  }
+
+  for (const [name, connect] of databases) {
+    test(`[scheduler-t245] on ${name}: a time due twice runs once, and only its claim imports the job`, async () => {
+      const lazy = lazyUnit();
+      const store = sqlSchedulerStore(await connect(), { shouldCreateTables: true });
+      const fake = ManualSchedulerProvider.create().scheduler({ store }).attach();
+      scheduler.lazy(lazy.fqn, { pattern: '0 3 * * *' });
+      scheduler.mount({ jobs: [] });
+      await scheduler.start();
+      assert.equal(lazy.loads, 0);
+      await scheduler.pause(lazy.fqn, { reason: 'month end' });
+      assert.equal((await scheduler.state(lazy.fqn)).isPaused, true);
+      await scheduler.resume(lazy.fqn);
+      assert.equal(lazy.loads, 0);
+
+      // The same time twice, as two pods would see it: one claim, one import.
+      const at = new Date('2026-11-07T03:00:00Z');
+      fake.tick(lazy.fqn, at);
+      fake.tick(lazy.fqn, at);
+      await testTool.settle(150);
+      assert.equal(lazy.loads, 1);
+      const { items } = await scheduler.history(lazy.fqn);
+      testMatch.same(
+        items.map((r) => r.status),
+        ['success'],
+      );
+      await scheduler.drain();
+    });
+  }
 });

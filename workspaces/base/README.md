@@ -102,6 +102,7 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 | `cancel(runId)`                                               | aborts the run's `ctx.signal`; it ends `cancelled` when its job returns                                          |
 | `state(Job)`, `history(Job, { limit, offset })`               | its declaration, control and newest run; its runs                                                                |
 | `clear(runId)`                                                | a stuck run (no heartbeat) becomes `abandoned`                                                                   |
+| `lazy(fqn, { pattern, ... })`                                 | declares a lazy job: its file is imported when a run of it is claimed (below)                                    |
 | `runDue(Job, scheduledAt)`                                    | runs a job as its scheduled run of a time, and waits (a trigger from outside, `@leyyo/scheduler-k8s`)            |
 | `commands`                                                    | the same as `SchedulerCommands`: jobs by id, ISO times                                                           |
 | `hook(hookOrTransport, options?)`                             | attaches a hook (below)                                                                                          |
@@ -132,6 +133,80 @@ read `SCHEDULER_COMMAND_CHANNELS` or the command types) starts nothing: no store
 heartbeat, no event, no command channel (`scheduler.isConfigured`). `@leyyo/scheduler/testing` has `schedulerTesting.run(Job)`, `schedulerSuite` (of `@leyyo/scheduler/testing/suite`), the tests
 every timing provider passes, and `ManualSchedulerProvider`, a timing provider that times nothing
 and makes a job due when a test calls `tick(id, at)`. The design is in `docs/design.md` of the monorepo.
+
+## Lazy jobs
+
+A job of `@Scheduler` is imported at start, since its decorator must run to be known. A job that
+runs once a day need not be loaded for the other 23 hours, nor on the nine pods of ten that will
+not claim its run. A lazy job (2026-11-27) is declared by the FQN of its class with
+`scheduler.lazy(fqn, options)` and found through a unit of `@leyyo/core` (`defineUnit`, the
+catalog); its file is imported only by the pod that claims a run of it.
+
+```ts
+// report.scheduler.ts: the class declares nothing, only its FQN and @Scheduler()
+@Fqn('velo.reports.ReportScheduler')
+@Scheduler()
+export class ReportScheduler extends BaseScheduler<{ rows: number }> {
+  override async run(ctx: SchedulerContext): Promise<{ rows: number }> { ... }
+}
+
+// reports.unit.ts: imported at start; it names the file without importing it
+import { defineUnit } from '@leyyo/core';
+import { scheduler } from '@leyyo/scheduler';
+
+export const reportsUnit = defineUnit('velo.reports.ReportsUnit', {
+  entries: { 'velo.reports.ReportScheduler': () => import('./report.scheduler.ts') },
+});
+
+scheduler.lazy('velo.reports.ReportScheduler', {
+  pattern: '0 3 * * *',
+  timeoutMs: 600_000,
+  delivery: 'at-least-once',
+  preloadMs: 60_000, // optional: import it a minute before 03:00 on every pod
+});
+```
+
+- **One source.** `scheduler.lazy` takes every option of `@Scheduler` (`pattern`, `timezone`,
+  `timeoutMs`, `canOverlap`, `delivery`, `misfirePolicy`, `canResume`, `canDryRun`, `onError`,
+  `isEnabled`, `shouldRunOnStart`, `description`) and is the job's only declaration: the class has
+  `@Scheduler()` without options. A class that declares options too is refused
+  (`leyyo.scheduler.lazy-declared-twice`): at mount when it was imported before the start, else at
+  the run that loads it.
+- **At start** the declaration is checked as a job's is: a broken pattern or time zone still stops
+  the start, and so does an FQN that no unit lists (`leyyo.scheduler.lazy-without-unit`). The job
+  is timed; nothing is imported. `scheduler.lazy` is called before the application gets ready
+  (`leyyo.scheduler.lazy-after-start` afterwards); a malformed FQN or option and an FQN declared
+  twice are refused at once.
+- **Claiming.** When a time is due, every pod reads the control and claims the run in the store as
+  for every job; only the pod that wins imports the unit (`catalog.resolve(fqn)`) and runs the job.
+  A daily job on ten pods with a shared store loads on one. Concurrent runs share one import.
+- **Preload.** `preloadMs` imports the job that long before its next time, so the first run does
+  not wait for the import. It is off by default (`0`): every pod that times the job would import it,
+  which is what the claim saves. It needs a timing provider that can tell the next time of a pattern
+  (`nextDue`: croner, node-cron within 31 days); with another one it is ignored. A failed preload is
+  logged as a warning, and the run tries the import again.
+- **Never loaded.** `state`, `history`, `pause`/`resume`, `disable`/`enable`, `schedule` and
+  `unschedule`, `stopAll`/`startAll` and their commands work by FQN for a job never loaded; they
+  read the declaration and the store only. `state` says `isLazy` and `isLoaded`. A trigger
+  (`scheduler.trigger('velo.reports.ReportScheduler')`, the `trigger-job` command, the HTTP plug)
+  imports the job on the pod that runs it; a dry run of a job without `canDryRun` is refused
+  before anything is imported.
+- **A failed load** fails that run, never the scheduler: the run is recorded `failed` with a
+  developer error, logged once (`lazy job not loaded; its run failed`), and the next run tries the
+  import again. A module that does not load gives `leyyo.scheduler.lazy-load-failed` (with its
+  cause), a target that is no class of `@Scheduler` extending `BaseScheduler`
+  `leyyo.scheduler.lazy-not-a-job`, and a module that defines no class with the FQN the unit's own
+  `leyyo.core.unit.entry-missing`.
+- **Unloading.** Loaded code stays until the process ends: JavaScript cannot unload a module. A
+  lazy job saves the memory and the start time of the pods that never run it, not of the one that
+  did.
+- **A unit loads as a whole.** `catalog.resolve` imports every entry of the job's unit; a job that
+  should load alone has a unit of its own.
+- With the one job mode of `@leyyo/scheduler-k8s` the process runs one job anyway; a lazy job
+  works there too (`runDue` takes its FQN) and is imported when its run is claimed.
+
+In tests, `ManualSchedulerProvider` gives the time set in its `next` field as `nextDue`, to drive a
+preload.
 
 ## Settings
 
