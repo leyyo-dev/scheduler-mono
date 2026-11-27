@@ -432,6 +432,42 @@ scheduler.lazy('velo.reports.ReportScheduler', { pattern: '0 3 1 * *', timeoutMs
 
 **scheduler-u255** scheduler-t248, scheduler-t249, scheduler-t250, scheduler-t251, scheduler-t252, scheduler-t253, scheduler-t254
 
+## A lazy job that keeps its options on its class (2026-11-27)
+
+**Situation.** The nightly report of a service should load only when it is due, but its team wants
+its pattern and timeout where every other job has them: on `@Scheduler` of the class, not in a
+`scheduler.lazy(...)` call and a unit in another file.
+
+**In NestJS.** `@Cron` is read from the loaded provider, so a scheduled method is always loaded at
+start; there is no lazy form to compare with.
+
+**What Leyyo offers.** `@Lazy()` on the job. `leyyo gen` copies the literal options of its
+`@Scheduler` into `src/leyyo.lazy.gen.ts`; the scheduler times the job from that record at start,
+importing nothing, and the pod that claims a run imports the file. When the class loads, its
+options are compared with the record: a difference is the developer warning
+`leyyo.core.lazy.stale.record`, and the job keeps the recorded options until the next start.
+
+```ts
+@Fqn(FQN)
+@Lazy()
+@Scheduler({ pattern: '0 3 * * *', timeoutMs: 600_000 })
+export class ReportScheduler extends BaseScheduler { ... }
+```
+
+**What it brings.**
+
+- One declaration, on the class, as for an eager job; no unit and no `scheduler.lazy` to keep in
+  step.
+- A broken pattern in the record still stops the start, before anything is imported.
+- A forgotten `leyyo gen` is named at the first load, not discovered when the job runs at the old
+  hour.
+
+**scheduler-u266** scheduler-t264, scheduler-t265
+
+**scheduler-e267** scheduler-t265 — a job marked `@Lazy()` but loaded at start (`LEYYO_LAZY=off`, an early import) is mounted from its class as an eager job, and its record is only compared with it
+
+**scheduler-e268** scheduler-t265 — a job marked `@Lazy()` and declared with `scheduler.lazy` too fails the start with `leyyo.scheduler.duplicate-job`
+
 ## Jobs run by a platform cron, without a timer (2026-11-27)
 
 **Situation.** A service runs where no process stays up (an edge isolate, a function); the platform

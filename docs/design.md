@@ -418,7 +418,7 @@ must run for the job to be known. A lazy job is known by the FQN of its class an
 a unit of `@leyyo/core` (`defineUnit`, `catalog.resolve`) only when it is due.
 
 - **The API: a scheduler-side declaration.** `scheduler.lazy(fqn, options)`, where `options` are
-  the options of `@Scheduler` plus `preloadMs`; the class has `@Fqn(fqn)` and `@Scheduler()`
+  the options of `@Scheduler` (`preloadMs` among them, used by a lazy job only); the class has `@Fqn(fqn)` and `@Scheduler()`
   without options. It is the job's one declaration (one source): a class that declares options too
   is refused (`leyyo.scheduler.lazy-declared-twice`). The other way, a declaration on the unit's
   entry, was left: core's entries are `() => import(...)` and know no scheduler; carrying the
@@ -456,6 +456,29 @@ a unit of `@leyyo/core` (`defineUnit`, `catalog.resolve`) only when it is due.
   job of `@Scheduler` that declares nothing, compiled once), and keeps the claim, the preload and
   what a failed load does to a run.
 - A unit loads as a whole, so a job that should load alone has a unit of its own.
+- **`@Lazy()` and its record** (built 2026-11-27, leyyo/common-mono common-1475). A job may keep
+  its options on `@Scheduler` and be marked `@Lazy()` of `@leyyo/core`; `leyyo gen` writes them
+  into `src/leyyo.lazy.gen.ts` (`lazyRecords.register`, kind `scheduler`), which `main.ts` imports
+  first. At mount the scheduler reads `lazyRecords.of('scheduler')` and mounts each job not loaded
+  through `lazyHost`, importing nothing; on the load it calls `lazyRecords.verify` with the
+  options of the class. A job loaded at start (`LEYYO_LAZY=off`, an early import) is mounted from
+  its class as an eager one and verified there. `preloadMs` is an option of
+  `JobOptions` (`LazyJobOptions` is an alias of it), so the decorator takes it too. Decisions,
+  accepted by the user:
+  - **`scheduler.lazy` stays.** It declares a lazy job without `leyyo gen` (a project without the
+    CLI, a job defined by a library); a job is declared one way, and a record with a
+    `scheduler.lazy` of the same FQN is `leyyo.scheduler.duplicate-job`.
+  - **Literal options only.** The start reads the options from the record, without running the
+    class, so `leyyo gen` reads them from the source as literals; a constant or an expression is
+    a problem of `leyyo gen`, not a guess.
+  - **A hash of the declaration, not of the source.** The record's hash is of its kind and its
+    options (canonical JSON), so editing the body of `run`, a comment or the formatting never
+    makes the record stale; only a change to what the scheduler reads at start does.
+  - **A stale record is a developer warning** (`leyyo.core.lazy.stale.record`, dot case as every
+    warning key, so `@Suppress` and `WarningSettings` take it), not an error: the job was timed by
+    the record at start, so it keeps the recorded options until the next start and its run goes
+    on; the warning says what to run. `leyyo gen --check` in the commit hook and CI catches it
+    before.
 
 ### 5.5 Ticks of a platform cron (decided and built 2026-11-27)
 
