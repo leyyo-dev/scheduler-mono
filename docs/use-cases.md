@@ -468,6 +468,40 @@ export class ReportScheduler extends BaseScheduler { ... }
 
 **scheduler-e268** scheduler-t265 — a job marked `@Lazy()` and declared with `scheduler.lazy` too fails the start with `leyyo.scheduler.duplicate-job`
 
+## A nightly job with a heavy library frees its memory after each run
+
+**Situation.** A nightly job builds a report with a large spreadsheet library. Lazy, it is not
+imported at start, but the pod that ran it once keeps the library in memory until it is restarted:
+every pod that ever claimed the run carries it for a few minutes of work a day. The team does not
+want a Kubernetes CronJob, an image and a yaml for one job.
+
+**In NestJS.** `@Cron` runs on the main thread of a provider loaded at bootstrap; freeing a
+library means a `worker_threads` worker written by hand (its own DI, config, logs and progress
+messages) or a CronJob outside the application.
+
+**What Leyyo offers.** `@Lazy() @Isolated()` on the job. The scheduler times it from its record
+and runs each run in a worker of its own, terminated after the run; the main thread never imports
+the class. The run keeps its `cron` context, its correlation id and log lines, its progress and
+added errors, its timeout, cancel and drain, and its record, as any job's.
+
+```ts
+@Fqn(FQN)
+@Lazy()
+@Isolated()
+@Scheduler({ pattern: '0 3 * * *', timeoutMs: 600_000 })
+export class ReportScheduler extends BaseScheduler { ... }
+```
+
+**What it brings.**
+
+- The library is in memory only while the job runs; the pod returns to its usual size after it.
+- No CronJob, image or yaml: the job stays in the application, declared like its other jobs.
+- A record that no longer fits the class is warned about in the worker
+  (`leyyo.scheduler.isolated.stale.record`), and a record that names the wrong file fails the run
+  instead of running another class.
+
+**scheduler-u271** scheduler-t269, scheduler-t270
+
 ## Jobs run by a platform cron, without a timer (2026-11-27)
 
 **Situation.** A service runs where no process stays up (an edge isolate, a function); the platform

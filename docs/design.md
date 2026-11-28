@@ -479,6 +479,30 @@ a unit of `@leyyo/core` (`defineUnit`, `catalog.resolve`) only when it is due.
     the record at start, so it keeps the recorded options until the next start and its run goes
     on; the warning says what to run. `leyyo gen --check` in the commit hook and CI catches it
     before.
+- **`@Lazy() @Isolated()`** (leyyo/common-mono common-1463, common-1475). A job whose record says
+  `isolated` (with its `url`) is mounted from the record and never loaded on the main thread: every
+  run calls `runIsolated` of `BaseScheduler` in a worker of its own (`isolated.entry(fqn, url)` of
+  the core), which builds the job's `SchedulerContext` from the run's facts, runs `run` in the
+  `cron` context carried over, and is terminated after it. Decisions:
+  - **A worker per run, no pool.** The point is that the job's imports are freed after each run;
+    a pool would keep them. The price (a worker start and the imports, about 70 ms on a build) is
+    small for a job that runs a few times a day.
+  - **The run stays on the main thread.** The claim, the record, the heartbeat, the control and the
+    hooks are the main thread's; the worker only runs `run`. Progress and added errors come back
+    as notices (`isolated.notify`), the result and the error that ended the run as the answer, so
+    the run record is written as for any job. The `SchedulerHost` of the worker does nothing.
+  - **One timeout.** The run's `timeoutMs` is the worker's deadline too; whichever fires first ends
+    the run `timeout`. The signal of the run (a cancel, the timeout, the drain) is the worker's
+    signal, and a worker that ignores it is terminated after one heartbeat, as a job that ignores
+    its signal loses its place.
+  - **The stale check moves into the worker.** The main thread has no class to verify, so the
+    worker compares the class's options with the record's hash and warns
+    `leyyo.scheduler.isolated.stale.record`; the job keeps the recorded options, as a stale lazy
+    job does.
+  - **`preloadMs` is ignored**, since a preload would import the class on the main thread.
+  - **Next to the one job mode, not instead of it.** A CronJob (`@leyyo/scheduler-k8s`) gives the
+    job its own pod and limits; an isolated job needs no cluster object, but shares the pod's
+    limits.
 
 ### 5.5 Ticks of a platform cron (decided and built 2026-11-27)
 
