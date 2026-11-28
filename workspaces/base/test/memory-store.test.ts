@@ -11,7 +11,7 @@ import {
   type RunRecord,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { schedulerStoreSuite } from '@leyyo/scheduler/testing/suite';
+import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
 
 schedulerStoreSuite(4, async () => {
   const store = memorySchedulerStore();

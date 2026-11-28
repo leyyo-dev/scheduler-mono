@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler",
-  "version": "2.0.37",
+  "version": "2.0.38",
   "description": "The scheduler base of the Leyyo platform for Node.js: the scheduler area, @Scheduler jobs, the runner, the store and hook interfaces and the shared provider tests",
   "keywords": [
     "leyyo",
@@ -35,11 +35,6 @@
       "@leyyo/scheduler-mono": "./src/testing/index.ts",
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
-    },
-    "./testing/suite": {
-      "@leyyo/scheduler-mono": "./src/testing/suite/index.ts",
-      "types": "./dist/testing/suite/index.d.ts",
-      "default": "./dist/testing/suite/index.js"
     }
   },
   "files": [
@@ -66,16 +61,11 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.126",
-    "vitest": "^5.0.0",
     "@leyyo/util-retry": "^2.0.0"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.126",
+    "@leyyo/scheduler-testing": "*",
     "@leyyo/util-retry": "^2.0.0"
-  },
-  "peerDependenciesMeta": {
-    "vitest": {
-      "optional": true
-    }
   }
 }

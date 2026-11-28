@@ -2,10 +2,13 @@ import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch } from '@leyyo/core/testing';
 import { DeveloperError } from '@leyyo/core';
-import type { SchedulerOptions, SchedulerProvider } from '../../provider.ts';
-import type { RunRecord } from '../../run.ts';
-import type { SchedulerStore } from '../../store.ts';
-import { schedulerTesting } from '../index.ts';
+import type {
+  RunRecord,
+  SchedulerOptions,
+  SchedulerProvider,
+  SchedulerStore,
+} from '@leyyo/scheduler';
+import { schedulerTesting } from '@leyyo/scheduler/testing';
 
 const wait = (ms: number): Promise<void> =>
   new Promise((resolve) => {

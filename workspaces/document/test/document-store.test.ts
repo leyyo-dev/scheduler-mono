@@ -5,7 +5,7 @@ import { testMatch } from '@leyyo/core/testing';
 import { DocumentChangedError, documents } from '@leyyo/document';
 import { DocumentMemory } from '@leyyo/document/testing';
 import type { RunRecord } from '@leyyo/scheduler';
-import { schedulerStoreSuite } from '@leyyo/scheduler/testing/suite';
+import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
 import { documentSchedulerStore } from '@leyyo/scheduler-document';
 
 afterEach(async () => {

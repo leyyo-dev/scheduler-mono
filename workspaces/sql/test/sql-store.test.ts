@@ -9,7 +9,7 @@ import { SqlSqlite } from '@leyyo/sql-sqlite';
 import { defineUnit, Fqn } from '@leyyo/core';
 import { BaseScheduler, Scheduler, scheduler, type RunRecord } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { schedulerStoreSuite } from '@leyyo/scheduler/testing/suite';
+import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
 import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
 import { testMatch, testTool } from '@leyyo/core/testing';
 

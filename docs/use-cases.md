@@ -376,7 +376,7 @@ or error handling.
 
 **What Leyyo offers.** `@leyyo/scheduler/testing`: `schedulerTesting.run(Job, { payload })` runs a
 job at once through the engine and returns its run record; `ManualSchedulerProvider` makes a job
-due when a test calls `tick(id, at)`; the memory store needs no database, and `schedulerSuite` (of `@leyyo/scheduler/testing/suite`) is
+due when a test calls `tick(id, at)`; the memory store needs no database, and `schedulerSuite` (of `@leyyo/scheduler-testing`) is
 the shared suite every timing provider passes.
 
 ```ts

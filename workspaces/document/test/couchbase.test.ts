@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { DocumentCouchbase } from '@leyyo/document-couchbase';
-import { schedulerStoreSuite } from '@leyyo/scheduler/testing/suite';
+import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
 import { documentSchedulerStore } from '@leyyo/scheduler-document';
 import { testTool } from '@leyyo/core/testing';
 
