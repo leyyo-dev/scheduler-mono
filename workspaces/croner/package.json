@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/scheduler-croner",
-  "version": "2.0.13",
+  "version": "2.0.14",
   "description": "The croner timing provider of the Leyyo scheduler",
   "keywords": [
     "leyyo",
     "scheduler",
     "cron",
     "croner",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"

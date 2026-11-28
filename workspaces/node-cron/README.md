@@ -30,11 +30,14 @@
 🟩 scheduler
 🟩 cron
 🟩 node-cron
+🟩 experimental
 
 🟦 typescript
 
 🟥 x-be-component
 🟥 x-mr-child
+
+Stability: experimental — 0.x, no stability promise yet.
 
 # @leyyo/scheduler-node-cron
 

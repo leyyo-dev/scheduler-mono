@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/scheduler-broker",
-  "version": "2.0.13",
+  "version": "2.0.14",
   "description": "The broker plug of the Leyyo scheduler: run events out and commands in, on a broker of @leyyo/broker",
   "keywords": [
     "leyyo",
     "scheduler",
     "broker",
     "events",
+    "stable",
     "typescript",
     "x-be-component",
     "x-mr-child"

@@ -15,11 +15,14 @@
 🟩 leyyo
 🟩 scheduler
 🟩 cron
+🟩 stable
 
 🟦 typescript
 
 🟥 x-be-component
 🟥 x-mr-child
+
+Stability: stable — follows semantic versioning from 1.0.
 
 # @leyyo/scheduler
 

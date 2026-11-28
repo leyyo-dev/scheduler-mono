@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/scheduler-sql",
-  "version": "2.0.15",
+  "version": "2.0.16",
   "description": "The SQL store of the Leyyo scheduler: one run per scheduled time, the run history and the control, on a connection of @leyyo/sql",
   "keywords": [
     "leyyo",
     "scheduler",
     "sql",
     "database",
+    "stable",
     "typescript",
     "x-be-component",
     "x-mr-child"
