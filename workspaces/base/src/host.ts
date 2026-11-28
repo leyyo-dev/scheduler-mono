@@ -1,4 +1,5 @@
 import {
+  containerOf,
   drainNeeds,
   Injectable,
   isolated,
@@ -44,7 +45,8 @@ export class SchedulerHost {
   }
 
   /**
-   * Mounts the jobs and starts timing them. The host joins the lifecycle whenever the package is
+   * Mounts the jobs of the application this host runs in (those of its container, not every job
+   * of the process) and starts timing them. The host joins the lifecycle whenever the package is
    * imported, so without a job and without a timing provider (`scheduler.isConfigured`) it starts
    * nothing and tells no drain need. In the worker of an isolated job it does nothing.
    */
@@ -54,7 +56,7 @@ export class SchedulerHost {
       // The worker of an isolated job runs that one run; the scheduler is the main thread's.
       return;
     }
-    scheduler.mount();
+    scheduler.mount({ container: containerOf(this) });
     if (!scheduler.isConfigured) {
       return;
     }

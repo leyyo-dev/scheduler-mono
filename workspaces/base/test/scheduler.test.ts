@@ -20,6 +20,7 @@ import {
   RunNotStuckError,
   Scheduler,
   scheduler,
+  SchedulerHost,
   type RunRecord,
   type SchedulerContext,
   type SchedulerHook,
@@ -1387,5 +1388,18 @@ describe('draining and opening', () => {
     testMatch.like(record.result, { aborted: true });
     assert.ok((record.result?.['waitedMs'] as number) < 1_000);
     assert.throws(() => scheduler.trigger(SelfDrainingScheduler), ServiceUnavailableError);
+  });
+});
+
+describe('jobs of the application', () => {
+  test('[scheduler-t278] the lifecycle mounts only the jobs of its application, from its container', async () => {
+    // The other jobs of this file are defined in the process but not in the application; some of
+    // them (a bad pattern, a bad time zone) would fail the mount.
+    const lifecycle = testTool.lifecycle([SchedulerHost, CountScheduler]);
+    onTestFinished(async () => {
+      await lifecycle.stop();
+    });
+    await lifecycle.start();
+    testMatch.same(scheduler.jobs, ['CountScheduler']);
   });
 });

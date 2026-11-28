@@ -7,6 +7,7 @@ import {
   CommonConfig,
   compileHandler,
   config,
+  container as globalContainer,
   DeveloperError,
   HookSet,
   isHookTransport,
@@ -23,6 +24,8 @@ import {
   setupError,
   systemInfo,
   type AnyClass,
+  type CompileOptions,
+  type Container,
   type HandlerPlan,
   type HookTransport,
   type IsolatedTarget,
@@ -471,8 +474,10 @@ export interface SchedulerEngine {
    */
   runCommand(channel: string, data: unknown): Promise<void>;
   /**
-   * Compiles every job (or the given ones) and checks them; the lifecycle does it when the
-   * application gets ready.
+   * Compiles the jobs (`jobs`, or else every `@Scheduler` class of `container`, the global one by
+   * default) and checks them; the lifecycle does it when the application gets ready, with the
+   * container of the application, so an application with its own `classes` times only its own
+   * jobs, and their instances (also of the lazy jobs, once loaded) come from that container.
    * A lazy job (`lazy`) is mounted from its declaration: its pattern is checked and nothing is
    * imported.
    * @throws {DeveloperError} `leyyo.scheduler.duplicate-job`, `leyyo.scheduler.not-a-job`,
@@ -480,7 +485,7 @@ export interface SchedulerEngine {
    * `leyyo.scheduler.invalid-pattern`, `leyyo.scheduler.lazy-without-unit`,
    * `leyyo.scheduler.lazy-declared-twice` and the errors of `compileHandler`.
    */
-  mount(options?: { readonly jobs?: readonly AnyClass[] }): void;
+  mount(options?: { readonly jobs?: readonly AnyClass[]; readonly container?: Container }): void;
   /**
    * Whether the process has a scheduler to start: a job (`@Scheduler`, mounted) or a timing
    * provider (attached with its setup). A process that only imports the package (to read
@@ -656,6 +661,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
   private _isStarted = false;
   /** Whether `mount` ran; a tick mounts the jobs once before. */
   private _isMounted = false;
+  /** The container `mount` was given: the jobs' instances come from it; the global one without. */
+  private _container: Container | undefined;
   private _settings: Settings | undefined;
   private _slots: Slots | undefined;
   private _opened: Promise<void> | undefined;
@@ -712,8 +719,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
     return schedulerCommandRouter.run(this._commands, channel, data);
   }
 
-  mount(options: { readonly jobs?: readonly AnyClass[] } = {}): void {
-    const classes = options.jobs ?? registry.classesBy(schedulerDef);
+  mount(
+    options: { readonly jobs?: readonly AnyClass[]; readonly container?: Container } = {},
+  ): void {
+    this._container = options.container;
+    const classes = options.jobs ?? (options.container ?? globalContainer).classesBy(schedulerDef);
     for (const cls of classes) {
       const id = nameOf(cls);
       if (this._lazy.has(id)) {
@@ -1237,6 +1247,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._isKeepingHistory = false;
     this._isStarted = false;
     this._isMounted = false;
+    this._container = undefined;
   }
 
   /**
@@ -1292,7 +1303,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       id,
       ...this._declare(id, options),
       isLazy: false,
-      eager: { cls, plan: compileHandler(cls, 'run') },
+      eager: { cls, plan: compileHandler(cls, 'run', this._compileOptions()) },
       lazy: undefined,
       isolated: undefined,
     };
@@ -1466,7 +1477,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
     if (job.lazy === undefined) {
       return Promise.reject(new JobNotFoundError({ job: job.id }));
     }
-    return job.lazy.load();
+    // The unit of a lazy job loads into the container of the application, as its instance comes.
+    return job.lazy.load(this._container === undefined ? {} : { container: this._container });
   }
 
   /**
@@ -1497,7 +1509,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
     } else {
       this._checkLazyClass(cls, id);
     }
-    return { cls, plan: compileHandler(cls, 'run') };
+    return { cls, plan: compileHandler(cls, 'run', this._compileOptions()) };
+  }
+
+  /** Where the instance of a job comes from: the container of `mount`, else the global one. */
+  private _compileOptions(): CompileOptions {
+    return this._container === undefined ? {} : { container: this._container };
   }
 
   /**
