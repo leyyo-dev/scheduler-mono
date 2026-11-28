@@ -72,8 +72,8 @@ standard TC39 decorators, `@leyyo/core` imported first.
   rejection reader, `settle(ms)` and the server keys (`envOf`). The base keeps its own
   `FakeTransport` (`test/fake.ts`): its `deliver` answers whether a consumer took the command, it
   lists the stopped channels and its consume mode defaults to `shared`.
-- Every timing provider runs the shared suite of `@leyyo/scheduler/testing`. The store tests run
-  on the memory store, and the SQL store on SQLite in memory; PostgreSQL only when `SQL_POSTGRES_HOST`
+- Every timing provider runs the shared suite (`schedulerSuite` of `@leyyo/scheduler-testing`, a dev
+  dependency next to Vitest). The store tests (`schedulerStoreSuite`) run on the memory store, and the SQL store on SQLite in memory; PostgreSQL only when `SQL_POSTGRES_HOST`
   is set (with `SQL_POSTGRES_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`; the values of `ly-postgres`
   in the leyyo catalog). The document store runs on the memory store of `@leyyo/document/testing`,
   and on Couchbase only when `DOCUMENT_COUCHBASE_URL` is set (with `DOCUMENT_COUCHBASE_USERNAME`,

@@ -36,15 +36,18 @@ Stability: stable — follows semantic versioning from 1.0.
 
 # @leyyo/scheduler-testing
 
-The shared tests of the scheduler packages, on Vitest: every package built on `@leyyo/scheduler` runs
-them from its own test file against its own connection, so all of them keep the same behaviour.
+The shared tests of the scheduler packages, on Vitest: every timing provider and every store runs
+them from its own test file, so all of them keep the same behaviour.
 
 ```bash
 npm install --save-dev vitest @leyyo/scheduler-testing
 ```
 
 ```ts
-import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
+import { schedulerSuite, schedulerStoreSuite } from '@leyyo/scheduler-testing';
+
+schedulerSuite(2, (options) => CronerProvider.create().scheduler(options).attach());
+schedulerStoreSuite(4, () => openedStore());
 ```
 
 It is a test package: a dev dependency of tests only, never a dependency of production code, so
@@ -53,5 +56,5 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/scheduler/testing`.
 
 ## Exports
 
-- `schedulerStoreSuite`
-- `schedulerSuite`
+- `schedulerSuite`: the behaviour every timing provider must have.
+- `schedulerStoreSuite`: the behaviour every store must have; the factory gives a new, opened and empty store for each test.

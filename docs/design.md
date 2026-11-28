@@ -872,7 +872,9 @@ own fits in without changing this repository:
 | a client of a service's control    | a `@Remote` extending `SchedulerApi`                                                       | —                     |
 | commands from another broker topic | publish `TriggerJobCommand`, ... on `SCHEDULER_TOPICS`                                     | —                     |
 
-The test suites live in `@leyyo/scheduler/testing`. Packages written outside Leyyo are named
+The test suites (`schedulerSuite`, `schedulerStoreSuite`) live in `@leyyo/scheduler-testing`, a
+test-only package (a dev dependency, with Vitest); the memory store stays in
+`@leyyo/scheduler/testing`. Packages written outside Leyyo are named
 `leyyo-scheduler-<tech>` (`prv.3.4`).
 
 ## 13. Not in this repository
