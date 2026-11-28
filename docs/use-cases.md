@@ -540,6 +540,35 @@ await scheduledRounds.run({
 
 **scheduler-e277** scheduler-t274, scheduler-t275 — a stop while a beat's takeover or a run's heartbeat write is still on its way: both are deferred work, so the stop waits for them before the store closes
 
+## The jobs of the application, not of the process (2026-11-28)
+
+**Situation.** A test starts an application with its own `classes`: the scheduler host and one
+job. The test file also defines jobs with a bad pattern or a bad time zone, for other tests.
+Mounting every job of the process would fail the start, or time a job the application never
+listed.
+
+**In NestJS.** A `@Cron` method runs when its provider is part of a module the application
+imports; the module graph decides.
+
+**What Leyyo offers.** `SchedulerHost` mounts the `@Scheduler` classes of its application's
+container (`containerOf(this)`), and takes their instances, lazy jobs' included, from it, as the
+HTTP server and the broker listeners do. `scheduler.mount({ container })` and
+`scheduler.mount({ jobs })` choose the same way by hand; `scheduler.mount()` takes the global
+container.
+
+```ts
+const lifecycle = testTool.lifecycle([SchedulerHost, CountScheduler]);
+await lifecycle.start();
+scheduler.jobs; // ['CountScheduler']
+```
+
+**What it brings.**
+
+- Two applications, or two tests, in one process time only their own jobs.
+- The overrides of a test container reach the jobs' instances.
+
+**scheduler-u279** scheduler-t278
+
 ## At parity with NestJS
 
 - `@Scheduler` with a cron pattern and a time zone, timed in the process by croner

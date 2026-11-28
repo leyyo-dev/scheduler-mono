@@ -317,8 +317,11 @@ interface SchedulerProgress {
 
 `SchedulerHost` (`@Injectable`) puts the scheduler into the lifecycle, like `HttpServerHost`:
 
-- `@OnReady`: finds the `@Scheduler` classes, checks them (section 5.2), compiles their `run` once
-  (`compileHandler`), gives them to the provider and starts it; runs the `shouldRunOnStart` jobs.
+- `@OnReady`: finds the `@Scheduler` classes of its application's container
+  (`scheduler.mount({ container: containerOf(this) })`, common-156; without a container the global
+  one), checks them (section 5.2), compiles their `run` once
+  (`compileHandler`, with that container, so the instances come from it; a lazy job's unit loads
+  into it too), gives them to the provider and starts it; runs the `shouldRunOnStart` jobs.
 - A process that imports the package without setting up a scheduler (no `@Scheduler` job and no
   timing provider; e.g. a server that only reads `SCHEDULER_COMMAND_CHANNELS` and the command
   types) starts nothing. The host is `@Injectable` with lifecycle hooks, so the lifecycle creates it
