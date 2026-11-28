@@ -6,7 +6,7 @@ import { documentSchedulerStore } from '@leyyo/scheduler-document';
 import { testTool } from '@leyyo/core/testing';
 
 // Runs when DOCUMENT_COUCHBASE_URL is set, with the other DOCUMENT_COUCHBASE_* keys of the driver
-// (dsr.7.1; the values of my-couchbase in the Docker catalog). One connection for the file; the run
+// (dsr.7.1; the values of ly-couchbase in the leyyo catalog). One connection for the file; the run
 // makes two collections of its own (the store adds their indexes), empties them before each test
 // and drops them at the end.
 const env = testTool.envOf('DOCUMENT_COUCHBASE');

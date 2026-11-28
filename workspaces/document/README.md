@@ -82,5 +82,5 @@ every use; each store it gives is prepared (collections and indexes, when asked)
 
 The tests run the shared store suite on the memory store of `@leyyo/document/testing`, and on
 Couchbase when `DOCUMENT_COUCHBASE_URL` is set, with the other keys of the driver
-(`DOCUMENT_COUCHBASE_USERNAME`, `_PASSWORD`, `_BUCKET`; the values of `my-couchbase` in the Docker
-catalog).
+(`DOCUMENT_COUCHBASE_USERNAME`, `_PASSWORD`, `_BUCKET`; the values of `ly-couchbase` in the leyyo
+catalog, with `DOCUMENT_COUCHBASE_URL=couchbase://127.0.0.1:41210?network=external`).

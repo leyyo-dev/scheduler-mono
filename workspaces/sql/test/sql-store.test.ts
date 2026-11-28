@@ -47,7 +47,7 @@ const postgres = async (host: string): Promise<SqlPostgres> => {
   const db = SqlPostgres.create(`scheduler-pg-${String(count)}`)
     .configure({
       host,
-      port: Number(env['port'] ?? 5432),
+      port: Number(env['port'] ?? 35432),
       database: env['database'] ?? 'leyyo_test',
       user: env['user'] ?? '',
       password: env['password'],
