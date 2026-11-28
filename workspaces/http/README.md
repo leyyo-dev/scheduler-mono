@@ -99,7 +99,8 @@ client that goes away is let go at once, also while no event comes; one that fal
 `maxQueuedEvents` (1 000) behind is ended and connects again. The store is read only while a
 client listens, never keeps the process alive, and stops with the streams when the scheduler
 drains; a read that comes while the last one still runs is skipped, so a slow store never stacks
-reads.
+reads. The reads run on `backgroundWork.every` of `@leyyo/core` and are not deferred work: the stop
+of the application does not wait for them.
 
 A pod keeps at most `maxEventStreams` streams open (100;
 `httpSchedulerApi({ authorize, maxEventStreams: 200 })`), so many panels, or a client that

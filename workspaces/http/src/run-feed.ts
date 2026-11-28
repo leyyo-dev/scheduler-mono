@@ -1,4 +1,4 @@
-import { logger, systemInfo } from '@leyyo/core';
+import { backgroundWork, logger, systemInfo, type StopWork } from '@leyyo/core';
 import { scheduler, type RunRecord } from '@leyyo/scheduler';
 import { EventStreamLimitError } from './event-stream-limit.error.ts';
 import type { SchedulerRunEventType } from './scheduler-run-event-type.ts';
@@ -75,13 +75,11 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
   private _pollMs = 2_000;
   private _maxQueued = MAX_QUEUED;
   private _maxStreams = MAX_STREAMS;
-  /** A read of the store is under way; a tick that comes meanwhile is skipped. */
-  private _isPolling = false;
   private _sequence = 0;
   private _kept: SchedulerRunEvent[] = [];
   private _seen = new Map<string, string>();
   private readonly _streams = new Set<Stream>();
-  private _timer: ReturnType<typeof setInterval> | undefined;
+  private _stopPoll: StopWork | undefined;
 
   configure(options: SchedulerRunFeedOptions): void {
     this._pollMs = options.eventPollMs ?? 2_000;
@@ -186,7 +184,6 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
     this._pollMs = 2_000;
     this._maxQueued = MAX_QUEUED;
     this._maxStreams = MAX_STREAMS;
-    this._isPolling = false;
     this._sequence = 0;
     this._kept = [];
     this._seen = new Map();
@@ -257,26 +254,22 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
 
   /** Reads the newest run of every job from the store while a client listens. */
   private _startPolling(): void {
-    if (this._timer !== undefined) {
+    if (this._stopPoll !== undefined) {
       return;
     }
-    this._timer = setInterval(() => {
-      // A slow store never stacks reads: the tick that comes while one runs is skipped.
-      if (this._isPolling) {
-        return;
-      }
-      this._isPolling = true;
-      void this._poll().finally(() => {
-        this._isPolling = false;
-      });
-    }, this._pollMs);
-    // Reading for clients never keeps the process alive.
-    this._timer.unref();
+    // A slow store never stacks reads: `every` skips the tick that comes while one runs. Reading
+    // for clients never keeps the process alive, and a stop has nothing to wait for in it, so the
+    // reads are not counted as pending work.
+    this._stopPoll = backgroundWork.every(
+      'leyyo.scheduler.http.SchedulerRunFeed.poll',
+      this._pollMs,
+      () => this._poll(),
+    );
   }
 
   private _stopPolling(): void {
-    clearInterval(this._timer);
-    this._timer = undefined;
+    this._stopPoll?.();
+    this._stopPoll = undefined;
   }
 
   private async _poll(): Promise<void> {

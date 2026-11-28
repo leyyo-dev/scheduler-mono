@@ -1,12 +1,20 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { defineUnit, Fqn, logger, type AnyClass } from '@leyyo/core';
+import {
+  backgroundWork,
+  defineUnit,
+  Fqn,
+  logger,
+  scheduledRounds,
+  type AnyClass,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
   memorySchedulerStore,
   Scheduler,
   scheduler,
+  SchedulerHost,
   type RunRecord,
   type SchedulerContext,
   type SchedulerHook,
@@ -96,6 +104,8 @@ const AT_3_UTC = new Date('2026-11-27T03:00:00Z');
 afterEach(() => {
   ran.length = 0;
   schedulerTesting.reset();
+  scheduledRounds.$testReset();
+  backgroundWork.$testReset();
   logger.$testReset();
 });
 
@@ -251,6 +261,99 @@ describe('a lazy job at a tick', () => {
     testMatch.same(taken.records, []);
     assert.equal(other.loads, 0);
     testMatch.like(await scheduler.state(other.fqn), { isLazy: true, isLoaded: false });
+  });
+});
+
+describe('the scheduled entry point and the background work', () => {
+  test('[scheduler-t273] the host hangs runTick on scheduledRounds at bootstrap and takes it off at shutdown', async () => {
+    attach();
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    const host = new SchedulerHost();
+    host.schedule();
+    host.schedule();
+    testMatch.same(scheduledRounds.names, ['leyyo.scheduler']);
+    const report = await scheduledRounds.run({ at: new Date('2026-11-27T03:00:12Z') });
+    assert.equal(report.isOk, true);
+    testMatch.like(
+      report.rounds.find((r) => r.name === 'leyyo.scheduler'),
+      { isOk: true },
+    );
+    testMatch.same(ran, ['Nightly@2026-11-27T03:00:00.000Z']);
+    host.unschedule();
+    testMatch.same(scheduledRounds.names, []);
+  });
+
+  test('[scheduler-t274] the takeover a beat starts is pending work until it ends', async () => {
+    const store = podStore();
+    await store.update(deadRun('TakeoverScheduler', 'dead-2'));
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let lists = 0;
+    const slow = new Proxy(store, {
+      get: (target, key: keyof SchedulerStore) =>
+        key === 'listRuns'
+          ? async (...args: Parameters<SchedulerStore['listRuns']>) => {
+              lists++;
+              await gate;
+              return target.listRuns(...args);
+            }
+          : (Reflect.get(target, key) as unknown),
+    });
+    ManualSchedulerProvider.create().scheduler({ store: slow, heartbeatMs: 30 }).attach();
+    scheduler.mount({ jobs: [TakeoverScheduler] });
+    await scheduler.start();
+    await testTool.until(() => lists > 0);
+    assert.ok(backgroundWork.pending >= 1);
+    release();
+    await backgroundWork.settle();
+    await testTool.until(() => ran.includes('Takeover:takeover'));
+    await scheduler.drain();
+  });
+
+  test('[scheduler-t275] a heartbeat on its way to the store is pending work', async () => {
+    const store = memorySchedulerStore();
+    let holdUpdates = false;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = 0;
+    const slow = new Proxy(store, {
+      get: (target, key: keyof SchedulerStore) =>
+        key === 'update'
+          ? async (record: RunRecord) => {
+              if (holdUpdates) {
+                held++;
+                await gate;
+              }
+              return target.update(record);
+            }
+          : (Reflect.get(target, key) as unknown),
+    });
+    ManualSchedulerProvider.create().scheduler({ store: slow, heartbeatMs: 30 }).attach();
+    let finish: () => void = () => undefined;
+    const busy = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    @Scheduler()
+    class BusyBeatScheduler extends BaseScheduler {
+      override async run(): Promise<{ ok: boolean }> {
+        holdUpdates = true;
+        await busy;
+        return { ok: true };
+      }
+    }
+    const run = scheduler.trigger(BusyBeatScheduler);
+    await testTool.until(() => held > 0);
+    assert.ok(backgroundWork.pending >= 1);
+    holdUpdates = false;
+    release();
+    finish();
+    assert.equal((await run.finished).status, 'success');
+    await backgroundWork.settle();
+    assert.equal(backgroundWork.pending, 0);
   });
 });
 

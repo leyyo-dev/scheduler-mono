@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   asl,
+  backgroundWork,
   callHandler,
   BaseError,
   CommonConfig,
@@ -27,6 +28,7 @@ import {
   type IsolatedTarget,
   type LazyHost,
   type LazyRecord,
+  type StopWork,
   testResets,
 } from '@leyyo/core';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
@@ -272,8 +274,8 @@ interface ActiveRun {
   inFlight: number;
   /** The last `running` record: what the heartbeat writes while the final record is retried. */
   alive?: RunRecord;
-  /** Closes the run when its job ignores the aborted signal (`_end`). */
-  grace?: NodeJS.Timeout;
+  /** Closes the run when its job ignores the aborted signal (`_end`); cancels that close. */
+  grace?: StopWork;
   /** When the store last took a write of the run (its claim, then every heartbeat), in epoch ms. */
   lastBeatAt: number;
 }
@@ -633,7 +635,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
   /** The lazy jobs declared (`lazy`), by FQN; mounted with the others. */
   private readonly _lazy = new Map<string, LazyJob>();
   /** The preload timers of the lazy jobs, by FQN. */
-  private readonly _preloads = new Map<string, NodeJS.Timeout>();
+  private readonly _preloads = new Map<string, StopWork>();
   private readonly _active = new Set<ActiveRun>();
   /** The run whose job is running in the current async context. */
   private readonly _ownRun = new AsyncLocalStorage<ActiveRun>();
@@ -649,7 +651,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
   private readonly _extensionOpenings = new Map<SchedulerExtension, ExtensionOpening>();
   /** The closes of extensions still going: a new opening waits for them. */
   private readonly _extensionClosings = new Map<SchedulerExtension, Promise<void>>();
-  private _beat: NodeJS.Timeout | undefined;
+  private _stopBeat: StopWork | undefined;
   private _isKeepingHistory = false;
   private _isStarted = false;
   /** Whether `mount` ran; a tick mounts the jobs once before. */
@@ -802,11 +804,18 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._checkMisfire();
     this._isStarted = true;
     this._announce();
-    this._beat = setInterval(() => {
-      void this._takeOver();
-      this._emitBeat();
-    }, this._getSettings().heartbeatMs);
-    this._beat.unref();
+    this._stopBeat = backgroundWork.every(
+      'leyyo.scheduler.Scheduler.beat',
+      this._getSettings().heartbeatMs,
+      () => {
+        const takeover = this._takeOver();
+        this._emitBeat();
+        // Counted as pending work, so the stop waits for a takeover still reading or claiming
+        // before the shutdown hooks close the store; the loop logs a failure.
+        backgroundWork.defer(takeover.catch(() => undefined));
+        return takeover;
+      },
+    );
     for (const transport of this._hooks.$leyyo.transports) {
       await this._consume(transport);
     }
@@ -902,7 +911,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
       return;
     }
     this._provider?.stop();
-    clearInterval(this._beat);
+    this._stopBeat?.();
+    this._stopBeat = undefined;
     this._clearPreloads();
     // The runs are aborted first: they end while the channels and the extensions stop.
     const active = [...this._active];
@@ -1115,7 +1125,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     // A job that ignores its signal would keep its place, its heartbeat and the lock of its job
     // for the life of the pod: after one beat of grace the run is closed without it.
     const graceMs = this._getSettings().heartbeatMs;
-    run.grace = setTimeout(() => {
+    run.grace = backgroundWork.retryLater('leyyo.scheduler.Scheduler.grace', graceMs, () => {
       if (run.isClosed) {
         return;
       }
@@ -1126,9 +1136,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
         graceMs,
         fix: 'Pass ctx.signal to the calls of the job, or check ctx.signal.aborted between its steps, and return when it is aborted.',
       });
-      void this._close(run, ending, run.ctx);
-    }, graceMs);
-    run.grace.unref();
+      const closing = this._close(run, ending, run.ctx);
+      // Counted as pending work: the stop waits for the record's final write before the
+      // shutdown hooks close the store; the retry logs a failure.
+      backgroundWork.defer(closing.catch(() => undefined));
+      return closing;
+    });
   }
 
   async clear(runId: string): Promise<RunRecord> {
@@ -1219,8 +1232,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._stoppers = [];
     this._extensionOpenings.clear();
     this._extensionClosings.clear();
-    clearInterval(this._beat);
-    this._beat = undefined;
+    this._stopBeat?.();
+    this._stopBeat = undefined;
     this._isKeepingHistory = false;
     this._isStarted = false;
     this._isMounted = false;
@@ -1510,28 +1523,29 @@ class SchedulerEngineImpl implements SchedulerEngine {
       return;
     }
     const loadAt = next.getTime() - preloadMs;
-    const timer = setTimeout(
+    // Not counted as pending work: a stop has nothing to wait for in a module still loading.
+    const stop = backgroundWork.retryLater(
+      'leyyo.scheduler.Scheduler.preload',
+      Math.min(MAX_TIMER_MS, Math.max(0, loadAt - Date.now())),
       () => {
         this._preloads.delete(job.id);
         if (Date.now() < loadAt) {
           // A wait longer than a Node.js timer: planned again from here.
           this._planPreload(job, after);
-          return;
+          return undefined;
         }
-        this._load(job).catch((e: unknown) => {
+        return this._load(job).catch((e: unknown) => {
           log.warn('lazy job not preloaded; its run loads it', e, { job: job.id });
           this._planPreload(job, next);
         });
       },
-      Math.min(MAX_TIMER_MS, Math.max(0, loadAt - Date.now())),
     );
-    timer.unref();
-    this._preloads.set(job.id, timer);
+    this._preloads.set(job.id, stop);
   }
 
   private _clearPreloads(): void {
-    for (const timer of this._preloads.values()) {
-      clearTimeout(timer);
+    for (const stop of this._preloads.values()) {
+      stop();
     }
     this._preloads.clear();
   }
@@ -2509,6 +2523,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
       lastBeatAt: Date.now(),
     };
     this._active.add(run);
+    // A timer of the run's own, not `backgroundWork.every`: it beats while the run goes on, also
+    // inside the invocation of a platform cron on an edge isolate, where a loop of `every` would
+    // wait for the next tick and other pods would take the run over as dead. Its writes are
+    // counted as pending work (`_heartbeat`).
     run.heartbeat = setInterval(() => {
       this._heartbeat(run);
     }, settings.heartbeatMs);
@@ -2528,13 +2546,16 @@ class SchedulerEngineImpl implements SchedulerEngine {
         runId: base.runId,
         timeoutMs,
       });
-      void this._end(run, { status: 'timeout', error: runErrorOf(error, undefined) }, error).then(
-        () => {
-          if (shouldCloseAtEnding) {
-            // The process of one job exits now: its record is final, the job dies with it.
-            resolveDone(run.record);
-          }
-        },
+      // Counted as pending work: the stop waits for the record written at the timeout.
+      backgroundWork.defer(
+        this._end(run, { status: 'timeout', error: runErrorOf(error, undefined) }, error).then(
+          () => {
+            if (shouldCloseAtEnding) {
+              // The process of one job exits now: its record is final, the job dies with it.
+              resolveDone(run.record);
+            }
+          },
+        ),
       );
     };
     if (timeoutMs !== undefined) {
@@ -2563,7 +2584,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       .run(run, invoke)
       .then(async (result) => {
         clearTimeout(timeout);
-        clearTimeout(run.grace);
+        run.grace?.();
         if (run.isClosed) {
           log.info('run ended after its record was closed', {
             job: job.id,
@@ -2730,7 +2751,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       return;
     }
     run.isClosed = true;
-    clearTimeout(run.grace);
+    run.grace?.();
     run.alive = run.record;
     this._active.delete(run);
     this._slots?.give();
@@ -2847,6 +2868,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
       .finally(() => {
         run.beat = undefined;
       });
+    // The stop waits for a heartbeat on its way before the shutdown hooks close the store.
+    backgroundWork.defer(run.beat);
   }
 
   /**

@@ -508,7 +508,23 @@ a unit of `@leyyo/core` (`defineUnit`, `catalog.resolve`) only when it is due.
 
 leyyo/common-mono `docs/edge.md` E11: where no process keeps a timer, a platform cron calls the
 application; `scheduler.runTick(at, cron?)` runs what is due then. The core "scheduled" entry point
-(common-215, not built) is meant to call it, next to `EntityLoop.tick` and `delayedJobs.tick`.
+calls it: `SchedulerHost` adds the round `leyyo.scheduler` to `scheduledRounds` at `@OnBootstrap`
+and removes it at `@OnShutdown` (common-1549, 2026-11-28), next to `leyyo.delayed`,
+`leyyo.webhook` and `leyyo.entity.loops`.
+
+- **The round is added always**, not only without a timing provider: it runs only when a platform
+  calls `scheduledRounds.run`, a minute a timer ran already has the same run id and claim, and a
+  process without jobs makes a tick a no-op. It is asked of the rounds by name, not kept in a flag,
+  since a test may reset the rounds of core; the worker of an isolated job adds none.
+- **The beat and the stop**: the beat runs on `backgroundWork.every`; its takeover, a run's
+  heartbeat write and the grace close of a run that ignores its signal are deferred
+  (`backgroundWork.defer`), so `lifecycle.stop()` waits for them before the shutdown hooks close
+  the store. The preloads of lazy jobs run on `backgroundWork.retryLater` and are not deferred: a
+  stop has nothing to wait for in a module still loading; nor are the polls of the run feed of
+  `@leyyo/scheduler-http`.
+- **The run heartbeat stays a plain timer**: it lives while its run does and must beat inside the
+  invocation of a platform cron on an edge isolate, where a loop of `backgroundWork.every` waits
+  for the next tick and other pods would take the run over as dead.
 
 - **A pure matcher on the provider**: the optional `matches(pattern, timezone, at)` of
   `SchedulerProvider`, like `lastDue` and `nextDue` (croner's `match`, node-cron's task `match`, the

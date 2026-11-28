@@ -510,12 +510,17 @@ calls it once a minute and the nightly report must still run at 03:00 in its own
 **In NestJS.** `@nestjs/schedule` needs a running process with timers; on a platform cron the team
 writes a handler that decides which jobs are due and has no claim, control or record.
 
-**What Leyyo offers.** The scheduled handler calls `scheduler.runTick(at, cron?)`: the timing
-provider's pure matcher picks the jobs due at that minute, each in its time zone, and every one runs
-as a timed run would.
+**What Leyyo offers.** The round `leyyo.scheduler` of `scheduledRounds` (`@leyyo/core`), added by
+`SchedulerHost`, calls `scheduler.runTick(at, cron?)` at every tick: the timing provider's pure
+matcher picks the jobs due at that minute, each in its time zone, and every one runs as a timed run
+would. The scheduled handler calls only `scheduledRounds.run`.
 
 ```ts
-ctx.waitUntil(scheduler.runTick(new Date(event.scheduledTime), event.cron));
+await scheduledRounds.run({
+  at: new Date(controller.scheduledTime),
+  cron: controller.cron,
+  waitUntil: ctx.waitUntil.bind(ctx),
+});
 ```
 
 **What it brings.**
@@ -530,6 +535,10 @@ ctx.waitUntil(scheduler.runTick(new Date(event.scheduledTime), event.cron));
 **scheduler-e257** scheduler-t254 — a provider that cannot match patterns (the Kubernetes CronJob one): only the pattern that fired runs, and a tick without it is refused instead of running nothing silently
 
 **scheduler-d258** scheduler-t254 — taking `cron` as a filter or comparing it with a job's pattern when a matcher exists: the platform's trigger is in its own time zone, so a job of another zone would run at the wrong hour, and a job without its own trigger would never run
+
+**scheduler-d276** scheduler-t273 — adding the round only when no timing provider times jobs: the round runs only when a platform calls it, and a minute a timer ran already has the same run id and claim, so adding it always costs nothing and needs no setting
+
+**scheduler-e277** scheduler-t274, scheduler-t275 — a stop while a beat's takeover or a run's heartbeat write is still on its way: both are deferred work, so the stop waits for them before the store closes
 
 ## At parity with NestJS
 
