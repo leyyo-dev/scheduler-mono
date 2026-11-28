@@ -5,9 +5,12 @@ import {
   DeveloperError,
   Input,
   RawOutput,
+  registry,
   stereotypes,
+  type AnyClass,
   type BaseError,
 } from '@leyyo/core';
+import { isolatedJobRunner, type IsolatedRunAnswer, type IsolatedRunData } from './isolated-run.ts';
 import { DeliveryItems, type Delivery } from './delivery.ts';
 import { ErrorModeItems, type ErrorMode } from './error-mode.ts';
 import { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
@@ -258,5 +261,16 @@ export class BaseScheduler<R extends SchedulerResult = SchedulerResult, P = unde
         fix: `class ${this.constructor.name} extends BaseScheduler {\n  override async run(ctx: SchedulerContext) {\n    return {};\n  }\n}`,
       },
     );
+  }
+
+  /**
+   * Runs `run` in the isolated worker of a job of `@Lazy() @Isolated()`: the scheduler calls it
+   * through `isolated.entry(fqn, url)` with the run's facts; never override or call it.
+   * @internal
+   */
+  runIsolated(data: IsolatedRunData): Promise<IsolatedRunAnswer> {
+    const cls = this.constructor as AnyClass;
+    const [host] = registry.decoratorsOf(cls, { def: schedulerDef });
+    return isolatedJobRunner.run(cls, data, host?.options ?? {});
   }
 }

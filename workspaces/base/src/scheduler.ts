@@ -9,6 +9,9 @@ import {
   DeveloperError,
   HookSet,
   isHookTransport,
+  isolated,
+  IsolatedTimeoutError,
+  IsolatedWorkerError,
   lazyHost,
   lazyRecords,
   logger,
@@ -21,6 +24,7 @@ import {
   type AnyClass,
   type HandlerPlan,
   type HookTransport,
+  type IsolatedTarget,
   type LazyHost,
   type LazyRecord,
   testResets,
@@ -41,6 +45,7 @@ import { RunNotFoundError } from './run-not-found.error.ts';
 import { RunNotStuckError } from './run-not-stuck.error.ts';
 import { RunTimeoutError } from './run-timeout.error.ts';
 import { cronCall } from './cron-call.ctx.ts';
+import { isolatedJobRunner, type IsolatedRunData, type IsolatedRunNotice } from './isolated-run.ts';
 import {
   BaseScheduler,
   checkJobOptions,
@@ -157,8 +162,16 @@ export interface JobState {
    * imported when a run of it is claimed.
    */
   readonly isLazy: boolean;
-  /** Whether its class is loaded in this process; always `true` for a job that is not lazy. */
+  /**
+   * Whether its class is loaded in this process; always `true` for a job that is not lazy, and
+   * `false` for an isolated one, whose class only its workers load.
+   */
   readonly isLoaded: boolean;
+  /**
+   * Isolated: marked `@Lazy() @Isolated()`; each run imports its class in a worker thread of its
+   * own, terminated after the run, so the process never keeps the class or its imports.
+   */
+  readonly isIsolated: boolean;
   /** The newest run, from the store. */
   readonly last?: RunRecord;
 }
@@ -168,6 +181,10 @@ export interface RunList {
   readonly items: readonly RunRecord[];
   readonly pagination: { readonly limit: number; readonly offset: number; readonly total: number };
 }
+
+/** How the `run` of a job ended, in this process or in its isolated worker. */
+type RunOutcome =
+  { readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly error: BaseError };
 
 /** The class of a job and its compiled `run`. */
 interface LoadedJob {
@@ -195,6 +212,11 @@ interface MountedJob extends JobDeclared {
    * runs sharing the load, and forgets a failed load, so the next run tries again.
    */
   readonly lazy: LazyHost<LoadedJob> | undefined;
+  /**
+   * The class of a job of `@Lazy() @Isolated()` (its record says `isolated`): every run goes to a
+   * worker (`isolated.entry`), and this process never imports the class.
+   */
+  readonly isolated: IsolatedTarget | undefined;
 }
 
 /** A lazy job declared with `scheduler.lazy`, mounted with the others. */
@@ -1152,6 +1174,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       changes: control.changes ?? [],
       isLazy: job.isLazy,
       isLoaded: this._loadedOf(job) !== undefined,
+      isIsolated: job.isolated !== undefined,
       ...(job.options.description === undefined ? {} : { description: job.options.description }),
       ...(job.pattern === undefined ? {} : { pattern: job.pattern }),
       ...(control.pause === undefined ? {} : { pause: control.pause }),
@@ -1258,6 +1281,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       isLazy: false,
       eager: { cls, plan: compileHandler(cls, 'run') },
       lazy: undefined,
+      isolated: undefined,
     };
   }
 
@@ -1283,13 +1307,15 @@ class SchedulerEngineImpl implements SchedulerEngine {
       isLazy: true,
       eager: undefined,
       lazy: declared.host,
+      isolated: undefined,
     };
   }
 
   /**
    * Mounts a job of `@Lazy()` from its record (`src/leyyo.lazy.gen.ts` of `leyyo gen`), importing
    * nothing: the options of its `@Scheduler` as the record keeps them, checked as the class's would
-   * be. Its class is checked against the record once it is loaded.
+   * be. Its class is checked against the record once it is loaded; the class of an isolated record
+   * (`@Isolated()`) is never loaded here, each run imports it in a worker.
    * @throws {DeveloperError} `leyyo.scheduler.duplicate-job` when `scheduler.lazy` declares it too;
    * `leyyo.scheduler.invalid-job`, `leyyo.scheduler.invalid-timezone`.
    */
@@ -1313,6 +1339,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
       isLazy: true,
       eager: undefined,
       lazy: host,
+      // The core registers an isolated record only with its URL.
+      isolated:
+        record.isolated === true && record.url !== undefined
+          ? { fqn: record.fqn, url: record.url }
+          : undefined,
     };
   }
 
@@ -1465,6 +1496,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const preloadMs = job.options.preloadMs ?? 0;
     if (
       !job.isLazy ||
+      job.isolated !== undefined ||
       !job.isEnabled ||
       job.pattern === undefined ||
       preloadMs === 0 ||
@@ -2152,10 +2184,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
       this._slots?.give();
       return this._notStarted(base);
     }
-    // A lazy job is imported here, on the pod that claimed the run, and only once.
-    let loaded: LoadedJob;
+    // A lazy job is imported here, on the pod that claimed the run, and only once; an isolated
+    // one never here, its worker imports it.
+    let loaded: LoadedJob | undefined;
     try {
-      loaded = await this._load(job);
+      loaded = job.isolated === undefined ? await this._load(job) : undefined;
     } catch (e) {
       this._slots?.give();
       return this._loadFailed(base, e);
@@ -2452,7 +2485,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
 
   private _execute(
     job: MountedJob,
-    loaded: LoadedJob,
+    loaded: LoadedJob | undefined,
     base: RunRecord,
     previous: PreviousRun | undefined,
     shouldCloseAtEnding: boolean,
@@ -2482,42 +2515,52 @@ class SchedulerEngineImpl implements SchedulerEngine {
     run.heartbeat.unref();
     let timeout: NodeJS.Timeout | undefined;
     const timeoutMs = job.options.timeoutMs;
+    const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+    /** Ends the run `timeout`: at `timeoutMs`, or at the deadline of its isolated worker. */
+    const onTimeout = (): void => {
+      if (timeoutMs === undefined || run.ending !== undefined || run.isClosed) {
+        return;
+      }
+      clearTimeout(timeout);
+      const error = new RunTimeoutError({ job: job.id, runId: base.runId, timeoutMs });
+      log.warn('run timed out; it keeps its place until its job returns', {
+        job: job.id,
+        runId: base.runId,
+        timeoutMs,
+      });
+      void this._end(run, { status: 'timeout', error: runErrorOf(error, undefined) }, error).then(
+        () => {
+          if (shouldCloseAtEnding) {
+            // The process of one job exits now: its record is final, the job dies with it.
+            resolveDone(run.record);
+          }
+        },
+      );
+    };
     if (timeoutMs !== undefined) {
-      timeout = setTimeout(() => {
-        const error = new RunTimeoutError({ job: job.id, runId: base.runId, timeoutMs });
-        log.warn('run timed out; it keeps its place until its job returns', {
-          job: job.id,
-          runId: base.runId,
-          timeoutMs,
-        });
-        void this._end(run, { status: 'timeout', error: runErrorOf(error, undefined) }, error).then(
-          () => {
-            if (shouldCloseAtEnding) {
-              // The process of one job exits now: its record is final, the job dies with it.
-              resolveDone(run.record);
-            }
-          },
-        );
-      }, timeoutMs);
+      timeout = setTimeout(onTimeout, timeoutMs);
       timeout.unref();
     }
+    const setup = (): void => {
+      if (asl.isActive) {
+        asl.setCorrelationId(base.correlationId);
+        // The call fields of the run (`ctx.9`), all or none.
+        cronCall.setAll({
+          job: base.job,
+          runId: base.runId,
+          attempt: 1,
+          scheduledAt: base.scheduledAt.toISOString(),
+        });
+        callHandler.set('source', base.job);
+      }
+    };
+    const invoke = (): Promise<RunOutcome> =>
+      loaded === undefined
+        ? this._invokeIsolated(job, run, base, previous, deadline, setup, onTimeout)
+        : loaded.plan.invoke(ctx, setup);
     // The run is known inside its job, so a drain the job begins never waits for the job itself.
     void this._ownRun
-      .run(run, () =>
-        loaded.plan.invoke(ctx, () => {
-          if (asl.isActive) {
-            asl.setCorrelationId(base.correlationId);
-            // The call fields of the run (`ctx.9`), all or none.
-            cronCall.setAll({
-              job: base.job,
-              runId: base.runId,
-              attempt: 1,
-              scheduledAt: base.scheduledAt.toISOString(),
-            });
-            callHandler.set('source', base.job);
-          }
-        }),
-      )
+      .run(run, invoke)
       .then(async (result) => {
         clearTimeout(timeout);
         clearTimeout(run.grace);
@@ -2570,6 +2613,101 @@ class SchedulerEngineImpl implements SchedulerEngine {
         resolveDone(run.record);
       });
     return run.done;
+  }
+
+  /**
+   * Runs a run of an isolated job in a worker of its own (`isolated.entry(fqn, url)`), from a
+   * `cron` context with the run's correlation id and fields, which the worker takes over: the
+   * run's signal aborts the worker, the deadline of `timeoutMs` goes with it, its progress and the
+   * errors it adds come back as notices. The class is never imported here. A failure before the
+   * job's `run` began (the worker did not start, its module does not export the class) or of the
+   * worker itself is logged here; one of the job was logged in the worker.
+   */
+  private async _invokeIsolated(
+    job: MountedJob,
+    run: ActiveRun,
+    base: RunRecord,
+    previous: PreviousRun | undefined,
+    deadline: number | undefined,
+    setup: () => void,
+    onTimeout: () => void,
+  ): Promise<RunOutcome> {
+    const target = job.isolated;
+    if (target === undefined) {
+      return { ok: false, error: new JobNotFoundError({ job: job.id }) };
+    }
+    const ctx = run.ctx;
+    const data: IsolatedRunData = {
+      job: base.job,
+      runId: base.runId,
+      trigger: base.trigger,
+      scheduledAt: base.scheduledAt,
+      startedAt: base.startedAt,
+      payload: base.payload,
+      isDryRun: base.isDryRun,
+      previous,
+      onError: job.options.onError ?? 'stop',
+      correlationId: base.correlationId,
+      hash: lazyRecords.find(job.id)?.hash,
+    };
+    // An object: the notice handler sets it, which narrowing of a `let` would not see.
+    const state = { isStarted: false };
+    const onNotice = (value: unknown): void => {
+      // The worker sends what `isolatedJobRunner` writes.
+      const notice = value as IsolatedRunNotice;
+      if (notice.type === 'started') {
+        state.isStarted = true;
+      } else if (notice.type === 'progress') {
+        ctx.setProgress(notice.progress);
+      } else {
+        ctx.errors.push(isolatedJobRunner.errorOf(notice));
+        ctx.refs.push(notice.ref);
+      }
+    };
+    try {
+      const answer = await asl.run(
+        'cron',
+        () => {
+          setup();
+          return isolated.entry<BaseScheduler>(target.fqn, target.url).run('runIsolated', [data], {
+            signal: run.controller.signal,
+            ...(deadline === undefined ? {} : { deadline }),
+            // The grace of a job that ignores its signal: then its worker is terminated.
+            abortGraceMs: this._getSettings().heartbeatMs,
+            onNotice,
+          });
+        },
+        { correlationId: base.correlationId },
+      );
+      if (answer.ok) {
+        return { ok: true, body: answer.body };
+      }
+      // The notice of the added error came before the answer, on the same port.
+      const added: BaseError | undefined = ctx.errors[answer.added];
+      return {
+        ok: false,
+        error:
+          added ??
+          new DeveloperError(
+            'leyyo.scheduler.isolated-error-lost',
+            'The error that ended an isolated run did not reach the main thread',
+            { job: job.id, runId: base.runId, index: answer.added },
+          ),
+      };
+    } catch (e) {
+      const error = BaseError.cast(e);
+      if (e instanceof IsolatedTimeoutError) {
+        // The worker's deadline came before the run's own timer: the run ends `timeout` alike.
+        onTimeout();
+      } else if (!state.isStarted || e instanceof IsolatedWorkerError) {
+        log.error('isolated run failed in its worker', error, {
+          job: job.id,
+          runId: base.runId,
+          isStarted: state.isStarted,
+        });
+      }
+      return { ok: false, error };
+    }
   }
 
   private _resultOf(body: unknown): SchedulerResult | undefined {

@@ -1,4 +1,4 @@
-import { drainNeeds, Injectable, OnDrain, OnReady } from '@leyyo/core';
+import { drainNeeds, Injectable, isolated, OnDrain, OnReady } from '@leyyo/core';
 import { scheduler } from './scheduler.ts';
 
 /**
@@ -13,10 +13,14 @@ export class SchedulerHost {
   /**
    * Mounts the jobs and starts timing them. The host joins the lifecycle whenever the package is
    * imported, so without a job and without a timing provider (`scheduler.isConfigured`) it starts
-   * nothing and tells no drain need.
+   * nothing and tells no drain need. In the worker of an isolated job it does nothing.
    */
   @OnReady()
   async start(): Promise<void> {
+    if (isolated.isWorker) {
+      // The worker of an isolated job runs that one run; the scheduler is the main thread's.
+      return;
+    }
     scheduler.mount();
     if (!scheduler.isConfigured) {
       return;
@@ -29,6 +33,9 @@ export class SchedulerHost {
   /** Stops timing and waits for the running runs; the scheduler's own wait bounds it. */
   @OnDrain({ timeoutMs: 600_000 })
   async stop(): Promise<void> {
+    if (isolated.isWorker) {
+      return;
+    }
     await scheduler.drain();
   }
 }
