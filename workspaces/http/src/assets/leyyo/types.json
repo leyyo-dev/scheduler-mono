@@ -1,14 +1,13 @@
 {
   "version": 1,
   "package": {
-    "name": "@leyyo/scheduler-http",
-    "version": "2.0.4"
+    "name": "@leyyo/scheduler-http"
   },
   "packages": {
     "leyyo.scheduler": "@leyyo/scheduler"
   },
   "versions": {
-    "@leyyo/scheduler": "2.0.12"
+    "@leyyo/scheduler": "2.0.40"
   },
   "types": {
     "leyyo.scheduler.http.HttpSchedulerApiOptions": {
@@ -53,6 +52,9 @@
         },
         "maxQueuedEvents": {
           "type": "number | undefined"
+        },
+        "maxEventStreams": {
+          "type": "number | undefined"
         }
       }
     },
@@ -65,8 +67,20 @@
     }
   },
   "handlers": {
+    "leyyo.scheduler.http.SchedulerApi.cancel": {
+      "output": "undefined"
+    },
     "leyyo.scheduler.http.SchedulerApi.clear": {
       "output": "leyyo.scheduler.RunRecord"
+    },
+    "leyyo.scheduler.http.SchedulerApi.disable": {
+      "output": "undefined"
+    },
+    "leyyo.scheduler.http.SchedulerApi.enable": {
+      "output": "undefined"
+    },
+    "leyyo.scheduler.http.SchedulerApi.events": {
+      "output": "leyyo.scheduler.http.SchedulerRunEvent"
     },
     "leyyo.scheduler.http.SchedulerApi.job": {
       "output": "leyyo.scheduler.JobState"
@@ -74,11 +88,29 @@
     "leyyo.scheduler.http.SchedulerApi.jobs": {
       "output": "leyyo.http.HttpList<leyyo.scheduler.JobState>"
     },
+    "leyyo.scheduler.http.SchedulerApi.pause": {
+      "output": "undefined"
+    },
+    "leyyo.scheduler.http.SchedulerApi.resume": {
+      "output": "undefined"
+    },
     "leyyo.scheduler.http.SchedulerApi.runs": {
       "output": "leyyo.http.HttpList<leyyo.scheduler.RunRecord>"
     },
+    "leyyo.scheduler.http.SchedulerApi.schedule": {
+      "output": "undefined"
+    },
+    "leyyo.scheduler.http.SchedulerApi.startAll": {
+      "output": "undefined"
+    },
+    "leyyo.scheduler.http.SchedulerApi.stopAll": {
+      "output": "undefined"
+    },
     "leyyo.scheduler.http.SchedulerApi.trigger": {
       "output": "leyyo.scheduler.http.TriggeredJob"
+    },
+    "leyyo.scheduler.http.SchedulerApi.unschedule": {
+      "output": "undefined"
     }
   }
 }

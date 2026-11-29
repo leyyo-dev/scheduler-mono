@@ -1,11 +1,14 @@
 {
   "version": 1,
   "package": {
-    "name": "@leyyo/scheduler",
-    "version": "2.0.12"
+    "name": "@leyyo/scheduler"
   },
-  "packages": {},
-  "versions": {},
+  "packages": {
+    "leyyo.core": "@leyyo/core"
+  },
+  "versions": {
+    "@leyyo/core": "2.0.130"
+  },
   "types": {
     "leyyo.scheduler.AllJobsCommand": {
       "extends": [
@@ -88,6 +91,102 @@
         },
         "scheduledAt": {
           "type": "string"
+        }
+      }
+    },
+    "leyyo.scheduler.IsolatedJobRunner": {
+      "fields": {}
+    },
+    "leyyo.scheduler.IsolatedRunAnswer": {
+      "alias": "leyyo.scheduler.IsolatedRunAnswer.true | leyyo.scheduler.IsolatedRunAnswer.false"
+    },
+    "leyyo.scheduler.IsolatedRunAnswer.false": {
+      "fields": {
+        "ok": {
+          "type": "false"
+        },
+        "added": {
+          "type": "number"
+        }
+      }
+    },
+    "leyyo.scheduler.IsolatedRunAnswer.true": {
+      "fields": {
+        "ok": {
+          "type": "true"
+        },
+        "body": {
+          "type": "unknown"
+        }
+      }
+    },
+    "leyyo.scheduler.IsolatedRunData": {
+      "fields": {
+        "job": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "leyyo.scheduler.RunTrigger"
+        },
+        "scheduledAt": {
+          "type": "date"
+        },
+        "startedAt": {
+          "type": "date"
+        },
+        "payload": {
+          "type": "unknown"
+        },
+        "isDryRun": {
+          "type": "boolean"
+        },
+        "previous": {
+          "type": "leyyo.scheduler.PreviousRun | undefined"
+        },
+        "onError": {
+          "type": "leyyo.scheduler.ErrorMode"
+        },
+        "correlationId": {
+          "type": "string"
+        },
+        "hash": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.IsolatedRunNotice": {
+      "alias": "leyyo.scheduler.IsolatedRunNotice.started | leyyo.scheduler.IsolatedRunNotice.progress | leyyo.scheduler.IsolatedRunNotice.error"
+    },
+    "leyyo.scheduler.IsolatedRunNotice.error": {
+      "fields": {
+        "type": {
+          "type": "'error'"
+        },
+        "error": {
+          "type": "leyyo.core.PublicError"
+        },
+        "ref": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.IsolatedRunNotice.progress": {
+      "fields": {
+        "type": {
+          "type": "'progress'"
+        },
+        "progress": {
+          "type": "leyyo.scheduler.SchedulerProgress"
+        }
+      }
+    },
+    "leyyo.scheduler.IsolatedRunNotice.started": {
+      "fields": {
+        "type": {
+          "type": "'started'"
         }
       }
     },
@@ -225,6 +324,9 @@
         },
         "description": {
           "type": "string | undefined"
+        },
+        "preloadMs": {
+          "type": "number | undefined"
         }
       }
     },
@@ -285,6 +387,15 @@
         "changes": {
           "type": "leyyo.scheduler.JobChange[]"
         },
+        "isLazy": {
+          "type": "boolean"
+        },
+        "isLoaded": {
+          "type": "boolean"
+        },
+        "isIsolated": {
+          "type": "boolean"
+        },
         "last": {
           "type": "leyyo.scheduler.RunRecord | undefined"
         }
@@ -300,6 +411,13 @@
         },
         "at": {
           "type": "date"
+        }
+      }
+    },
+    "leyyo.scheduler.MemorySchedulerStoreOptions": {
+      "fields": {
+        "maxRunsPerJob": {
+          "type": "number | undefined"
         }
       }
     },
@@ -351,6 +469,9 @@
         }
       }
     },
+    "leyyo.scheduler.PreviousRun": {
+      "alias": "Pick<leyyo.scheduler.RunRecord, 'runId' | 'status' | 'startedAt' | 'progress'>"
+    },
     "leyyo.scheduler.ResumeJobCommand": {
       "extends": [
         "leyyo.scheduler.SchedulerCommandTarget"
@@ -384,6 +505,22 @@
       "fields": {
         "items": {
           "type": "leyyo.scheduler.RunRecord[]"
+        },
+        "pagination": {
+          "type": "leyyo.scheduler.RunList.pagination"
+        }
+      }
+    },
+    "leyyo.scheduler.RunList.pagination": {
+      "fields": {
+        "limit": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
         }
       }
     },
@@ -572,6 +709,9 @@
         },
         "isDryRun": {
           "type": "boolean"
+        },
+        "previous": {
+          "type": "leyyo.scheduler.PreviousRun | undefined"
         }
       }
     },
@@ -678,6 +818,9 @@
         }
       }
     },
+    "leyyo.scheduler.SchedulerResult": {
+      "alias": "Record<string, unknown>"
+    },
     "leyyo.scheduler.SchedulerSetupOptions": {
       "fields": {
         "scheduler": {
@@ -699,7 +842,20 @@
       "fields": {}
     },
     "leyyo.scheduler.StoredControlParts": {
-      "fields": {}
+      "fields": {
+        "pause": {
+          "type": "ReplaceFields<leyyo.scheduler.JobPause, date | undefined, string> | undefined"
+        },
+        "disabled": {
+          "type": "ReplaceFields<leyyo.scheduler.JobSwitch, date | undefined, string> | undefined"
+        },
+        "stopped": {
+          "type": "ReplaceFields<leyyo.scheduler.JobSwitch, date | undefined, string> | undefined"
+        },
+        "changes": {
+          "type": "ReplaceFields<leyyo.scheduler.JobChange, date | undefined, string>[] | undefined"
+        }
+      }
     },
     "leyyo.scheduler.SwitchJobCommand": {
       "extends": [
@@ -714,6 +870,19 @@
         },
         "by": {
           "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.scheduler.TickRound": {
+      "fields": {
+        "at": {
+          "type": "date"
+        },
+        "due": {
+          "type": "string[]"
+        },
+        "records": {
+          "type": "leyyo.scheduler.RunRecord[]"
         }
       }
     },
