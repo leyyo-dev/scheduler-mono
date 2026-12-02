@@ -67,7 +67,7 @@ const recordingHook = (): Required<SchedulerHook> & { events: [string, unknown][
   };
 };
 
-const start = async (heartbeatMs = 20): Promise<ManualSchedulerProvider> => {
+const start = async (heartbeatMs = 40): Promise<ManualSchedulerProvider> => {
   const fake = ManualSchedulerProvider.create().scheduler({ heartbeatMs }).attach();
   scheduler.mount({ jobs: [HourlyScheduler, StepScheduler, BigProgressScheduler] });
   await scheduler.start();
