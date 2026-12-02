@@ -35,6 +35,27 @@ one pod and for tests. Each pod keeps its own runs and loses them on restart, an
 given in code), dropping the oldest ended ones first, never a running one. Services with more
 pods plug in a shared store (`@leyyo/scheduler-records`, on any entity store).
 
+A job does not overlap unless it says `canOverlap: true`. The memory store keeps that itself; on
+a store that does not (`hasOverlapCheck: false` of `SchedulerStore`, `@leyyo/scheduler-records`),
+a run of such a job holds the lock `scheduler:running:<job>` of `@leyyo/lock` (lock-2,
+2026-12-02): taken right after the claim of the run's id, renewed every beat (a lease of three
+beats), freed once the run's record is final. A run that does not get it is recorded `skipped`
+(`overlap`); a run whose lock is lost (a renewal found another holder, or the lease ran out) gets
+its `ctx.signal` aborted with `RunLeaseLostError` and ends `failed`. So the application attaches
+a lock store, once, in its setup:
+
+```ts
+import { locks } from '@leyyo/lock';
+import { recordsLockStore } from '@leyyo/lock-records';
+
+locks.use(recordsLockStore({ store: 'main' })); // or cacheLockStore('main') of @leyyo/lock-cache
+```
+
+Without one, a job that cannot overlap on such a store fails the start
+(`leyyo.scheduler.overlap-without-lock-store`, the fix names `recordsLockStore` and
+`cacheLockStore`). A store written outside Leyyo that leaves `hasOverlapCheck` out keeps the
+overlap in its `claim`, as before, and needs no lock store.
+
 ```ts
 import { BaseScheduler, Scheduler, type SchedulerContext } from '@leyyo/scheduler';
 
@@ -70,7 +91,8 @@ pod ran is skipped. Three options of `@Scheduler` change that, each only when th
   `skipReason` (2026-11-26); before, the dead run stayed `running` for good, as its takeover id
   was taken. A drain right after the claim still marks the dead run `taken-over` and the new run
   `interrupted`.
-- A run whose heartbeats the store has not taken for two beats (store down, or a write that hangs)
+- A run whose heartbeats the store has not taken for two beats (store down, or a write that hangs),
+  or whose lock `scheduler:running:<job>` was lost (above),
   may lose its lease to another pod: its `ctx.signal` is aborted with `RunLeaseLostError`, a
   warning is logged and the run ends `failed`, recorded when the store is back. Pass `ctx.signal`
   to the calls of the job so it stops in time.

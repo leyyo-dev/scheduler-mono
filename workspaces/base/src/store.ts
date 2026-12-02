@@ -49,13 +49,23 @@ export interface SchedulerStore {
    * is taken as shared.
    */
   readonly isShared?: boolean;
+  /**
+   * Whether `claim` keeps a job that cannot overlap from running twice itself (`canOverlap` of
+   * `ClaimOptions`); a store that leaves it out does, as the contract always asked. `false`: the
+   * scheduler holds the lock `scheduler:running:<job>` of `@leyyo/lock` for such a run instead
+   * (the lock store the application attaches, `locks.use(...)`), and passes `canOverlap: true`.
+   * `true` for the memory store; `false` for `@leyyo/scheduler-records`.
+   */
+  readonly hasOverlapCheck?: boolean;
   /** Resolves what the store is plugged into and checks it; called once at start. */
   open(): Promise<void>;
   /**
    * Inserts the run's record (`running`) unless its `runId` is taken (`taken`). With
    * `canOverlap: false` and another `running` run of the job with a fresh heartbeat, the record
    * is `skipped` (`overlap`) instead. Atomic also across run ids: of two pods that claim two runs
-   * of a job that cannot overlap at the same time, exactly one gets `claimed`.
+   * of a job that cannot overlap at the same time, exactly one gets `claimed`. A store with
+   * `hasOverlapCheck: false` only inserts: the scheduler passes it `canOverlap: true` and keeps
+   * the overlap with a lock of `@leyyo/lock`.
    */
   claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome>;
   /**
@@ -128,6 +138,8 @@ export const DEFAULT_MAX_RUNS_PER_JOB = 100;
 class MemorySchedulerStore implements SchedulerStore {
   readonly name = 'memory';
   readonly isShared = false;
+  /** One process: the claim sees every run of the job, no lock is needed. */
+  readonly hasOverlapCheck = true;
   private readonly _runs = new Map<string, RunRecord>();
   /** The run ids of each job, in the order they were added. */
   private readonly _jobRuns = new Map<string, Set<string>>();

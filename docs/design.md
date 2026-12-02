@@ -572,10 +572,11 @@ entity store (section 6.1.5) and the memory store in the base (tests, single pro
   taken and skip. The guarantee is "at most once" per scheduled time: a pod that dies while running
   loses that run (see heartbeat below).
 - Redis is not used for it: it is a cache only (`cas.1.3`), a restart would lose the claim.
-- Overlap across pods (user's decision, 2026-11-06): with `canOverlap: false`, the claim also
-  looks for a `running` record of the job whose heartbeat is fresh; when there is one, on any pod,
-  the new run is recorded `skipped` (`overlap`). Without a store only the process's own runs are
-  seen.
+- Overlap across pods (user's decision, 2026-11-06): with `canOverlap: false`, a second run of
+  the job while one is going, on any pod, is recorded `skipped` (`overlap`). The memory store looks
+  for a `running` record of the job with a fresh heartbeat in its claim (only the process's own
+  runs); on a store without such a check (`hasOverlapCheck: false`, the records store) the
+  scheduler holds the lock `scheduler:running:<job>` of `@leyyo/lock` (section 6.1.5, "Locks").
 - `shouldRunOnStart` (user's decision, 2026-11-06): with a store, the start run is claimed once per
   deploy, with the application's version in place of the scheduled time
   (`(job, 'start', version)`): three pods of one version run it once. Without a store every
@@ -643,38 +644,57 @@ DynamoDB) with no SQL or document code of its own. Its README maps each method o
   id, with `startedMs` and `scheduledMs` besides its ISO times; indexes `job (job, startedMs, runId)`,
   `planned (job, trigger, scheduledMs)`, `started (startedMs)`) and `controls`
   (`leyyo_scheduler_controls`: a job's control keyed by its FQN, the claims of timed changes as
-  `change:<claim id>`, the running run of a job that cannot overlap as `running:<job>`; index
-  `kept (keptMs)`). The prefix is `LEYYO_TABLE_PREFIX`, `leyyo_` by default.
+  `change:<claim id>`; index `kept (keptMs)`). The prefix is `LEYYO_TABLE_PREFIX`, `leyyo_` by default.
 - **Claims.** A run is claimed by `insertIfAbsent` of its id: the first pod wins, the others get
-  `taken`. A job that cannot overlap then takes `running:<job>`: an insert, or a write at the
-  revision read when its `keptMs` (the last heartbeat, by the store's clock) is older than
-  `staleMs`; the loser's run is written `skipped` (`overlap`). The insert and the lock are two
-  steps, as on the document store, but the lock is one record per job, so of two runs claimed at
-  once exactly one holds it (scheduler-t49 on every server). `claimChange` is `insertIfAbsent` of
-  its claim id.
+  `taken`. The claim never answers `overlap` (`hasOverlapCheck: false`): the lock of the next
+  point keeps a job that cannot overlap apart. `claimChange` is `insertIfAbsent` of its claim id.
 - **Locks (lock-2, 2026-12-02).** Judged one by one, with the test of delayed-mono (its design 11):
   - The claim of a run (`insertIfAbsent` of its id), of a takeover (of the takeover id) and of a
     timed change (of the claim id) stay: each is the first write of the record it claims, so there
     is no second thing to drift from it. The run's heartbeat stays in the run's record too, with
     its self-fencing (section 6.2).
-  - The overlap lock `running:<job>` moves onto `@leyyo/lock` (decided, not yet built): it is a
-    lock with no record of its own, one per job, next to the run it names, and it can drift from
-    it (a lock left by a run that ended, a run without the lock), aged by `keptMs` that the
-    heartbeat keeps. The scheduler takes `scheduler:running:<job>` with `locks.tryAcquire` before
-    it claims a run of a job that cannot overlap, renews it while the run runs, and aborts the
-    run's signal with `RunLeaseLostError` when it is lost; the store's claim no longer looks for a
-    running run, and `running:<job>` and its purge go from the records store. `@leyyo/lock`
-    becomes a peer of `@leyyo/scheduler`, needed by a shared store with such a job. Waits until
-    the records store is free of todo entity-711 of leyyo/common-mono, which changes it now.
+  - The overlap lock `running:<job>` moved onto `@leyyo/lock` (built 2026-12-02): it was a lock
+    with no record of its own, one per job, next to the run it names, and it could drift from it
+    (a lock left by a run that ended, a run without the lock), aged by `keptMs` that the heartbeat
+    kept. A run of a job that cannot overlap, on a store with `hasOverlapCheck: false`, holds
+    `scheduler:running:<job>`:
+    - **After the claim of the run's id, not before** (a change to the plan, 2026-12-02): taken
+      first, a pod that loses the lock to the pod about to run the same time would write that
+      time `skipped` before the winner's claim, and the time would never run; and only the
+      claim's winner may write the run's record. So the claim (with `canOverlap: true` passed to
+      the store) comes first, then `locks.tryAcquire`; a run that does not get the lock is written
+      `skipped` (`overlap`) over its own claim, as the records store did with `running:<job>`. Of
+      two runs claimed at once exactly one gets the lock (scheduler-t295).
+    - The lease is three beats (a heartbeat counts a run as stuck after three) and is renewed
+      every beat (`locks.keepAlive`, the lock's own timer, which keeps beating on an edge
+      isolate); it is freed once the run's record is final, so the next run never meets this one
+      `running` (scheduler-t297). A takeover (`delivery: 'at-least-once'`) waits up to one beat
+      for the dead run's lock to run out (`locks.acquire` with `waitMs`).
+    - A lost lock (a renewal found another holder, or the lease ran out before a renewal got
+      through) aborts the run's signal with `RunLeaseLostError` (its `lock` param), as a run
+      without heartbeats; the run ends `failed` (scheduler-t296). A lock store that cannot be
+      reached when the lock is taken skips the run as `store-down`.
+    - `@leyyo/lock` is a peer of `@leyyo/scheduler`. A job that cannot overlap on such a store
+      without a lock store attached (`locks.use(...)`) fails the start with
+      `leyyo.scheduler.overlap-without-lock-store`, whose fix names `recordsLockStore` of
+      `@leyyo/lock-records` and `cacheLockStore` of `@leyyo/lock-cache` (scheduler-t298); a run
+      started without a start (`runTick`, `runDue`) is skipped as `store-down` with the lock's own
+      `leyyo.lock.no-store`.
+    - The contract of `SchedulerStore.claim` stays: `hasOverlapCheck` is optional, and a store
+      written outside Leyyo that leaves it out keeps the overlap in its claim as before and needs
+      no lock store; the memory store says `true`. The shared store suite skips its overlap tests
+      (scheduler-t39, t40, t49) for a store that says `false`.
+    - The records store dropped `running:<job>`; the marks old releases left are removed by the
+      purge once their last heartbeat is older than its time (scheduler-t288, scheduler-t299).
 - **Controls.** By compare-and-set on the record's revision (`changeControl`; `setControl` goes
   through it): `insertIfAbsent` of a missing control, `update` at the revision read, read again up
   to five times, then `JobControlConflictError`.
-- **Times.** The heartbeat of a running run that blocks an overlap is `now()` of the record layer,
-  the store's clock, so a stuck run is judged by one clock on every pod; the claim's `staleMs` is
-  used, `staleBefore` (the pod's clock) is not. The run's `heartbeatAt` stays the pod's, which the
-  takeover reads as before. The purge's time is the scheduler's (the contract passes it).
+- **Times.** The lock of a running run that blocks an overlap is judged by the clock of the lock
+  store, one clock on every pod; the claim's `staleMs` and `staleBefore` are not used. The run's
+  `heartbeatAt` stays the pod's, which the takeover reads as before. The purge's time is the
+  scheduler's (the contract passes it).
 - **Retention.** `purge(before)` is `expire` of the layer's collections at `before - 1`: on
-  `startedMs` for the runs, on `keptMs` for the claims and the marks of dead runs (one `DELETE`
+  `startedMs` for the runs, on `keptMs` for the claims and the old marks `running:<job>` (one `DELETE`
   where native, a sweep by revision elsewhere). No TTL is declared, which would hide a claim of a
   change once its time passed. The memory store's per-job cap is not taken over: it protects a
   pod's memory, a database keeps its size by the purge.
@@ -719,7 +739,7 @@ Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with 
   remote control).
 - The writes of a run's record go one after the other (2026-11-15): the final write waits for a
   heartbeat still on its way, so a heartbeat never lands between the end's read and its write
-  (the records store also reads its lock again once on a revision conflict). A final write that fails
+  (the records store reads the run again on a revision conflict). A final write that fails
   is tried again, 5 times over about 30 seconds, while the heartbeat keeps the record fresh, so a
   blip of the store at the end of a run does not let another pod take over a run that succeeded;
   after the last try it is logged as an error.

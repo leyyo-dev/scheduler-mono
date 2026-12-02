@@ -188,8 +188,10 @@ export function schedulerStoreSuite(_file: number, create: () => Promise<Schedul
       assert.equal((await store.findRun('r-1'))?.pod, 'pod-a');
     });
 
-    test(`[scheduler-t39] a run of a job still going makes the next one an overlap`, async () => {
+    test(`[scheduler-t39] a run of a job still going makes the next one an overlap`, async (ctx) => {
       const store = await create();
+      // A store without an overlap check of its own leaves it to the lock of the scheduler.
+      ctx.skip(store.hasOverlapCheck === false);
       const staleBefore = new Date('2026-11-07T03:00:00.000Z');
       const fresh = { canOverlap: false, staleBefore, staleMs: 30_000 };
       assert.equal(await store.claim(record({ runId: 'r-1' }), fresh), 'claimed');
@@ -204,8 +206,9 @@ export function schedulerStoreSuite(_file: number, create: () => Promise<Schedul
       );
     });
 
-    test(`[scheduler-t40] a running run without a fresh heartbeat does not count`, async () => {
+    test(`[scheduler-t40] a running run without a fresh heartbeat does not count`, async (ctx) => {
       const store = await create();
+      ctx.skip(store.hasOverlapCheck === false);
       await store.claim(record({ runId: 'r-1' }), {
         canOverlap: false,
         staleBefore: new Date(0),
@@ -429,8 +432,9 @@ export function schedulerStoreSuite(_file: number, create: () => Promise<Schedul
       assert.equal(await store.claimChange(claim), true);
     });
 
-    test(`[scheduler-t49] two runs of a job that cannot overlap, claimed at once, give one claim`, async () => {
+    test(`[scheduler-t49] two runs of a job that cannot overlap, claimed at once, give one claim`, async (ctx) => {
       const store = await create();
+      ctx.skip(store.hasOverlapCheck === false);
       const options = {
         canOverlap: false,
         staleBefore: new Date('2026-11-07T03:00:00.000Z'),

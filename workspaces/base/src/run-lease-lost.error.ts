@@ -2,11 +2,12 @@ import { ErrorDef, ServiceUnavailableError } from '@leyyo/core';
 import { FQN } from './namespace.ts';
 
 /**
- * A run wrote no heartbeat for so long that another pod may take its job over: the store could not
- * be reached or did not answer. The reason its `ctx.signal` gets; the run ends as `failed`.
+ * A run may have lost its lease, so another pod may run its job too: it wrote no heartbeat for
+ * `sinceMs` (the store could not be reached or did not answer), or the lock of a job that cannot
+ * overlap (`lock`, `scheduler:running:<job>` of `@leyyo/lock`) was lost. The reason its
+ * `ctx.signal` gets; the run ends as `failed`.
  */
 @ErrorDef(FQN, {
-  message:
-    'Run {{runId}} of {{job}} wrote no heartbeat for {{sinceMs}} ms and may have lost its lease',
+  message: 'Run {{runId}} of {{job}} may have lost its lease',
 })
 export class RunLeaseLostError extends ServiceUnavailableError {}

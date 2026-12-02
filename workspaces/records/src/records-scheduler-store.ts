@@ -1,11 +1,10 @@
 import { ConflictError, logger } from '@leyyo/core';
 import type { StoreCondition, StoreValue } from '@leyyo/entity';
-import { RecordCollection, RecordConflictError, type SystemRecord } from '@leyyo/entity-records';
+import { RecordCollection, RecordConflictError } from '@leyyo/entity-records';
 import {
   JobControlConflictError,
   storedControlCodec,
   type ChangeClaim,
-  type ClaimOptions,
   type ClaimOutcome,
   type JobControl,
   type RunPage,
@@ -44,8 +43,9 @@ export interface RecordsSchedulerStore extends SchedulerStore {
   /** The collection of the runs, one record per run id. */
   readonly runs: RecordCollection;
   /**
-   * The collection of the controls (one record per job), the claims of timed changes
-   * (`change:<claim id>`) and the running run of each job that cannot overlap (`running:<job>`).
+   * The collection of the controls (one record per job) and the claims of timed changes
+   * (`change:<claim id>`). The running run of a job that cannot overlap is no record here: the
+   * scheduler holds the lock `scheduler:running:<job>` of `@leyyo/lock` for it.
    */
   readonly controls: RecordCollection;
   /** What the schema step makes: the two collections and their indexes. */
@@ -73,18 +73,12 @@ export interface RecordsSchedulerStore extends SchedulerStore {
 const CLAIM_PREFIX = 'change:';
 /** The `kind` of a claim record. */
 const CLAIM_KIND = 'change-claim';
-/**
- * The key prefix of the record that holds the running run of a job that cannot overlap:
- * `running:<job>`, with its `runId` and the store's time of its last heartbeat.
- */
-const LOCK_PREFIX = 'running:';
-/** The `kind` of the running run's record. */
-const LOCK_KIND = 'run-lock';
 /** The `kind` of a job's control. */
 const CONTROL_KIND = 'control';
 /**
- * The field of the claims and the running runs that `purge` expires on, in milliseconds: the time
- * of the claimed change, the last heartbeat of the running run. Controls have none, so they stay.
+ * The field of the claims that `purge` expires on, in milliseconds: the time of the claimed change.
+ * Controls have none, so they stay. (The marks `running:<job>` of the releases before the lock of
+ * `@leyyo/lock`, kept by their last heartbeat, carry it too, so the purge removes them.)
  */
 const KEPT_PATH = 'keptMs';
 /** How often a change that lost a race (a moved revision) reads the record again. */
@@ -96,22 +90,13 @@ const RUN_INDEXES = [
   { name: 'planned', fields: ['job', 'trigger', 'scheduledMs'] },
   { name: 'started', fields: ['startedMs'] },
 ] as const;
-/** The index of the controls: the purge of old claims and of the marks of dead runs. */
+/** The index of the controls: the purge of old claims. */
 const CONTROL_INDEXES = [{ name: 'kept', fields: [KEPT_PATH] }] as const;
 
 /** A run as a record: its times as ISO strings, with its start and its planned time in ms. */
 type StoredRun = {
   readonly [K in keyof RunRecord]: RunRecord[K] extends Date | undefined ? string : RunRecord[K];
 } & { readonly startedMs: number; readonly scheduledMs: number };
-
-/** The record of a job's running run. */
-interface StoredLock {
-  readonly kind: typeof LOCK_KIND;
-  readonly job: string;
-  readonly runId: string;
-  /** The store's time of the last heartbeat, in milliseconds. */
-  readonly keptMs: number;
-}
 
 const log = logger.named('leyyo.scheduler.records.RecordsSchedulerStore');
 
@@ -120,13 +105,15 @@ const bodyOf = (value: object): StoreValue => JSON.parse(JSON.stringify(value)) 
 
 /**
  * Every write is an insert of a key that is absent or a write at the revision read, so of many
- * pods one wins; the times the store judges (the heartbeat of a running run) are the store's own
- * (`now()`), never a pod's.
+ * pods one wins. The overlap of a job's runs is the scheduler's, with a lock of `@leyyo/lock`
+ * (`hasOverlapCheck: false`).
  */
 class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
   readonly name: string;
   /** The pods of the service share the entity store: a dead pod's run is seen by the others. */
   readonly isShared = true;
+  /** The claim only inserts: the scheduler keeps the overlap with the lock `scheduler:running:<job>`. */
+  readonly hasOverlapCheck = false;
   readonly runs: RecordCollection;
   readonly controls: RecordCollection;
   private readonly _shouldCreateCollections: boolean;
@@ -192,57 +179,21 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
   }
 
   /**
-   * Inserts the run unless its id is there (`taken`). A job that cannot overlap then takes the
-   * record `running:<job>` of the controls: an insert, or a write at the revision read when its
-   * run's heartbeat is older than `staleMs` by the store's clock. Of two pods with different run
-   * ids, one gets it; the other's run becomes `skipped` (`overlap`).
+   * Inserts the run unless its id is there (`taken`): the first pod wins. It never answers
+   * `overlap` (`hasOverlapCheck: false`): the scheduler takes the lock `scheduler:running:<job>`
+   * of `@leyyo/lock` for a job that cannot overlap and writes the run `skipped` when it is held.
    */
-  async claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome> {
+  async claim(record: RunRecord): Promise<ClaimOutcome> {
     const inserted = await this.runs.insertIfAbsent(record.runId, this._runBody(record));
-    if (!inserted.isInserted) {
-      return 'taken';
-    }
-    if (options.canOverlap || (await this._lock(record, options.staleMs))) {
-      return 'claimed';
-    }
-    await this._writeRun({
-      ...record,
-      status: 'skipped',
-      skipReason: 'overlap',
-      finishedAt: record.startedAt,
-      durationMs: 0,
-    });
-    return 'overlap';
+    return inserted.isInserted ? 'claimed' : 'taken';
   }
 
   /**
    * Writes the record unless the stored one has ended already: a late heartbeat never turns a
-   * finished run back to `running`. A `running` record refreshes its job's running run (the
-   * store's time); an ended one removes it. A write between is read again once: when the record
-   * still belongs to the run, the write is tried again; when another pod took it over, it is left.
+   * finished run back to `running`.
    */
   async update(record: RunRecord): Promise<void> {
     await this._writeRun(record);
-    const key = `${LOCK_PREFIX}${record.job}`;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const held = await this.controls.get(key);
-      if (held === undefined || (held.value as unknown as StoredLock).runId !== record.runId) {
-        return;
-      }
-      try {
-        if (record.status === 'running') {
-          await this.controls.update(key, await this._lockBody(record), held.revision);
-        } else {
-          await this.controls.remove(key, held.revision);
-        }
-        return;
-      } catch (e) {
-        if (!(e instanceof ConflictError)) {
-          throw e;
-        }
-        // Changed or gone between the read and the write: read again, once.
-      }
-    }
   }
 
   async findRun(runId: string): Promise<RunRecord | undefined> {
@@ -346,8 +297,8 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
   }
 
   /**
-   * Removes the runs started before the time, the claims of changes planned before it and the
-   * running runs whose last heartbeat is older, with the expiry of the record layer (one `DELETE`
+   * Removes the runs started before the time and the claims of changes planned before it (and the
+   * marks `running:<job>` of older releases whose last heartbeat is older), with the expiry of the record layer (one `DELETE`
    * where the store has it, else a sweep by revision). The time is the scheduler's.
    */
   async purge(before: Date): Promise<number> {
@@ -395,47 +346,6 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
       tries: TRIES,
     });
     throw conflict ?? new RecordConflictError({ key: record.runId, collection: this.runs.table });
-  }
-
-  /**
-   * Takes the running run record of the run's job: free, or held by a run whose heartbeat is
-   * older than `staleMs` by the store's clock.
-   */
-  private async _lock(record: RunRecord, staleMs: number): Promise<boolean> {
-    const key = `${LOCK_PREFIX}${record.job}`;
-    for (let attempt = 0; attempt < TRIES; attempt++) {
-      const body = await this._lockBody(record);
-      const inserted = await this.controls.insertIfAbsent(key, body);
-      if (inserted.isInserted) {
-        return true;
-      }
-      const held: SystemRecord = inserted.record;
-      const beat = (held.value as unknown as StoredLock).keptMs;
-      if (beat >= (body[KEPT_PATH] as number) - staleMs) {
-        return false;
-      }
-      try {
-        await this.controls.update(key, body, held.revision);
-        return true;
-      } catch (e) {
-        if (!(e instanceof ConflictError)) {
-          throw e;
-        }
-        // Taken over or freed meanwhile: read again.
-      }
-    }
-    return false;
-  }
-
-  /** The running run record of a job, at the store's time now. */
-  private async _lockBody(record: RunRecord): Promise<StoreValue> {
-    const lock: StoredLock = {
-      kind: LOCK_KIND,
-      job: record.job,
-      runId: record.runId,
-      keptMs: await this.controls.now(),
-    };
-    return bodyOf(lock);
   }
 
   private _runBody(record: RunRecord): StoreValue {

@@ -57,16 +57,16 @@ while the first is still going, and both process the same records.
 **In NestJS.** `@nestjs/schedule` knows only its own process; a running flag in memory does not
 see the other pods.
 
-**What Leyyo offers.** A job does not overlap unless it says `canOverlap: true`. With a store the
-claim looks for a running run of the job with a fresh heartbeat on any pod and records the new run
-as `skipped` (`overlap`).
+**What Leyyo offers.** A job does not overlap unless it says `canOverlap: true`. With a shared
+store a run of such a job holds the lock `scheduler:running:<job>` of `@leyyo/lock` while it runs
+(renewed every beat, lock-2, 2026-12-02); a run on any pod that does not get it is recorded
+`skipped` (`overlap`), and a run that loses it is aborted.
 
 **What it brings.**
 
 - No two runs of a job at once in the whole service, with a skipped record that says why.
-- The running run of a job is one record (`running:<job>`), taken by an insert or a write at the
-  revision read, so of two pods exactly one runs, on every entity store; a run is stuck by the
-  store's clock, not the pods'.
+- The running run of a job is one lock with a fence, so of two pods exactly one runs, on every
+  entity store or on Redis; the lease is judged by the lock store's clock, not the pods'.
 
 **scheduler-u19**
 

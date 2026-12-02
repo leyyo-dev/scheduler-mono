@@ -37,6 +37,7 @@ import {
   type StopWork,
   testResets,
 } from '@leyyo/core';
+import { LockHeldError, locks, type Lease } from '@leyyo/lock';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
 import {
   SCHEDULER_COMMAND_CHANNELS,
@@ -83,7 +84,7 @@ import { runIds } from './run-ids.ts';
 import type { RunStatus } from './run-status.ts';
 import type { RunTrigger } from './run-trigger.ts';
 import type { SkipReason } from './skip-reason.ts';
-import { memorySchedulerStore, type SchedulerStore } from './store.ts';
+import { memorySchedulerStore, type ClaimOutcome, type SchedulerStore } from './store.ts';
 
 /** Options of a manual run: `scheduler.trigger(InvoiceScheduler, { payload })`. */
 export interface TriggerOptions {
@@ -284,6 +285,11 @@ interface ActiveRun {
   grace?: StopWork;
   /** When the store last took a write of the run (its claim, then every heartbeat), in epoch ms. */
   lastBeatAt: number;
+  /**
+   * The lock `scheduler:running:<job>` of a job that cannot overlap, on a store without an overlap
+   * check of its own (`hasOverlapCheck: false`): renewed every beat, freed when the record is final.
+   */
+  lease?: Lease;
 }
 
 const DAY_MS = 86_400_000;
@@ -294,6 +300,8 @@ const MAX_TIMER_MS = 2_147_483_647;
 const TIMED_REASON = 'timed change';
 const KEEP_DAYS = 30;
 const MESSAGE_LENGTH = 200;
+/** The key prefix of the lock of a job that cannot overlap: `scheduler:running:<job>`. */
+const OVERLAP_LOCK_PREFIX = 'scheduler:running:';
 /**
  * The tries of a run's final write (`retryTool` of `@leyyo/util-retry`): 5 tries over about 30
  * seconds, waiting 2, 4, 8 and 16 seconds. A record left `running` would be taken over by another
@@ -830,6 +838,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     await this._open();
     this._checkDelivery();
     this._checkMisfire();
+    this._checkOverlap();
     this._isStarted = true;
     this._announce();
     this._stopBeat = backgroundWork.every(
@@ -2239,16 +2248,40 @@ class SchedulerEngineImpl implements SchedulerEngine {
       this._slots?.give();
       return undefined;
     }
-    let outcome;
+    // A store without an overlap check of its own: the lock of `@leyyo/lock` keeps the overlap.
+    const isLocked = job.options.canOverlap !== true && settings.store.hasOverlapCheck === false;
+    let outcome: ClaimOutcome;
     try {
       outcome = await settings.store.claim(base, {
-        canOverlap: job.options.canOverlap === true,
+        canOverlap: job.options.canOverlap === true || isLocked,
         staleBefore: this._staleBefore(),
         staleMs: 3 * this._getSettings().heartbeatMs,
       });
     } catch (e) {
       this._slots?.give();
       return this._storeDown(base, e);
+    }
+    let lease: Lease | undefined;
+    if (outcome === 'claimed' && isLocked) {
+      // After the claim of the run's id, so of the pods that claim one run, only its winner asks
+      // for the lock; and before anything else: a run that does not get it is skipped.
+      try {
+        lease = await this._lockOf(job, options.takeover !== undefined);
+      } catch (e) {
+        this._slots?.give();
+        const skipped = this._skipped(base, 'store-down');
+        log.error('run skipped, the lock of the job cannot be taken', e, {
+          job: job.id,
+          runId,
+        });
+        await this._write(skipped);
+        this._finished(skipped);
+        return skipped;
+      }
+      if (lease === undefined) {
+        outcome = 'overlap' as const;
+        await this._write(this._skipped(base, 'overlap'));
+      }
     }
     if (outcome === 'taken') {
       this._slots?.give();
@@ -2288,7 +2321,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     if (this._hasDrainBegun()) {
       // Claimed but not started: the record says so, and the time is not run again.
       this._slots?.give();
-      return this._notStarted(base);
+      return this._notStarted(base, lease);
     }
     // A lazy job is imported here, on the pod that claimed the run, and only once; an isolated
     // one never here, its worker imports it.
@@ -2297,11 +2330,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
       loaded = job.isolated === undefined ? await this._load(job) : undefined;
     } catch (e) {
       this._slots?.give();
+      this._free(lease);
       return this._loadFailed(base, e);
     }
     if (this._hasDrainBegun()) {
       this._slots?.give();
-      return this._notStarted(base);
+      return this._notStarted(base, lease);
     }
     const previous =
       job.options.canResume === true
@@ -2311,10 +2345,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
         : undefined;
     if (this._hasDrainBegun()) {
       this._slots?.give();
-      return this._notStarted(base);
+      return this._notStarted(base, lease);
     }
     this._emit('started', () => base);
-    return this._execute(job, loaded, base, previous, options.isStoreOnly === true);
+    return this._execute(job, loaded, base, previous, options.isStoreOnly === true, lease);
   }
 
   /**
@@ -2351,7 +2385,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   /** A claimed run that a drain stopped before its job started: recorded `interrupted`. */
-  private async _notStarted(base: RunRecord): Promise<RunRecord> {
+  private async _notStarted(base: RunRecord, lease?: Lease): Promise<RunRecord> {
+    this._free(lease);
     const now = new Date();
     const record: RunRecord = {
       ...base,
@@ -2428,6 +2463,33 @@ class SchedulerEngineImpl implements SchedulerEngine {
         },
       );
     }
+  }
+
+  /**
+   * A job that cannot overlap on a store without an overlap check of its own
+   * (`hasOverlapCheck: false`, `@leyyo/scheduler-records`) needs a lock store of `@leyyo/lock`:
+   * the lock `scheduler:running:<job>` keeps its runs apart across pods.
+   * @throws {DeveloperError} `leyyo.scheduler.overlap-without-lock-store`.
+   */
+  private _checkOverlap(): void {
+    const store = this._getSettings().store;
+    if (store.hasOverlapCheck !== false || locks.isConfigured) {
+      return;
+    }
+    const jobs = [...this._jobs.values()].filter((j) => j.options.canOverlap !== true);
+    if (jobs.length === 0) {
+      return;
+    }
+    throw setupError(
+      'leyyo.scheduler.overlap-without-lock-store',
+      `${jobs.map((j) => j.id).join(', ')} cannot overlap, and no lock store is attached`,
+      {
+        jobs: jobs.map((j) => j.id),
+        store: store.name,
+        hint: `The store ${store.name} keeps no overlap itself: a run of a job that cannot overlap holds the lock scheduler:running:<job> of @leyyo/lock, in the lock store the application attaches.`,
+        fix: "Attach one in the setup, before the scheduler starts: import { locks } from '@leyyo/lock'; then locks.use(recordsLockStore({ store: 'main' })) of @leyyo/lock-records (an entity store, the one of the scheduler's records does), or locks.use(cacheLockStore('main')) of @leyyo/lock-cache (Redis). Or let the jobs overlap: @Scheduler({ canOverlap: true }).",
+      },
+    );
   }
 
   /**
@@ -2595,6 +2657,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     base: RunRecord,
     previous: PreviousRun | undefined,
     shouldCloseAtEnding: boolean,
+    lease?: Lease,
   ): Promise<RunRecord> {
     const settings = this._getSettings();
     const controller = new AbortController();
@@ -2613,8 +2676,20 @@ class SchedulerEngineImpl implements SchedulerEngine {
       inFlight: 0,
       // The claim was written just now.
       lastBeatAt: Date.now(),
+      ...(lease === undefined ? {} : { lease }),
     };
     this._active.add(run);
+    if (lease !== undefined) {
+      // Renewed every beat, by the lock's own timer for the same reason as the heartbeat's below.
+      locks.keepAlive(lease, settings.heartbeatMs);
+      lease.signal.addEventListener(
+        'abort',
+        () => {
+          this._lockLost(run);
+        },
+        { once: true },
+      );
+    }
     // A timer of the run's own, not `backgroundWork.every`: it beats while the run goes on, also
     // inside the invocation of a platform cron on an edge isolate, where a loop of `every` would
     // wait for the next tick and other pods would take the run over as dead. Its writes are
@@ -2861,6 +2936,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
     };
     await this._writeFinal(run);
     clearInterval(run.heartbeat);
+    if (run.lease !== undefined) {
+      // Freed once the record is final, so the next run of the job never meets this one running.
+      await this._release(run.lease);
+    }
     this._warnNoKey(run.record, ctx);
     const errorNames = [
       ...(ctx?.errors ?? []),
@@ -2962,6 +3041,73 @@ class SchedulerEngineImpl implements SchedulerEngine {
       });
     // The stop waits for a heartbeat on its way before the shutdown hooks close the store.
     backgroundWork.defer(run.beat);
+  }
+
+  /**
+   * The lock `scheduler:running:<job>` of a run of a job that cannot overlap, or `undefined` when
+   * another run of the job holds it. Its lease lasts three beats, as a heartbeat counts a run as
+   * stuck after three; a takeover waits one beat for the lock of the dead run to run out.
+   * @throws {DeveloperError} `leyyo.lock.no-store` of `@leyyo/lock` when no lock store is attached.
+   */
+  private async _lockOf(job: MountedJob, isTakeover: boolean): Promise<Lease | undefined> {
+    const heartbeatMs = this._getSettings().heartbeatMs;
+    const key = `${OVERLAP_LOCK_PREFIX}${job.id}`;
+    const leaseMs = 3 * heartbeatMs;
+    if (!isTakeover) {
+      return locks.tryAcquire(key, { leaseMs });
+    }
+    try {
+      return await locks.acquire(key, { leaseMs, waitMs: heartbeatMs });
+    } catch (e) {
+      if (e instanceof LockHeldError) {
+        return undefined;
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * The lock of a running run was lost (a renewal found another holder, or the lease ran out
+   * before a renewal got through): its signal is aborted with `RunLeaseLostError`, as when its
+   * heartbeats stop, since another run of the job may start now. A lock freed at the end does
+   * nothing here: the run is closed first.
+   */
+  private _lockLost(run: ActiveRun): void {
+    if (run.isClosed || run.ending !== undefined) {
+      return;
+    }
+    const { job, runId } = run.record;
+    const lock = run.lease?.key;
+    const error = new RunLeaseLostError({ job, runId, lock });
+    log.warn('run aborted: the lock of its job was lost and another run of it may start', {
+      job,
+      runId,
+      lock,
+      hint: 'The lock store did not take the renewals of the lock in time, or another holder took the key.',
+    });
+    this._end(run, { status: 'failed', error: runErrorOf(error, undefined) }, error).catch(
+      (e: unknown) => {
+        log.error('a run that lost its lock could not be ended', e, { job, runId });
+      },
+    );
+  }
+
+  /** Frees the lock of a run; one already lost is logged only. */
+  private async _release(lease: Lease): Promise<void> {
+    try {
+      await locks.release(lease);
+    } catch (e) {
+      log.warn('the lock of a run could not be freed; its lease runs out by itself', e, {
+        lock: lease.key,
+      });
+    }
+  }
+
+  /** Frees the lock of a run that does not start, in the background; nothing without one. */
+  private _free(lease: Lease | undefined): void {
+    if (lease !== undefined) {
+      backgroundWork.defer(this._release(lease));
+    }
   }
 
   /**

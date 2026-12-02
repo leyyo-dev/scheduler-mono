@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler",
-  "version": "2.0.48",
+  "version": "2.0.49",
   "description": "The scheduler base of the Leyyo platform for Node.js: the scheduler area, @Scheduler jobs, the runner, the store and hook interfaces and the shared provider tests",
   "keywords": [
     "leyyo",
@@ -61,10 +61,12 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.144",
+    "@leyyo/lock": "^0.1.5",
     "@leyyo/util-retry": "^2.0.0"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.144",
+    "@leyyo/lock": "^0.1.5",
     "@leyyo/scheduler-testing": "*",
     "@leyyo/util-retry": "^2.0.0"
   }

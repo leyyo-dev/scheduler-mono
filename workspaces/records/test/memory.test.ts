@@ -130,39 +130,23 @@ describe('the records scheduler store', () => {
     testMatch.same(await store.findRun('r-1'), run);
   });
 
-  test("[scheduler-t287] a job's running run is judged by the store's clock; heartbeats hold it, and a late one never takes it back", async () => {
-    let storeAt = Date.parse('2026-11-07T03:00:00.000Z');
-    const { store } = await memoryStore({ clockRefreshMs: 0 }, () => storeAt);
+  test('[scheduler-t299] the claim only inserts: no overlap check of its own and no mark of the running run', async () => {
+    const { store } = await memoryStore();
+    assert.equal(store.hasOverlapCheck, false);
     assert.equal(await store.claim(record({ runId: 'r-1' }), stale(30_000)), 'claimed');
-    // The pods' clocks call it stale (staleBefore), the store's clock does not.
-    storeAt += 20_000;
-    assert.equal(
-      await store.claim(record({ runId: 'r-2' }), {
-        canOverlap: false,
-        staleBefore: new Date('2027-01-01T00:00:00.000Z'),
-        staleMs: 30_000,
-      }),
-      'overlap',
-    );
-    // A heartbeat at +20 s holds it past +30 s.
-    await store.update(record({ runId: 'r-1', heartbeatAt: new Date(storeAt) }));
-    storeAt += 20_000;
-    assert.equal(await store.claim(record({ runId: 'r-3' }), stale(30_000)), 'overlap');
-    // Without a heartbeat for longer than staleMs by the store's clock, another run takes it.
-    storeAt += 31_000;
-    assert.equal(await store.claim(record({ runId: 'r-4' }), stale(30_000)), 'claimed');
-    // r-1's late heartbeat and end touch neither r-4's mark nor the job.
-    await store.update(record({ runId: 'r-1', heartbeatAt: new Date(storeAt) }));
-    await store.update(record({ runId: 'r-1', status: 'failed' }));
-    assert.equal(await store.claim(record({ runId: 'r-5' }), stale(30_000)), 'overlap');
-    testMatch.like((await store.controls.get('running:test.RecordsJob'))?.value, {
-      runId: 'r-4',
-    });
+    // A second run of the job while the first runs: the lock of the scheduler keeps them apart.
+    assert.equal(await store.claim(record({ runId: 'r-2' }), stale(30_000)), 'claimed');
+    assert.equal(await store.claim(record({ runId: 'r-1', pod: 'pod-b' }), stale(30_000)), 'taken');
+    await store.update(record({ runId: 'r-1', heartbeatAt: new Date('2026-11-07T03:00:10.000Z') }));
+    await store.update(record({ runId: 'r-1', status: 'success' }));
+    // A late heartbeat never turns the ended run back to running.
+    await store.update(record({ runId: 'r-1', heartbeatAt: new Date('2026-11-07T03:00:20.000Z') }));
+    assert.equal((await store.findRun('r-1'))?.status, 'success');
+    assert.equal(await store.controls.get('running:test.RecordsJob'), undefined);
   });
 
   test("[scheduler-t288] purge removes old runs, old claims and the marks of dead runs, and keeps the jobs' controls", async () => {
-    let storeAt = Date.parse('2026-11-07T03:00:00.000Z');
-    const { store } = await memoryStore({ clockRefreshMs: 0 }, () => storeAt);
+    const { store } = await memoryStore();
     await store.claim(
       record({ runId: 'old', startedAt: new Date('2026-09-01T00:00:00.000Z') }),
       stale(30_000),
@@ -181,15 +165,27 @@ describe('the records scheduler store', () => {
       at: new Date('2026-11-08T00:00:00.000Z'),
     });
     await store.setControl('test.RecordsJob', { stopped: { at: new Date(0) } });
-    // The mark of `old` holds its heartbeat of the store's time: still fresh at the purge's time.
+    // The marks of the running runs that the releases before the lock of @leyyo/lock wrote, by
+    // their last heartbeat: an old one goes with the purge, a fresh one stays until it is old.
+    await store.controls.insertIfAbsent('running:test.OldJob', {
+      kind: 'run-lock',
+      job: 'test.OldJob',
+      runId: 'gone',
+      keptMs: Date.parse('2026-09-01T00:00:00.000Z'),
+    });
+    await store.controls.insertIfAbsent('running:test.RecordsJob', {
+      kind: 'run-lock',
+      job: 'test.RecordsJob',
+      runId: 'late',
+      keptMs: Date.parse('2026-11-07T03:00:00.000Z'),
+    });
     assert.equal(await store.purge(new Date('2026-10-01T00:00:00.000Z')), 1);
     assert.equal(await store.findRun('old'), undefined);
     assert.ok((await store.findRun('new')) !== undefined);
     assert.equal(await store.controls.get('change:c-old'), undefined);
     assert.ok((await store.controls.get('change:c-new')) !== undefined);
+    assert.equal(await store.controls.get('running:test.OldJob'), undefined);
     assert.ok((await store.controls.get('running:test.RecordsJob')) !== undefined);
-    // Later, its heartbeat is older than the purge's time: the pod died, the mark goes.
-    storeAt = Date.parse('2026-12-01T00:00:00.000Z');
     await store.purge(new Date('2026-11-30T00:00:00.000Z'));
     assert.equal(await store.controls.get('running:test.RecordsJob'), undefined);
     testMatch.same(await store.findControl('test.RecordsJob'), { stopped: { at: new Date(0) } });
