@@ -470,7 +470,9 @@ leyyo/common-mono (section 6.12).
 
 Opening the store is tried again when it fails (`openRetry` of `.scheduler({...})`, through
 `@leyyo/util-retry`; 5 more tries from 500 ms doubling up to 10 s by default), so a database that
-comes up a few seconds after the service does not fail the start.
+comes up a few seconds after the service does not fail the start. A developer error (a mistake of
+the setup, such as the missing collections of a records store) is never tried again: it fails the
+start at once.
 
 ## Metrics
 

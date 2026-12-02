@@ -372,7 +372,9 @@ not consumed: timed out; ...`, `extension not opened: timed out; ...`) and the s
 - Opening the store is tried again through `retryTool` of `@leyyo/util-retry` (`prd.5.4`; audit 3,
   3.9, 2026-11-15): `openRetry` of the setup, `DEFAULT_SCHEDULER_OPEN_RETRY` by default (5 tries
   after the first, 500 ms doubling up to 10 s with full jitter: at most about 15 s), each failed
-  try logged (`the scheduler store did not open; trying again`, `attempt`, `delayMs`). So a
+  try logged (`the scheduler store did not open; trying again`, `attempt`, `delayMs`); a
+  `DeveloperError` (a mistake of the setup, such as `leyyo.entity.records.missing-collection`) is
+  thrown at once, never tried again (2026-12-02). So a
   database that comes up a few seconds after the service no longer fails `start`; one still down
   after the tries fails it with the last error (and is forgotten, as above). A drain ends the
   waits; `{ times: 0 }` tries once. A malformed `openRetry` is

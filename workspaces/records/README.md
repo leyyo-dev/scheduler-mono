@@ -118,8 +118,9 @@ The two collections and their indexes are the schema step `records.scheduler.{st
   the command nor `shouldCreateCollections`.
 - **In staging and production** `open()` checks that they and their indexes exist and stops with
   the developer error `leyyo.entity.records.missing-collection` until the step has run, instead of
-  failing at the first run. The scheduler tries an opening again as its `openRetry` says (5 more
-  tries by default) before the start fails.
+  failing at the first run. The scheduler does not try such an opening again: a developer error
+  (a mistake of the setup) fails the start at once, while other failures are tried again as
+  `openRetry` says.
 - `recordsSchedulerStore({ shouldCreateCollections: true })` runs `store.applySchema()` (`ensure()`
   of each collection) at every `open`, before the check, in any environment.
 
