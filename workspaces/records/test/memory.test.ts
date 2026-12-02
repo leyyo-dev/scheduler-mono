@@ -85,7 +85,7 @@ describe('the records scheduler store', () => {
       ['leyyo_scheduler_runs', 'leyyo_scheduler_controls'],
     );
     testMatch.same(await store.planSchema(), [
-      'collection leyyo_scheduler_runs, index ix_leyyo_scheduler_runs_job (job, startedMs), ' +
+      'collection leyyo_scheduler_runs, index ix_leyyo_scheduler_runs_job (job, startedMs, runId), ' +
         'index ix_leyyo_scheduler_runs_planned (job, trigger, scheduledMs), ' +
         'index ix_leyyo_scheduler_runs_started (startedMs)',
       'collection leyyo_scheduler_controls, index ix_leyyo_scheduler_controls_kept (keptMs)',

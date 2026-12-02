@@ -64,10 +64,10 @@ The collections come from the schema, not from the code above: see [Schema](#sch
 The namespace `scheduler` of the record layer; the prefix is `LEYYO_TABLE_PREFIX` of
 `@leyyo/entity-records`, `leyyo_` by default.
 
-| Collection                 | Key                                                         | Indexes                                                                              |
-| -------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `leyyo_scheduler_runs`     | the run id                                                  | `job` (job, startedMs); `planned` (job, trigger, scheduledMs); `started` (startedMs) |
-| `leyyo_scheduler_controls` | the job (its control), `change:<claim id>`, `running:<job>` | `kept` (keptMs)                                                                      |
+| Collection                 | Key                                                         | Indexes                                                                                     |
+| -------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `leyyo_scheduler_runs`     | the run id                                                  | `job` (job, startedMs, runId); `planned` (job, trigger, scheduledMs); `started` (startedMs) |
+| `leyyo_scheduler_controls` | the job (its control), `change:<claim id>`, `running:<job>` | `kept` (keptMs)                                                                             |
 
 A run is the `RunRecord` in JSON (its times as ISO strings) with `startedMs` and `scheduledMs`,
 its start and its planned time in milliseconds, for the history, `lastScheduled` and the purge. A
@@ -94,7 +94,7 @@ store's clock). A job's FQN has no colon, so these keys never meet a job's contr
 
 - Every write is an insert of an absent key or a write at the revision read, so of many pods one
   wins; no write needs a transaction. A conflict of the database between two inserts of one key
-  (MySQL may stop one as a deadlock) reads again.
+  (MySQL may stop one as a deadlock) reads again, in the record layer.
 - The heartbeat of a running run that blocks an overlap is the store's time (`now()` of the record
   layer), so a stuck run is judged by one clock on every pod (`staleMs` of the claim), not by the
   pods' clocks (`staleBefore`). The run record keeps its own `heartbeatAt` from the pod, which the
@@ -102,8 +102,9 @@ store's clock). A job's FQN has no colon, so these keys never meet a job's contr
 - The scheduler gives the purge its time (`now` less 30 days); the store expires by it.
 - The memory store's cap of runs per job (`maxRunsPerJob`) protects the memory of a pod; a records
   store has none: the purge keeps its size.
-- The record layer's `find` takes no offset and gives no count, so `listRuns` reads the entity
-  store's collection itself, on the same index (todo entity-711 of leyyo/common-mono).
+- `listRuns` pages with the record layer's `find` (`offset`, ordered by `startedMs` and `runId`,
+  both in the index `job`) and its `count`; `purge` passes its time to the layer's `expire`
+  (`expire({ field, now })`), so the store never reads the entity store's collection itself.
 
 ## Schema
 
@@ -129,7 +130,7 @@ may fail on the catalog while the first runs, so a failed `ensure` runs again (t
 and finds the objects made. `store.planSchema()` lists what it makes:
 
 ```text
-collection leyyo_scheduler_runs, index ix_leyyo_scheduler_runs_job (job, startedMs), index ix_leyyo_scheduler_runs_planned (job, trigger, scheduledMs), index ix_leyyo_scheduler_runs_started (startedMs)
+collection leyyo_scheduler_runs, index ix_leyyo_scheduler_runs_job (job, startedMs, runId), index ix_leyyo_scheduler_runs_planned (job, trigger, scheduledMs), index ix_leyyo_scheduler_runs_started (startedMs)
 collection leyyo_scheduler_controls, index ix_leyyo_scheduler_controls_kept (keptMs)
 ```
 
@@ -149,7 +150,7 @@ tables until it drops them.
 
 The shared suite (`schedulerStoreSuite` of `@leyyo/scheduler-testing`) and the scheduler's tests
 that need a shared store (at least once, run-once, a lazy job, `runTick`; scheduler-t289 to
-scheduler-t292) run on the memory entity store always, and on PostgreSQL, MySQL, MongoDB and
-Couchbase when their keys are set (`SQL_POSTGRES_*`, `SQL_MYSQL_*`, `DOCUMENT_MONGODB_*`,
+scheduler-t292) run on the memory entity store always, and on PostgreSQL, MySQL, SQL Server, Oracle, MongoDB and
+Couchbase when their keys are set (`SQL_POSTGRES_*`, `SQL_MYSQL_*`, `SQL_MSSQL_*`, `SQL_ORACLE_*` (Oracle with `SQL_ORACLE_USER=system`, which makes a user per run), `DOCUMENT_MONGODB_*`,
 `DOCUMENT_COUCHBASE_*`; the `ly-*` containers of leyyo/docker-compose). Each server run makes a
 place of its own (a schema, a database, a scope) and removes it at the end.

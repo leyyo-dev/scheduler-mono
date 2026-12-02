@@ -640,7 +640,7 @@ stores run on (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos
 DynamoDB) with no SQL or document code of its own. Its README maps each method of the contract.
 
 - **Collections.** The namespace `scheduler`: `runs` (`leyyo_scheduler_runs`, a run keyed by its
-  id, with `startedMs` and `scheduledMs` besides its ISO times; indexes `job (job, startedMs)`,
+  id, with `startedMs` and `scheduledMs` besides its ISO times; indexes `job (job, startedMs, runId)`,
   `planned (job, trigger, scheduledMs)`, `started (startedMs)`) and `controls`
   (`leyyo_scheduler_controls`: a job's control keyed by its FQN, the claims of timed changes as
   `change:<claim id>`, the running run of a job that cannot overlap as `running:<job>`; index
@@ -652,6 +652,20 @@ DynamoDB) with no SQL or document code of its own. Its README maps each method o
   steps, as on the document store, but the lock is one record per job, so of two runs claimed at
   once exactly one holds it (scheduler-t49 on every server). `claimChange` is `insertIfAbsent` of
   its claim id.
+- **Locks (lock-2, 2026-12-02).** Judged one by one, with the test of delayed-mono (its design 11):
+  - The claim of a run (`insertIfAbsent` of its id), of a takeover (of the takeover id) and of a
+    timed change (of the claim id) stay: each is the first write of the record it claims, so there
+    is no second thing to drift from it. The run's heartbeat stays in the run's record too, with
+    its self-fencing (section 6.2).
+  - The overlap lock `running:<job>` moves onto `@leyyo/lock` (decided, not yet built): it is a
+    lock with no record of its own, one per job, next to the run it names, and it can drift from
+    it (a lock left by a run that ended, a run without the lock), aged by `keptMs` that the
+    heartbeat keeps. The scheduler takes `scheduler:running:<job>` with `locks.tryAcquire` before
+    it claims a run of a job that cannot overlap, renews it while the run runs, and aborts the
+    run's signal with `RunLeaseLostError` when it is lost; the store's claim no longer looks for a
+    running run, and `running:<job>` and its purge go from the records store. `@leyyo/lock`
+    becomes a peer of `@leyyo/scheduler`, needed by a shared store with such a job. Waits until
+    the records store is free of todo entity-711 of leyyo/common-mono, which changes it now.
 - **Controls.** By compare-and-set on the record's revision (`changeControl`; `setControl` goes
   through it): `insertIfAbsent` of a missing control, `update` at the revision read, read again up
   to five times, then `JobControlConflictError`.
@@ -664,14 +678,17 @@ DynamoDB) with no SQL or document code of its own. Its README maps each method o
   where native, a sweep by revision elsewhere). No TTL is declared, which would hide a claim of a
   change once its time passed. The memory store's per-job cap is not taken over: it protects a
   pod's memory, a database keeps its size by the purge.
-- **Paging.** The layer's `find` takes no offset and gives no count, so `listRuns` reads the
-  entity store's collection itself (`find` with `offset`, `count`) on the index `job`, as
-  webhook-records does; todo entity-711 of leyyo/common-mono gives the layer both.
-- **Races the layer leaves.** On PostgreSQL two pods that run `ensure()` at once may fail on the
-  catalog (`pg_type_typname_nsp_index`, `type ... already exists`), so `applySchema` runs it again
-  (three times in all; scheduler-t293). On MySQL two inserts of one key at once may end one as a
-  deadlock (`SqlDeadlockError`, a `ConflictError`), so every insert and CAS loop of the store
-  reads again on any `ConflictError`. Both belong in the layer (entity-711).
+- **Paging.** `listRuns` pages with the layer's `find` (`offset`) and its `count` on the index
+  `job (job, startedMs, runId)`, which ends with the id the page is ordered by too; `purge` passes
+  its time to the layer (`expire({ field, now })`). Todo entity-711 of leyyo/common-mono gave the
+  layer both (2026-12-02), so the store never reads the entity store's collection itself.
+- **Races of the database.** On PostgreSQL two pods that run `ensure()` at once may fail on the
+  catalog (`pg_type_typname_nsp_index`, `type ... already exists`), and on MySQL two inserts of
+  one key at once may end one as a deadlock (`SqlDeadlockError`). The record layer runs both again
+  itself since entity-711 (`ensure()` up to three times, a deadlocked insert reads again, a
+  deadlocked update or remove writes again), so the store has no retry of its own for them; its
+  CAS loops still read again on any `ConflictError` (scheduler-t293 checks the race on every
+  server).
 - **One store by name.** The entity store is given by name; the layer defines its collections
   once, so no token, object or per-tenant function (section 3.1).
 - **The old stores.** `@leyyo/scheduler-sql` and `@leyyo/scheduler-document` (2.0.0 to 2.0.20 each)

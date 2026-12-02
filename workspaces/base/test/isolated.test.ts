@@ -19,20 +19,14 @@ const IMPORTER_URL = new URL('./fixtures/isolated/importer.ts', import.meta.url)
 const DATA = { pattern: '0 3 * * *', onError: 'continue' };
 const NIGHT = new Date('2026-11-07T03:00:00Z');
 
-/**
- * Workers of the tests load the TypeScript sources of the packages, as the test process does; a
- * job's worker takes the Node.js options of the process.
- */
-const WORKER_ARGV = ['--conditions=@leyyo/scheduler-mono', '--import', 'tsx'];
-let execArgv: string[] = [];
-
 beforeEach(() => {
-  execArgv = [...process.execArgv];
-  process.execArgv.push(...WORKER_ARGV);
+  // Workers of the tests load the TypeScript sources of the packages, as the test process does. A
+  // worker inherits the options the process started with, never a change of `process.execArgv`,
+  // and the scheduler gives its runs none, so the test sets them for every run.
+  isolated.$testUseExecArgv(['--conditions=@leyyo/scheduler-mono', '--import', 'tsx']);
 });
 
 afterEach(async () => {
-  process.execArgv.splice(0, process.execArgv.length, ...execArgv);
   schedulerTesting.reset();
   catalog.$testReset();
   developerWarnings.$testReset();

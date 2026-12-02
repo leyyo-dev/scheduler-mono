@@ -1,11 +1,6 @@
-import { ConflictError, DeveloperError, logger } from '@leyyo/core';
-import type { StoreValue, StoreWhere } from '@leyyo/entity';
-import {
-  RecordCollection,
-  RecordConflictError,
-  type RecordInsert,
-  type SystemRecord,
-} from '@leyyo/entity-records';
+import { ConflictError, logger } from '@leyyo/core';
+import type { StoreCondition, StoreValue } from '@leyyo/entity';
+import { RecordCollection, RecordConflictError, type SystemRecord } from '@leyyo/entity-records';
 import {
   JobControlConflictError,
   storedControlCodec,
@@ -94,12 +89,10 @@ const CONTROL_KIND = 'control';
 const KEPT_PATH = 'keptMs';
 /** How often a change that lost a race (a moved revision) reads the record again. */
 const TRIES = 5;
-/** How often `applySchema` runs `ensure` in all, when another pod made an object meanwhile. */
-const SCHEMA_TRIES = 3;
 
 /** The indexes of the runs: the history of a job, the planned runs of a job, the purge. */
 const RUN_INDEXES = [
-  { name: 'job', fields: ['job', 'startedMs'] },
+  { name: 'job', fields: ['job', 'startedMs', 'runId'] },
   { name: 'planned', fields: ['job', 'trigger', 'scheduledMs'] },
   { name: 'started', fields: ['startedMs'] },
 ] as const;
@@ -187,25 +180,10 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
     return Promise.resolve([plan(this.runs, RUN_INDEXES), plan(this.controls, CONTROL_INDEXES)]);
   }
 
-  /**
-   * Pods that start together race for the same objects: on PostgreSQL `CREATE TABLE IF NOT EXISTS`
-   * does not hold against a creation still running (the second fails on its catalog, as a taken
-   * key of `pg_type_typname_nsp_index` or as `type ... already exists`). So a failed `ensure` runs
-   * again: the second finds the objects the other pod made; a failure that stays (a missing
-   * permission) is thrown by the last try. A developer error is thrown at once.
-   */
+  /** Runs `ensure` of each collection; the record layer runs it again after a race of pods. */
   async applySchema(): Promise<void> {
     for (const records of [this.runs, this.controls]) {
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await records.ensure();
-          break;
-        } catch (e) {
-          if (e instanceof DeveloperError || attempt >= SCHEMA_TRIES) {
-            throw e;
-          }
-        }
-      }
+      await records.ensure();
     }
   }
 
@@ -220,7 +198,7 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
    * ids, one gets it; the other's run becomes `skipped` (`overlap`).
    */
   async claim(record: RunRecord, options: ClaimOptions): Promise<ClaimOutcome> {
-    const inserted = await this._insert(this.runs, record.runId, this._runBody(record));
+    const inserted = await this.runs.insertIfAbsent(record.runId, this._runBody(record));
     if (!inserted.isInserted) {
       return 'taken';
     }
@@ -273,17 +251,16 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
   }
 
   /**
-   * A page of a job's runs, newest first, and their count. The layer's `find` takes no offset and
-   * gives no count, so the page reads the entity store's collection itself, on the index
-   * `job (job, startedMs)` (the runs have no TTL, so none of them is hidden).
+   * A page of a job's runs, newest first, and their count, with the offset and the count of the
+   * record layer on the index `job (job, startedMs, runId)` (the runs have no TTL, so none of them
+   * is hidden).
    */
   async listRuns(
     job: string,
     page: { readonly limit: number; readonly offset: number },
   ): Promise<RunPage> {
-    const where: StoreWhere[] = [{ path: 'job', op: 'eq', values: [job] }];
-    const collection = this.runs.collection;
-    const found = await collection.find({
+    const where: StoreCondition[] = [{ path: 'job', op: 'eq', values: [job] }];
+    const found = await this.runs.find({
       where,
       orderBy: [
         { path: 'startedMs', direction: 'desc' },
@@ -291,11 +268,10 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
       ],
       limit: page.limit,
       offset: page.offset,
-      isConsistent: true,
     });
     return {
       items: found.map((r) => this._record(r.value)),
-      total: await collection.count(where, { isConsistent: true }),
+      total: await this.runs.count(where),
     };
   }
 
@@ -324,7 +300,7 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
       const next = change(found === undefined ? {} : this._control(found.value));
       const body = this._controlBody(job, next);
       if (found === undefined) {
-        if ((await this._insert(this.controls, job, body)).isInserted) {
+        if ((await this.controls.insertIfAbsent(job, body)).isInserted) {
           return next;
         }
         continue;
@@ -344,8 +320,7 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
 
   /** The first insert of the claim's id wins; the record keeps the change's time for `purge`. */
   async claimChange(claim: ChangeClaim): Promise<boolean> {
-    const inserted = await this._insert(
-      this.controls,
+    const inserted = await this.controls.insertIfAbsent(
       `${CLAIM_PREFIX}${claim.claimId}`,
       bodyOf({
         kind: CLAIM_KIND,
@@ -378,30 +353,9 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
   async purge(before: Date): Promise<number> {
     // `expire` removes what is at or before its time; the contract removes what is before.
     const at = before.getTime() - 1;
-    const removed = await this.runs.collection.expire('startedMs', at);
-    await this.controls.collection.expire(KEPT_PATH, at);
+    const removed = await this.runs.expire({ field: 'startedMs', now: at });
+    await this.controls.expire({ field: KEPT_PATH, now: at });
     return Math.max(0, removed);
-  }
-
-  /**
-   * `insertIfAbsent`, read again after a conflict of the database between two inserts of one key
-   * (MySQL may stop one of them as a deadlock), up to `TRIES` times.
-   * @throws {ConflictError} When the inserts kept meeting.
-   */
-  private async _insert(
-    records: RecordCollection,
-    key: string,
-    value: StoreValue,
-  ): Promise<RecordInsert> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await records.insertIfAbsent(key, value);
-      } catch (e) {
-        if (!(e instanceof ConflictError) || attempt >= TRIES) {
-          throw e;
-        }
-      }
-    }
   }
 
   /**
@@ -416,7 +370,7 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const found = await this.runs.get(record.runId);
       if (found === undefined) {
-        if ((await this._insert(this.runs, record.runId, body)).isInserted) {
+        if ((await this.runs.insertIfAbsent(record.runId, body)).isInserted) {
           return;
         }
         continue;
@@ -451,7 +405,7 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
     const key = `${LOCK_PREFIX}${record.job}`;
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const body = await this._lockBody(record);
-      const inserted = await this._insert(this.controls, key, body);
+      const inserted = await this.controls.insertIfAbsent(key, body);
       if (inserted.isInserted) {
         return true;
       }
