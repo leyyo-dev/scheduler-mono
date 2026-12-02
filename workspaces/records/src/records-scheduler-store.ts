@@ -158,13 +158,14 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
    * @throws {DeveloperError} `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
    */
   async open(): Promise<void> {
+    // The schema first: the start checks that the collections and their indexes exist.
+    if (this._shouldCreateCollections) {
+      await this.applySchema();
+    }
     await this.runs.start();
     await this.controls.start();
     this.runs.store.need('clock');
     this.runs.store.need('expire');
-    if (this._shouldCreateCollections) {
-      await this.applySchema();
-    }
   }
 
   planSchema(): Promise<readonly string[]> {
