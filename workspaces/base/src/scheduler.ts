@@ -1889,6 +1889,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const signal = this._openAbort.signal;
     const opening = retryTool.run(() => Promise.resolve().then(() => settings.store.open()), {
       ...settings.openRetry,
+      // A mistake of the setup (a missing collection, a store not attached) never heals by waiting.
+      isRetryable: (e) => !(e instanceof DeveloperError),
       // After a drain began: one try, without waits (an aborted signal would throw its reason).
       ...(signal.aborted ? { times: 0 } : { signal }),
       onRetry: ({ attempt, error, delayMs }) => {

@@ -32,8 +32,10 @@ export interface RecordsSchedulerStoreOptions {
   readonly clockRefreshMs?: number;
   /**
    * Creates the collections and their indexes at `open` unless they exist (`applySchema`);
-   * `false` by default: DevOps or a schema command makes them, as the README says. Pods that open
-   * together may all create them; an object another pod made meanwhile counts as made.
+   * `false` by default: the schema step `records.scheduler.{store}` of `@leyyo/core` makes them
+   * (`leyyo run core.schema`), and in development and test the start does
+   * (`schemaSteps.isOnStart`). Pods that open together may all create them; an object another pod
+   * made meanwhile counts as made.
    */
   readonly shouldCreateCollections?: boolean;
 }
@@ -54,8 +56,9 @@ export interface RecordsSchedulerStore extends SchedulerStore {
   /** What the schema step makes: the two collections and their indexes. */
   planSchema(): Promise<readonly string[]>;
   /**
-   * Creates the collections and their indexes unless they exist (`ensure()` of the record layer):
-   * a schema step, never on every connect.
+   * Creates the collections and their indexes unless they exist (`ensure()` of the record layer),
+   * never on every connect; the step `records.scheduler.{store}` of `leyyo run core.schema` does the
+   * same.
    */
   applySchema(): Promise<void>;
   /** The store's clock (`now()` of the record layer). */
@@ -154,8 +157,12 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
 
   /**
    * Finds the entity store and checks that it gives a clock (the heartbeats of running runs) and
-   * `expire` (the purge); with `shouldCreateCollections`, creates the collections first.
-   * @throws {DeveloperError} `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
+   * `expire` (the purge); with `shouldCreateCollections`, creates the collections first. `start()`
+   * of each collection makes it where `schemaSteps.isOnStart()` of `@leyyo/core` says so
+   * (development and test) and checks that it and its indexes exist, so in staging and production
+   * the start stops until `leyyo run core.schema` made them.
+   * @throws {DeveloperError} `leyyo.entity.records.missing-collection`,
+   * `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
    */
   async open(): Promise<void> {
     // The schema first: the start checks that the collections and their indexes exist.
@@ -521,7 +528,9 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
 
 /**
  * A new store of the scheduler on the system records of an entity store:
- * `CronerProvider.create().scheduler({ store: recordsSchedulerStore({ store: 'main' }) })`.
+ * `CronerProvider.create().scheduler({ store: recordsSchedulerStore({ store: 'main' }) })`. The
+ * schema step `records.scheduler.{store}` of `@leyyo/core` makes its collections (`leyyo run
+ * core.schema`); in development and test the start does.
  * @throws {DeveloperError} `leyyo.entity.records.invalid-name` for a configured table prefix that
  * makes a name too long (at the first use).
  */
