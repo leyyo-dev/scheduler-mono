@@ -33,7 +33,7 @@ and sent to the hooks. Without a plugged-in store the runs are kept in memory: t
 one pod and for tests. Each pod keeps its own runs and loses them on restart, and it keeps at most
 `SCHEDULER_MAX_RUNS_PER_JOB` runs per job (100; `memorySchedulerStore({ maxRunsPerJob })` when
 given in code), dropping the oldest ended ones first, never a running one. Services with more
-pods plug in a shared store (`@leyyo/scheduler-sql`, `@leyyo/scheduler-document`).
+pods plug in a shared store (`@leyyo/scheduler-records`, on any entity store).
 
 ```ts
 import { BaseScheduler, Scheduler, type SchedulerContext } from '@leyyo/scheduler';
@@ -63,7 +63,7 @@ pod ran is skipped. Three options of `@Scheduler` change that, each only when th
 
 - `delivery: 'at-least-once'`: a run whose pod died (no heartbeat for 3 beats) is taken over by
   another pod; the old record becomes `taken-over`, the new run has the trigger `takeover`. Only
-  for a job that may run twice, and only with a store the pods share (`@leyyo/scheduler-sql`);
+  for a job that may run twice, and only with a store the pods share (`@leyyo/scheduler-records`);
   with the store in memory it is a developer error at start.
   A takeover that does not run the job (it is paused, disabled or stopped, or another run of it
   is going) records itself `skipped` and closes the dead run as `abandoned`, with why in its
@@ -126,11 +126,11 @@ read it one writes it back and the hooks hear `applied` once; the others take th
 Every write of a control (pause, disable, stop, timed changes) is a compare-and-set
 (`changeControl` of the store, 2026-11-26): the change is applied to the control the store holds
 at the write, read again after a write between, so two pods or two commands that change one job at
-once never lose one; past a few tries it fails with `JobControlConflictError` (409). The memory,
-SQL (a `revision` column) and document (the CAS) stores have it; a store written outside Leyyo
+once never lose one; past a few tries it fails with `JobControlConflictError` (409). The memory
+and records (the revision of the record) stores have it; a store written outside Leyyo
 without it gets `findControl` and `setControl`, as before.
 
-A plug (a SQL connection, a document store, a broker, an HTTP client) is given by name, token or
+A plug (a broker, an HTTP client) is given by name, token or
 object, resolved at start, or by a function (`PlugFactory`), called at every use: for a connection
 attached while the application runs (one per tenant, made on demand). `plugs.resolve(ref, kind)`
 and `plugs.isFactory(ref, kind)` serve the plug packages.

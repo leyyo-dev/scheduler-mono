@@ -46,11 +46,11 @@ this package installs and re-exports. Patterns may have seconds (6 fields).
 
 ```ts
 import { NodeCronProvider } from '@leyyo/scheduler-node-cron';
-import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
+import { recordsSchedulerStore } from '@leyyo/scheduler-records';
 
 NodeCronProvider.create()
   .nodeCron({}) // node-cron's own options
-  .scheduler({ store: sqlSchedulerStore('billing'), maxConcurrency: 4 }) // the same for every provider
+  .scheduler({ store: recordsSchedulerStore({ store: 'billing' }), maxConcurrency: 4 }) // the same for every provider
   .attach();
 ```
 

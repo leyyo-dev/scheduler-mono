@@ -38,11 +38,11 @@ this package installs and re-exports. Patterns may have seconds (6 fields).
 
 ```ts
 import { CronerProvider } from '@leyyo/scheduler-croner';
-import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
+import { recordsSchedulerStore } from '@leyyo/scheduler-records';
 
 CronerProvider.create()
   .croner({}) // croner's own options
-  .scheduler({ store: sqlSchedulerStore('billing'), maxConcurrency: 4 }) // the same for every provider
+  .scheduler({ store: recordsSchedulerStore({ store: 'billing' }), maxConcurrency: 4 }) // the same for every provider
   .attach();
 ```
 

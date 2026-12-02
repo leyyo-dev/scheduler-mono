@@ -44,10 +44,10 @@ store and exits. Heavy jobs leave the API pods; overlap and missed times are lar
 
 ```ts
 import { K8sCronJobProvider } from '@leyyo/scheduler-k8s';
-import { sqlSchedulerStore } from '@leyyo/scheduler-sql';
+import { recordsSchedulerStore } from '@leyyo/scheduler-records';
 
 K8sCronJobProvider.create()
-  .scheduler({ store: sqlSchedulerStore('main') })
+  .scheduler({ store: recordsSchedulerStore({ store: 'main' }) })
   .attach();
 ```
 

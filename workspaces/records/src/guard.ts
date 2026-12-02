@@ -3,4 +3,4 @@
 // Symbol.metadata polyfill the decorators of the package need.
 import { packageGuard } from '@leyyo/core';
 
-packageGuard.register('@leyyo/scheduler-sql', import.meta.url);
+packageGuard.register('@leyyo/scheduler-records', import.meta.url);

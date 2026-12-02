@@ -19,8 +19,8 @@ capability:
 | a service (HTTP) | calls a service on start and finish; its own endpoints: trigger, pause, status, clear, history                   | —                                                          |
 
 The scheduler never knows a database, a broker library or an HTTP library: it depends on the base
-packages of leyyo/sql-mono, leyyo/broker-mono and leyyo/http-mono, and the application gives it a
-connection, a broker or a target.
+packages of leyyo/entity-mono (its system record layer), leyyo/broker-mono and leyyo/http-mono,
+and the application gives it an entity store, a broker or a target.
 
 The deterministic run id and the claim by insert, the split of a job into its declaration (code)
 and its control (remote), the misfire and overlap policies and the run statuses are this
@@ -28,19 +28,18 @@ repository's. A central manager, a panel, a chunk protocol and HMAC signatures a
 
 ## 2. Packages
 
-| Folder                 | Package                      | Depends on                              | Holds                                                                                                                                                      |
-| ---------------------- | ---------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workspaces/base`      | `@leyyo/scheduler`           | `@leyyo/core`                           | the area, `@Scheduler`, `BaseScheduler`, the runner, `SchedulerHost`, the store, hook and command interfaces, the memory store, `@leyyo/scheduler/testing` |
-| `workspaces/croner`    | `@leyyo/scheduler-croner`    | croner                                  | `CronerProvider`: timing in the process                                                                                                                    |
-| `workspaces/node-cron` | `@leyyo/scheduler-node-cron` | node-cron                               | `NodeCronProvider`: timing in the process                                                                                                                  |
-| `workspaces/sql`       | `@leyyo/scheduler-sql`       | `@leyyo/sql` (the base, never a driver) | the store on a SQL connection: claims, runs, controls                                                                                                      |
-| `workspaces/broker`    | `@leyyo/scheduler-broker`    | `@leyyo/broker` (the base)              | the hook that publishes run events; the consumer of commands                                                                                               |
-| `workspaces/http`      | `@leyyo/scheduler-http`      | `@leyyo/http`, `@leyyo/server`          | the hook that calls a service; the `SchedulerApi` contract and its controller                                                                              |
-| `workspaces/document`  | `@leyyo/scheduler-document`  | `@leyyo/document` (the base)            | the store on a document store: claims, runs, controls (section 6.1.3)                                                                                      |
-| `workspaces/k8s`       | `@leyyo/scheduler-k8s`       | `@leyyo/core` (its tasks)               | `K8sCronJobProvider`: timing by Kubernetes CronJobs; the one job mode (section 3.3)                                                                        |
+| Folder                 | Package                      | Depends on                               | Holds                                                                                                                                                      |
+| ---------------------- | ---------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaces/base`      | `@leyyo/scheduler`           | `@leyyo/core`                            | the area, `@Scheduler`, `BaseScheduler`, the runner, `SchedulerHost`, the store, hook and command interfaces, the memory store, `@leyyo/scheduler/testing` |
+| `workspaces/croner`    | `@leyyo/scheduler-croner`    | croner                                   | `CronerProvider`: timing in the process                                                                                                                    |
+| `workspaces/node-cron` | `@leyyo/scheduler-node-cron` | node-cron                                | `NodeCronProvider`: timing in the process                                                                                                                  |
+| `workspaces/records`   | `@leyyo/scheduler-records`   | `@leyyo/entity`, `@leyyo/entity-records` | the store on the system records of any entity store: claims, runs, controls (section 6.1.5)                                                                |
+| `workspaces/broker`    | `@leyyo/scheduler-broker`    | `@leyyo/broker` (the base)               | the hook that publishes run events; the consumer of commands                                                                                               |
+| `workspaces/http`      | `@leyyo/scheduler-http`      | `@leyyo/http`, `@leyyo/server`           | the hook that calls a service; the `SchedulerApi` contract and its controller                                                                              |
+| `workspaces/k8s`       | `@leyyo/scheduler-k8s`       | `@leyyo/core` (its tasks)                | `K8sCronJobProvider`: timing by Kubernetes CronJobs; the one job mode (section 3.3)                                                                        |
 
 - `@leyyo/core` is a peer dependency of every package; `@leyyo/scheduler` is a peer of the others,
-  and the base package of each plug (`@leyyo/sql`, `@leyyo/broker`, ...) a peer of its package.
+  and the base package of each plug (`@leyyo/entity-records`, `@leyyo/broker`, ...) a peer of its package.
 - No `scheduler-types` for now: the HTTP contract lives in `@leyyo/scheduler-http`. ⚠ A front end
   (a panel) needs the DTOs without Node.js code; revisit when a panel is planned.
 
@@ -70,7 +69,7 @@ The timing is a provider (`prv`): it says when a job is due, nothing more.
 CronerProvider.create()
   .croner({ ... }) // croner's own options
   .scheduler({
-    store: sqlSchedulerStore('billing'),
+    store: recordsSchedulerStore({ store: 'billing' }),
     maxConcurrency: 4,
     shutdownWaitMs: 30_000,
     closeTimeoutMs: 10_000, // each command channel and extension at a drain
@@ -102,21 +101,24 @@ A value that is not a positive integer (a time at most 2 147 483 647; `openTimeo
 
 ### 3.1 Plugs are given by name, token or object
 
-Everywhere the scheduler takes something it is plugged into (a SQL connection, a broker, an HTTP
+Everywhere the scheduler takes something it is plugged into (a broker, an HTTP
 target, ...), it takes it in any of three forms (user's decision, 2026-11-06; the leyyo rule
 `prv.6.3` since):
 
 ```ts
 type PlugRef<T> = string | Token<T> | T;
 
-sqlSchedulerStore('billing'); // a name: sqls.get('billing')
-sqlSchedulerStore(BILLING_DB); // a token: container.get(BILLING_DB)
-sqlSchedulerStore(billingDb); // the object `.attach()` returned, as it is
+brokerSchedulerCommands('events'); // a name: brokers.get('events')
+brokerSchedulerCommands(EVENTS); // a token: container.get(EVENTS)
+brokerSchedulerCommands(events); // the object `.attach()` returned, as it is
 ```
 
-- A name is looked up in the pool of its kind (`sqls`, `brokers`, ...): those pools hold their
+- A name is looked up in the pool of its kind (`brokers`, ...): those pools hold their
   connections by kebab-case name, and leyyo/sql-mono decided on no token per name (its design,
-  11.1). The scheduler reads the pools; sql-mono and broker-mono change nothing.
+  11.1). The scheduler reads the pools; broker-mono changes nothing.
+- The records store (section 6.1.5) is the exception: it takes the entity store by name only
+  (`recordsSchedulerStore({ store: 'main' })`), as the record layer defines its collections once
+  on a store of `entityStores`; no token, object or function.
 - A token is read from the DI container; its FQN is its identity.
 - Every form is resolved at start (`@OnReady`), never at the first run, so the order of setup does
   not matter; one that resolves to nothing, or to an object of another kind, stops the start with
@@ -129,15 +131,15 @@ A fourth form (decided and built 2026-11-13, todo [3]): a function in place of t
 attached on demand), which a name resolved at start cannot reach:
 
 ```ts
-sqlSchedulerStore(() => tenantDbName()); // gives a name, a token or the connection
+brokerSchedulerCommands(() => tenantBrokerName()); // gives a name, a token or the broker
 ```
 
 - The function is called at every use of the plug (each store call, each event a notifier sends),
   never at start; what it gives is resolved like the other forms, and a wrong kind fails that use.
   A plug that must hold one object for its life (the command consumer of the broker plug, which
   subscribes once) calls it once, when the scheduler opens.
-- Each object a function gives is prepared the first time the plug sees it, once: its tables
-  (`shouldCreateTables`) or collections are checked or made then, not at start.
+- Each object a function gives is prepared the first time the plug sees it, once, not at start
+  (the SQL and document stores made their tables there; the records store takes no function).
 - Why not a store per job (`store: (job) => ...`, the other proposal of the to-do): the scheduler
   keeps one store, so a run is found by its id alone (`clear`, `cancel`, the history) and a claim
   has one place; a function behind the plug keeps that, and the application decides in it which
@@ -555,9 +557,10 @@ and removes it at `@OnShutdown` (common-1549, 2026-11-28), next to `leyyo.delaye
 
 ## 6. Store (db)
 
-An interface of `@leyyo/scheduler`; `@leyyo/scheduler-sql` is its first implementation,
-`@leyyo/scheduler-document` the second (section 6.1.3), the memory store is in the base (tests,
-single process).
+An interface of `@leyyo/scheduler`: `@leyyo/scheduler-records` on the system records of any
+entity store (section 6.1.5) and the memory store in the base (tests, single process).
+`@leyyo/scheduler-sql` and `@leyyo/scheduler-document` were the first two (sections 6.1.1 and
+6.1.3); they went on 2026-12-02.
 
 ### 6.1 One run per scheduled time
 
@@ -576,30 +579,13 @@ single process).
   (`(job, 'start', version)`): three pods of one version run it once. Without a store every
   process runs it once.
 
-### 6.1.1 On leyyo/sql-mono
+### 6.1.1 On leyyo/sql-mono (removed 2026-12-02)
 
-Checked on 2026-11-06: the claim needs nothing new from `@leyyo/sql`.
-
-- A connection offers only `execute(sql, params)` → `{ rows, affected }` and `native`; parameters
-  are written as each database writes them (`$1`, `?`, `@name`, `:name`). So `@leyyo/scheduler-sql`
-  keeps its statements per dialect, chosen by the connection's `tech`; an unknown `tech` stops the
-  start with a `DeveloperError`. JSON columns: `jsonb` in PostgreSQL, `TEXT` in SQLite.
-- PostgreSQL and SQLite (the drivers of sql-mono's phase 1) share the claim:
-  `INSERT INTO scheduler_runs (...) SELECT ... ON CONFLICT (run_id) DO NOTHING` (the run id is
-  derived from the job and its time, so it is the key; the same statement writes `skipped` for an
-  overlap);
-  `affected` is 1 when this pod won, 0 when another one did. No `RETURNING`: the SQLite driver
-  counts no `affected` for a statement that returns columns.
-- MySQL, MSSQL and Oracle (later in sql-mono): `INSERT IGNORE` on MySQL; a plain insert on the
-  others, catching `SqlConstraintError` (the table's only constraint that can fail is its primary
-  key).
-- Tables (`nam.14`): `scheduler_runs`, `scheduler_controls`. sql-mono has no migrations. The
-  store's option `shouldCreateTables` (default `false`; user's decision, 2026-11-06): the store
-  creates them (`CREATE TABLE IF NOT EXISTS`) only when asked, otherwise a missing table stops the
-  start with a clear error; the DDL is in the package's README.
-- The database is unreachable while claiming (`SqlUnavailableError`): the run is `skipped`
-  (reason `store-down`) and the error logged, so "once" is never broken (like `cas.1.6`; user's
-  decision, 2026-11-06).
+`@leyyo/scheduler-sql` wrote its own statements per dialect (PostgreSQL and SQLite) on a
+connection of `@leyyo/sql`: `scheduler_runs` keyed by the run id (`INSERT ... ON CONFLICT DO
+NOTHING`), `scheduler_controls` with a `revision` for the compare-and-set, the running run of a job
+that cannot overlap as a row `running:<job>` aged by the database's clock, `shouldCreateTables`
+with the DDL in its README. The records store (section 6.1.5) replaced it.
 
 ### 6.1.2 At least once (decided and built 2026-11-13)
 
@@ -616,25 +602,14 @@ Checked on 2026-11-06: the claim needs nothing new from `@leyyo/sql`.
   old record `taken-over` and runs the job with the trigger `takeover` (the old run's scheduled
   time and payload).
 - It needs a store the pods share (`isShared` of `SchedulerStore`; `false` for the store in
-  memory, `true` for `@leyyo/scheduler-sql`): the option without one is the developer error
+  memory, `true` for `@leyyo/scheduler-records`): the option without one is the developer error
   `leyyo.scheduler.at-least-once-without-store` at start.
 
-### 6.1.3 On leyyo/document-mono (built 2026-11-13)
+### 6.1.3 On leyyo/document-mono (removed 2026-12-02)
 
-`@leyyo/scheduler-document`, `documentSchedulerStore(ref, options)`: the store on a store of
-`@leyyo/document` (Couchbase, MongoDB, ... ; never a driver).
-
-- Two collections, `scheduler_runs` (a run keyed by its id) and `scheduler_controls` (a control
-  keyed by its job, and the claims of timed changes as `change:<claim id>`); their names are
-  options. Times are ISO 8601 strings in UTC, so they sort as text.
-- The claim is `insert`, which fails on a taken key (`DocumentExistsError`): the first pod wins.
-  With `canOverlap: false` a query for a `running` run of the job with a fresh heartbeat comes
-  first, and the run is inserted `skipped` (`overlap`) when there is one. Unlike the one SQL
-  statement, the query and the insert are two steps: two different times of one job claimed at the
-  same moment may both run (rare; the same time still runs once).
-- `shouldCreateCollections` (default `false`) makes the collections and their indexes (`job,
-startedAt`; `startedAt`; `kind, at`), as `shouldCreateTables` does; Couchbase runs no query
-  without an index. Queries read their own writes (`isConsistent`).
+`@leyyo/scheduler-document` kept the same two collections on a store of `@leyyo/document`, claimed
+by `insert` and written by CAS, with the running run of a job aged by the pods' clocks. The records
+store (section 6.1.5) replaced it.
 
 ### 6.1.4 A missed time runs once (decided 2026-11-06, built 2026-11-13)
 
@@ -654,6 +629,60 @@ start, with the trigger `misfire`.
   fails (`leyyo.scheduler.run-once-without-store`, `leyyo.scheduler.run-once-not-supported`; the
   CronJob provider leaves missed times to Kubernetes).
 
+### 6.1.5 The records store (entity-681, built 2026-12-02)
+
+`@leyyo/scheduler-records`, `recordsSchedulerStore({ store, clockRefreshMs?,
+shouldCreateCollections? })`: the store on the system record layer of leyyo/entity-mono
+(`@leyyo/entity-records`, its design 12.2), so the scheduler runs on every database the entity
+stores run on (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore,
+DynamoDB) with no SQL or document code of its own. Its README maps each method of the contract.
+
+- **Collections.** The namespace `scheduler`: `runs` (`leyyo_scheduler_runs`, a run keyed by its
+  id, with `startedMs` and `scheduledMs` besides its ISO times; indexes `job (job, startedMs)`,
+  `planned (job, trigger, scheduledMs)`, `started (startedMs)`) and `controls`
+  (`leyyo_scheduler_controls`: a job's control keyed by its FQN, the claims of timed changes as
+  `change:<claim id>`, the running run of a job that cannot overlap as `running:<job>`; index
+  `kept (keptMs)`). The prefix is `LEYYO_TABLE_PREFIX`, `leyyo_` by default.
+- **Claims.** A run is claimed by `insertIfAbsent` of its id: the first pod wins, the others get
+  `taken`. A job that cannot overlap then takes `running:<job>`: an insert, or a write at the
+  revision read when its `keptMs` (the last heartbeat, by the store's clock) is older than
+  `staleMs`; the loser's run is written `skipped` (`overlap`). The insert and the lock are two
+  steps, as on the document store, but the lock is one record per job, so of two runs claimed at
+  once exactly one holds it (scheduler-t49 on every server). `claimChange` is `insertIfAbsent` of
+  its claim id.
+- **Controls.** By compare-and-set on the record's revision (`changeControl`; `setControl` goes
+  through it): `insertIfAbsent` of a missing control, `update` at the revision read, read again up
+  to five times, then `JobControlConflictError`.
+- **Times.** The heartbeat of a running run that blocks an overlap is `now()` of the record layer,
+  the store's clock, so a stuck run is judged by one clock on every pod; the claim's `staleMs` is
+  used, `staleBefore` (the pod's clock) is not. The run's `heartbeatAt` stays the pod's, which the
+  takeover reads as before. The purge's time is the scheduler's (the contract passes it).
+- **Retention.** `purge(before)` is `expire` of the layer's collections at `before - 1`: on
+  `startedMs` for the runs, on `keptMs` for the claims and the marks of dead runs (one `DELETE`
+  where native, a sweep by revision elsewhere). No TTL is declared, which would hide a claim of a
+  change once its time passed. The memory store's per-job cap is not taken over: it protects a
+  pod's memory, a database keeps its size by the purge.
+- **Paging.** The layer's `find` takes no offset and gives no count, so `listRuns` reads the
+  entity store's collection itself (`find` with `offset`, `count`) on the index `job`, as
+  webhook-records does; todo entity-711 of leyyo/common-mono gives the layer both.
+- **Races the layer leaves.** On PostgreSQL two pods that run `ensure()` at once may fail on the
+  catalog (`pg_type_typname_nsp_index`, `type ... already exists`), so `applySchema` runs it again
+  (three times in all; scheduler-t293). On MySQL two inserts of one key at once may end one as a
+  deadlock (`SqlDeadlockError`, a `ConflictError`), so every insert and CAS loop of the store
+  reads again on any `ConflictError`. Both belong in the layer (entity-711).
+- **One store by name.** The entity store is given by name; the layer defines its collections
+  once, so no token, object or per-tenant function (section 3.1).
+- **The old stores.** `@leyyo/scheduler-sql` and `@leyyo/scheduler-document` (2.0.0 to 2.0.20 each)
+  were on Verdaccio only, never on npmjs. One repository uses `@leyyo/scheduler-sql`:
+  leyyo/nest-vs-leyyo-mono (`workspaces/cron/leyyo`, `^2.0.7`, a measured sample). So their
+  workspaces were deleted here and the published versions stay on Verdaccio, to be deprecated
+  there (`npm deprecate`, by the developer) once that sample moves to the records store. Their
+  tables (`scheduler_runs`, `scheduler_controls`) get no migration: the records store does not read
+  them. Their own tests (the dialects, the transaction, the added columns, the CAS of the lock)
+  went with them; the shared suite and scheduler-t284 to scheduler-t293 cover the records store:
+  the lazy job claimed once is scheduler-t291 now, the quiet creation by pods that start together
+  scheduler-t293.
+
 ### 6.2 The run record
 
 `job`, `runId`, `trigger`, `scheduledAt`, `startedAt`, `finishedAt`, `durationMs`, `pod`
@@ -671,11 +700,10 @@ Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with 
   remote control).
 - The writes of a run's record go one after the other (2026-11-15): the final write waits for a
   heartbeat still on its way, so a heartbeat never lands between the end's read and its write
-  (the document store also reads its lock again once on a CAS conflict). A final write that fails
+  (the records store also reads its lock again once on a revision conflict). A final write that fails
   is tried again, 5 times over about 30 seconds, while the heartbeat keeps the record fresh, so a
   blip of the store at the end of a run does not let another pod take over a run that succeeded;
-  after the last try it is logged as an error. The SQL store inserts a run and takes its job's
-  lock in one transaction.
+  after the last try it is logged as an error.
 - Self-fencing (2026-11-16): another pod takes a job over once its run's heartbeat is older than
   three beats, while the running pod cannot tell that it lost the lease (the store's `update`
   answers nothing about it). So the scheduler keeps, per run, the time of the last heartbeat the
@@ -684,8 +712,8 @@ Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with 
   `ctx.signal` is aborted with `RunLeaseLostError` (503) and a warning is logged. The run ends as
   `failed` with that error, written by the retries of the final write once the store takes writes
   again (best effort). A job that ignores its signal is closed after the grace of one beat, as
-  for a timeout. The store contract is unchanged; the document store's `_write` now throws its
-  last CAS conflict after 5 tries instead of returning, so a lost write is never silent.
+  for a timeout. The store contract is unchanged; the records store's run write throws its last
+  revision conflict after 5 tries instead of returning, so a lost write is never silent.
 - How long records are kept (user's decision, 2026-11-06): with a hook that keeps the history
   (`scheduler.hook(h, { keepsHistory: true })`, a service that receives the records, section 7),
   that service or the database decides and removes them. Without one, the store removes records older than 30 days itself (a purge after the runs,
@@ -726,8 +754,8 @@ The remote state of a job, apart from its declaration (`JobControl`):
 
 A scheduled or start run is skipped when the job is disabled (`disabled`), stopped (`stopped`) or
 paused (`paused`), in that order; a manual trigger is not (the call is explicit). With a store the
-control is durable and shared; pods read it before each run. The SQL store keeps each part in its
-own JSON column of `scheduler_controls`.
+control is durable and shared; pods read it before each run. The records store keeps the parts as
+the JSON body of the job's record in `leyyo_scheduler_controls`.
 
 ## 7. Hooks
 

@@ -2422,7 +2422,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
           jobs: jobs.map((j) => j.id),
           store: store.name,
           hint: 'A run whose pod died is taken over by another pod, which sees it only in a store the pods share; the store in memory dies with its pod.',
-          fix: 'Plug in a shared store (SqlSchedulerStore of @leyyo/scheduler-sql) in the setup of the scheduler, or leave delivery out for at most once.',
+          fix: 'Plug in a shared store (recordsSchedulerStore of @leyyo/scheduler-records) in the setup of the scheduler, or leave delivery out for at most once.',
         },
       );
     }
@@ -2451,7 +2451,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
           jobs: ids,
           store: store.name,
           hint: 'A missed time is one of the pattern after the newest planned run of the job; only a store the pods share, and that keeps it (lastScheduled), knows it after a restart.',
-          fix: 'Plug in a shared store (sqlSchedulerStore of @leyyo/scheduler-sql, documentSchedulerStore of @leyyo/scheduler-document) in the setup of the scheduler, or leave misfirePolicy out to skip missed times.',
+          fix: 'Plug in a shared store (recordsSchedulerStore of @leyyo/scheduler-records) in the setup of the scheduler, or leave misfirePolicy out to skip missed times.',
         },
       );
     }

@@ -37,7 +37,7 @@ export interface RunPage {
 
 /**
  * Where the runs and the controls of the jobs are kept. Without a plugged-in store the scheduler
- * keeps them in memory (`memorySchedulerStore()`); a shared store (`@leyyo/scheduler-sql`) gives
+ * keeps them in memory (`memorySchedulerStore()`); a shared store (`@leyyo/scheduler-records`) gives
  * one run per scheduled time across pods and a shared history.
  */
 export interface SchedulerStore {

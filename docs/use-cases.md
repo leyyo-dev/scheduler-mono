@@ -26,28 +26,28 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 }
 
 CronerProvider.create()
-  .scheduler({ store: sqlSchedulerStore('billing') }) // or documentSchedulerStore('main')
+  .scheduler({ store: recordsSchedulerStore({ store: 'billing' }) }) // an entity store, by name
   .attach();
 ```
 
 **What it brings.**
 
 - Scaling a service out never runs a job twice; nothing to write for it.
-- The claim lives in the database the service already has (PostgreSQL, SQLite, Couchbase,
-  MongoDB, ...), never in a cache.
+- The claim lives in the database the service already has (PostgreSQL, MySQL, SQL Server,
+  Oracle, MongoDB, Couchbase, ...: any entity store), never in a cache.
 - `shouldRunOnStart` runs a job once per deploy with a store: three pods of one version run it
   once.
 - Without a store the same code runs in one process, with the runs kept in memory: good for local
   work and tests.
 
 **Why it is shaped this way.** The id of a scheduled run is a UUID v5 of the job and its time, so
-every pod computes the same id and the first insert wins (`INSERT ... ON CONFLICT DO NOTHING` in
-SQL, `insert` failing on a taken key in a document store). Redis is not used: it is a cache only,
+every pod computes the same id and the first insert wins (`insertIfAbsent` of the record layer of
+`@leyyo/entity-records`, on any entity store). Redis is not used: it is a cache only,
 and a restart would lose the claim. The default guarantee is at most once per time.
 
 **scheduler-u18**
 
-**scheduler-e228** scheduler-t225, scheduler-t226, scheduler-t227 — pods that start together and create the tables (`shouldCreateTables`) all start quietly: an object another pod made in the meantime counts as made
+**scheduler-e228** scheduler-t293 — pods that start together and create the collections (`shouldCreateCollections`) all start quietly: an object another pod made in the meantime counts as made
 
 ## A job that must not overlap, across pods (2026-11-06)
 
@@ -64,8 +64,9 @@ as `skipped` (`overlap`).
 **What it brings.**
 
 - No two runs of a job at once in the whole service, with a skipped record that says why.
-- On SQL it is one conditional upsert, so of two pods exactly one runs. On a document store two
-  different times of one job claimed at the same moment may both run; the README says so.
+- The running run of a job is one record (`running:<job>`), taken by an insert or a write at the
+  revision read, so of two pods exactly one runs, on every entity store; a run is stuck by the
+  store's clock, not the pods'.
 
 **scheduler-u19**
 
@@ -333,7 +334,7 @@ serving, runs the job through `scheduler.runDue(job, scheduledAt)`, records it a
 
 ```ts
 K8sCronJobProvider.create()
-  .scheduler({ store: sqlSchedulerStore('main') })
+  .scheduler({ store: recordsSchedulerStore({ store: 'main' }) })
   .attach();
 ```
 
@@ -422,7 +423,7 @@ scheduler.lazy('velo.reports.ReportScheduler', { pattern: '0 3 1 * *', timeoutMs
 - A file that does not load fails its run with a developer error, logged once; the scheduler and the
   other jobs go on.
 
-**scheduler-u241** scheduler-t231, scheduler-t232, scheduler-t234, scheduler-t235, scheduler-t236, scheduler-t237, scheduler-t240, scheduler-t245, scheduler-t246, scheduler-t247
+**scheduler-u241** scheduler-t231, scheduler-t232, scheduler-t234, scheduler-t235, scheduler-t236, scheduler-t237, scheduler-t240, scheduler-t291, scheduler-t246, scheduler-t247
 
 **scheduler-e242** scheduler-t239 — a load that fails is forgotten: the next run of the job tries the load again instead of marking the job broken for the life of the pod (a module whose top level threw stays failed in the module cache of Node.js, so that one needs a restart)
 
