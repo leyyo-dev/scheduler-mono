@@ -144,7 +144,7 @@ imported is no longer timed, which an application on the global container (`boot
 `classes`) never notices. By hand, `scheduler.mount({ jobs })` mounts the given classes,
 `scheduler.mount({ container })` the jobs of that container, and `scheduler.mount()` those of the
 global container. A job class an application overrides (`@Overrider` of `@leyyo/core`) is one job:
-it is mounted and run once, as the overrider, also when a list given by hand names both classes or
+it is mounted and run once, as the overrider (scheduler-t280, scheduler-t281), also when a list given by hand names both classes or
 the job is triggered by either class; it keeps the name of the class it overrides, so its runs,
 pauses and triggers are still found. The beat's takeover of dead runs, a heartbeat write on its way and the close of a run
 that ignored its signal are deferred work of `backgroundWork` (`@leyyo/core`), so the stop of the
