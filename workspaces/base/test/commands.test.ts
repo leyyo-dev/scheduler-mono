@@ -1,4 +1,4 @@
-import { afterEach, describe, test, vi } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { generateKeyPairSync } from 'node:crypto';
 import { config, hubSigning, logger, systemInfo } from '@leyyo/core';
@@ -393,6 +393,98 @@ describe('commands from a transport', () => {
           'scheduler.pause-job:unsigned',
         ],
       );
+    } finally {
+      logger.$testReset();
+      hubSigning.$testReset();
+      config.$testReset();
+    }
+  });
+
+  /** Leaves the process without DEPLOY_ENV and NODE_ENV for one test; Vitest sets NODE_ENV=test. */
+  const unstate = (): void => {
+    const saved = { DEPLOY_ENV: process.env['DEPLOY_ENV'], NODE_ENV: process.env['NODE_ENV'] };
+    onTestFinished(() => {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) {
+          Reflect.deleteProperty(process.env, key);
+        } else {
+          process.env[key] = value;
+        }
+      }
+    });
+    Reflect.deleteProperty(process.env, 'DEPLOY_ENV');
+    Reflect.deleteProperty(process.env, 'NODE_ENV');
+  };
+
+  const REFUSED_AT_START =
+    'scheduler commands are refused: there is no hub key to check them in production';
+
+  test('[scheduler-t282] an unstated environment is production: without a hub key every command is refused, said once at start', async () => {
+    unstate();
+    const lines = logger.$testCapture();
+    try {
+      config.load({ sources: [testTool.source({}, 'env')] });
+      const transport = new FakeTransport();
+      scheduler.hook(transport);
+      await start();
+      // A second transport after the start says nothing more.
+      scheduler.hook(new FakeTransport());
+      const ch = SCHEDULER_COMMAND_CHANNELS;
+      await transport.deliver(ch.stopAll, { service: systemInfo.serviceName, reason: 'x' });
+      await scheduler.runCommand(ch.pauseJob, { job: 'NightlyScheduler', reason: 'x' });
+      const state = await scheduler.state(NightlyScheduler);
+      assert.equal(state.isStopped, false);
+      assert.equal(state.isPaused, false);
+      assert.equal(lines.filter((l) => l.message === REFUSED_AT_START).length, 1);
+      testMatch.same(
+        lines
+          .filter((l) => l.message === 'a scheduler command without a valid signature is dropped')
+          .map((l) => `${String(l.fields?.['channel'])}:${String(l.fields?.['reason'])}`),
+        ['scheduler.stop-all:unsigned', 'scheduler.pause-job:unsigned'],
+      );
+    } finally {
+      logger.$testReset();
+      config.$testReset();
+    }
+  });
+
+  test('[scheduler-t283] in production an extension that takes commands is named at start; staging and a local run take commands again', async () => {
+    const lines = logger.$testCapture();
+    const startWith = async (values: Record<string, string>): Promise<boolean> => {
+      config.load({ sources: [testTool.source(values, 'env')] });
+      ManualSchedulerProvider.create()
+        .scheduler({
+          heartbeatMs: 1_000,
+          extensions: [{ name: 'commands', takesCommands: true, open: () => Promise.resolve() }],
+        })
+        .attach();
+      scheduler.mount({ jobs: [NightlyScheduler] });
+      await scheduler.start();
+      await scheduler.runCommand(SCHEDULER_COMMAND_CHANNELS.pauseJob, {
+        job: 'NightlyScheduler',
+        reason: 'x',
+      });
+      const isPaused = (await scheduler.state(NightlyScheduler)).isPaused;
+      schedulerTesting.reset();
+      config.$testReset();
+      return isPaused;
+    };
+    try {
+      assert.equal(await startWith({ DEPLOY_ENV: 'production' }), false);
+      assert.equal(lines.filter((l) => l.message === REFUSED_AT_START).length, 1);
+      // An extension that takes no commands (the HTTP routes check their callers) says nothing.
+      config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' }, 'env')] });
+      ManualSchedulerProvider.create()
+        .scheduler({ extensions: [{ name: 'routes', open: () => Promise.resolve() }] })
+        .attach();
+      scheduler.mount({ jobs: [NightlyScheduler] });
+      await scheduler.start();
+      schedulerTesting.reset();
+      config.$testReset();
+      assert.equal(lines.filter((l) => l.message === REFUSED_AT_START).length, 1);
+      assert.equal(await startWith({ DEPLOY_ENV: 'staging' }), true);
+      assert.equal(await startWith({ DEPLOY_ENV: 'production', IS_LOCAL: 'true' }), true);
+      assert.equal(lines.filter((l) => l.message === REFUSED_AT_START).length, 1);
     } finally {
       logger.$testReset();
       hubSigning.$testReset();

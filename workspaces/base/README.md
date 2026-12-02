@@ -143,7 +143,10 @@ too, once their unit loads) come from that container. An application that lists 
 imported is no longer timed, which an application on the global container (`bootstrap` without
 `classes`) never notices. By hand, `scheduler.mount({ jobs })` mounts the given classes,
 `scheduler.mount({ container })` the jobs of that container, and `scheduler.mount()` those of the
-global container. The beat's takeover of dead runs, a heartbeat write on its way and the close of a run
+global container. A job class an application overrides (`@Overrider` of `@leyyo/core`) is one job:
+it is mounted and run once, as the overrider, also when a list given by hand names both classes or
+the job is triggered by either class; it keeps the name of the class it overrides, so its runs,
+pauses and triggers are still found. The beat's takeover of dead runs, a heartbeat write on its way and the close of a run
 that ignored its signal are deferred work of `backgroundWork` (`@leyyo/core`), so the stop of the
 application waits for them (at most a hook's time) before the shutdown hooks close the store; the
 preloads of lazy jobs are not waited for. The heartbeat of a running run stays a timer of its own:
@@ -458,7 +461,11 @@ enough; `stop-all`, `start-all` and `trigger-job` must name the service
 With `HUB_VERIFY_KEY` (or `HUB_SIGNING_KEY`) of `@leyyo/core` set, a command runs only when the
 central application signed it (`hubSigning`, as the hub areas); an unsigned or badly signed one
 is dropped, warned at most once a minute per channel and reason. Without a key every command is
-taken. The contract of hooks and transports, and of the signatures, is `docs/hooks.md` of
+taken outside production; in production (`deployment.environment` of `@leyyo/core`, which is
+`production` until `DEPLOY_ENV` or `NODE_ENV` states the environment) without `IS_LOCAL=true`
+every command is dropped as `unsigned`, and a scheduler that takes commands (a transport of
+`scheduler.hook`, an extension with `takesCommands` such as the broker plug) says so once at
+start with an error line; the jobs run as timed. The contract of hooks and transports, and of the signatures, is `docs/hooks.md` of
 leyyo/common-mono (section 6.12).
 
 Opening the store is tried again when it fails (`openRetry` of `.scheduler({...})`, through

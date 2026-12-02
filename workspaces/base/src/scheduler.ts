@@ -10,6 +10,7 @@ import {
   container as globalContainer,
   DeveloperError,
   HookSet,
+  hubSigning,
   isHookTransport,
   isolated,
   IsolatedTimeoutError,
@@ -20,6 +21,8 @@ import {
   nameOf,
   provider,
   registry,
+  resolveForward,
+  resolveOriginal,
   ServiceUnavailableError,
   setupError,
   systemInfo,
@@ -468,6 +471,8 @@ export interface SchedulerEngine {
    * Runs the data of a command channel (`scheduler.pause-job`, ...) through `commands`: what the
    * transports and the broker plug hand over. With `HUB_VERIFY_KEY` (or `HUB_SIGNING_KEY`) set, a
    * command not signed by the central application is dropped (`hubSigning`, as the hub areas);
+   * without a key every command is dropped in production (`hubSigning.isKeyRequired`), which the
+   * start says once;
    * `stop-all`, `start-all` and `trigger-job` without a `service` are dropped; malformed data is
    * dropped; a job or a run this process does not have is skipped.
    * @throws {DeveloperError} for a malformed hub key.
@@ -659,6 +664,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
   private _stopBeat: StopWork | undefined;
   private _isKeepingHistory = false;
   private _isStarted = false;
+  /** Whether the start said that the commands are refused for want of a key (once). */
+  private _hasSaidUnsigned = false;
   /** Whether `mount` ran; a tick mounts the jobs once before. */
   private _isMounted = false;
   /** The container `mount` was given: the jobs' instances come from it; the global one without. */
@@ -683,6 +690,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       this._isKeepingHistory = true;
     }
     if (this._isStarted && isHookTransport(value)) {
+      this._checkCommandKeys();
       void this._consume(value);
     }
   }
@@ -723,9 +731,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
     options: { readonly jobs?: readonly AnyClass[]; readonly container?: Container } = {},
   ): void {
     this._container = options.container;
-    const classes = options.jobs ?? (options.container ?? globalContainer).classesBy(schedulerDef);
+    // A list given by hand may name a class and its overrider; the container's list has each once.
+    const classes = this._onePerTarget(
+      options.jobs ?? (options.container ?? globalContainer).classesBy(schedulerDef),
+    );
     for (const cls of classes) {
-      const id = nameOf(cls);
+      const id = this._idOf(cls);
       if (this._lazy.has(id)) {
         // A lazy job's class imported before the start (by other code): its declaration is still
         // the lazy one, and the class may declare nothing.
@@ -736,7 +747,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
       // eager one, from its class; its record is only compared with the class.
       lazyRecords.verify(id, this._classOptions(cls) ?? {});
       const known = this._jobs.get(id);
-      if (known !== undefined && known.eager?.cls !== cls) {
+      // A job asked for before the mount (`_find`) may have been compiled from the class it
+      // overrides: the same job, not a duplicate.
+      if (
+        known !== undefined &&
+        (known.eager === undefined || resolveOriginal(known.eager.cls) !== resolveOriginal(cls))
+      ) {
         throw setupError(
           'leyyo.scheduler.duplicate-job',
           `Two jobs are known as ${id}; give one of them an @Fqn`,
@@ -809,6 +825,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
       log.debug('no jobs and no timing provider; the scheduler starts nothing');
       return;
     }
+    // Before the extensions open: the broker plug subscribes in its `open`.
+    this._checkCommandKeys();
     await this._open();
     this._checkDelivery();
     this._checkMisfire();
@@ -1224,6 +1242,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   $testReset(): void {
+    this._hasSaidUnsigned = false;
     this._jobs.clear();
     this._lazy.clear();
     this._clearPreloads();
@@ -1585,8 +1604,39 @@ class SchedulerEngineImpl implements SchedulerEngine {
     return record;
   }
 
+  /**
+   * The name a job class is known by: that of the class it overrides, when it is an `@Overrider`,
+   * so a job and its overrider are one job, and its runs, pauses and triggers stay found (11a-01).
+   */
+  private _idOf(cls: AnyClass): string {
+    return nameOf(resolveOriginal(cls));
+  }
+
+  /**
+   * The classes with one class per overridden job, in the order of their first mention: the
+   * overrider the container builds for the job when it is listed, else an overrider that is,
+   * else the job's own class; a job class and its overrider would otherwise both be mounted, and
+   * the job run twice (11a-01).
+   */
+  private _onePerTarget(classes: readonly AnyClass[]): AnyClass[] {
+    const byTarget = new Map<AnyClass, AnyClass[]>();
+    for (const cls of classes) {
+      const target = resolveOriginal(cls);
+      const listed = byTarget.get(target);
+      if (listed === undefined) {
+        byTarget.set(target, [cls]);
+      } else if (!listed.includes(cls)) {
+        listed.push(cls);
+      }
+    }
+    return [...byTarget].map(([target, listed]) => {
+      const latest = resolveForward(target);
+      return listed.includes(latest) ? latest : (listed.find((c) => c !== target) ?? target);
+    });
+  }
+
   private _find(target: AnyClass | string): MountedJob {
-    const id = typeof target === 'string' ? target : nameOf(target);
+    const id = typeof target === 'string' ? target : this._idOf(target);
     const known = this._jobs.get(id);
     if (known !== undefined) {
       return known;
@@ -1659,6 +1709,29 @@ class SchedulerEngineImpl implements SchedulerEngine {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Says once, at start, that every command is refused: the scheduler takes commands (a transport
+   * of `hook`, an extension with `takesCommands`) and there is no hub key to check them where one
+   * is required (`hubSigning.isKeyRequired`: production, also while the environment is not stated,
+   * outside local runs). `runCommand` refuses them (`hubSigning.openCommand`); the jobs run.
+   */
+  private _checkCommandKeys(): void {
+    if (this._hasSaidUnsigned || !hubSigning.isKeyRequired) {
+      return;
+    }
+    const takesCommands =
+      this._hooks.$leyyo.transports.length > 0 ||
+      this._getSettings().extensions.some((e) => e.takesCommands === true);
+    if (!takesCommands || hubSigning.keysOf().current !== undefined) {
+      return;
+    }
+    this._hasSaidUnsigned = true;
+    log.error('scheduler commands are refused: there is no hub key to check them in production', {
+      hint: 'Anyone who can publish on the command channels could stop, trigger or reschedule the jobs; in production (also while neither DEPLOY_ENV nor NODE_ENV states the environment) only commands signed by the central application run. The jobs run as timed.',
+      fix: 'Set HUB_VERIFY_KEY to the public Ed25519 key of the central application, which signs with its private key (HUB_SIGNING_KEY); on a developer machine set DEPLOY_ENV=development or IS_LOCAL=true.',
+    });
   }
 
   /**

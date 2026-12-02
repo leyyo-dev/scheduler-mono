@@ -357,15 +357,22 @@ describe('the scheduled entry point and the background work', () => {
   });
 });
 
+/**
+ * When the dead runs started: a day ago, within the 30 days the scheduler keeps runs, so the purge
+ * of a start never removes them before the takeover reads them (a fixed date ages out).
+ */
+const DEAD_AT = new Date(
+  Math.floor(Date.now() / 86_400_000) * 86_400_000 - 86_400_000 + 4 * 3_600_000,
+);
 /** A run of a pod that died long ago. */
 function deadRun(job: string, runId: string): RunRecord {
   return {
     job,
     runId,
     trigger: 'schedule',
-    scheduledAt: new Date('2026-11-01T04:00:00Z'),
-    startedAt: new Date('2026-11-01T04:00:00Z'),
-    heartbeatAt: new Date('2026-11-01T04:00:05Z'),
+    scheduledAt: DEAD_AT,
+    startedAt: DEAD_AT,
+    heartbeatAt: new Date(DEAD_AT.getTime() + 5_000),
     pod: 'gone',
     status: 'running',
     errorCount: 0,

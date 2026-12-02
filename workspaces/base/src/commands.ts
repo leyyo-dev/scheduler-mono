@@ -364,7 +364,8 @@ export class SchedulerCommandsImpl implements SchedulerCommands {
  * Runs the data of a command channel through `SchedulerCommands`: what a transport consumes and
  * what the broker plug takes. The signature is checked first, as the hub checks its downstream
  * messages (leyyo/common-mono `docs/hooks.md`, section 6.12): with `HUB_VERIFY_KEY` (or
- * `HUB_SIGNING_KEY`) set, a command not signed by the central application is dropped. A command
+ * `HUB_SIGNING_KEY`) set, a command not signed by the central application is dropped; without one,
+ * in production every command is dropped. A command
  * for another service (`service`) is skipped; `stop-all`, `start-all` and `trigger-job` without
  * one are dropped; malformed data is dropped with a warning; a job or a run this process does not
  * have is skipped.
@@ -375,9 +376,11 @@ export interface SchedulerCommandRouter {
    * `RunNotFoundError` and `RunNotActiveError` (skipped) and a client error of its data
    * (`BadRequestError`: `InvalidTimeError`, `InvalidChangeError`, `DryRunRefusedError`), which is
    * dropped with a warning: it would fail the same way on every delivery. A command without a
-   * valid signature while a key is set (`hubSigning.open` with `hubSigning.keysOf()`) is dropped,
-   * warned at most once a minute per channel and reason; without a key every command is taken, its
-   * signature removed. A command whose `service` is not this process's service name is skipped;
+   * valid signature while a key is set (`hubSigning.openCommand` with `hubSigning.keysOf()`) is
+   * dropped, warned at most once a minute per channel and reason; without a key every command is
+   * taken, its signature removed, except where a key is required (`hubSigning.isKeyRequired`:
+   * production, also while the environment is not stated, outside local runs), where it is dropped
+   * as `unsigned`. A command whose `service` is not this process's service name is skipped;
    * one of `SCHEDULER_TARGETED_CHANNELS` without a `service` is dropped with a warning.
    * @throws {DeveloperError} `leyyo.core.hub.signing-key-short`,
    * `leyyo.core.hub.signing-key-invalid` for a malformed key.
@@ -392,7 +395,7 @@ class SchedulerCommandRouterImpl implements SchedulerCommandRouter {
   private readonly _refused = new Map<string, { at: number; count: number }>();
 
   async run(commands: SchedulerCommands, channel: string, data: unknown): Promise<void> {
-    const opened = await hubSigning.open(channel, data, hubSigning.keysOf());
+    const opened = await hubSigning.openCommand(channel, data, hubSigning.keysOf());
     if (!opened.ok) {
       this._warnRefused(channel, opened.reason);
       return;
@@ -456,7 +459,7 @@ class SchedulerCommandRouterImpl implements SchedulerCommandRouter {
       channel,
       reason,
       ...(last === undefined || last.count === 0 ? {} : { droppedSince: last.count }),
-      hint: 'With HUB_VERIFY_KEY (or HUB_SIGNING_KEY) set, only commands signed by the central application are run.',
+      hint: 'With HUB_VERIFY_KEY (or HUB_SIGNING_KEY) set, only commands signed by the central application are run; in production none runs without it.',
     });
   }
 

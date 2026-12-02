@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-document",
-  "version": "2.0.18",
+  "version": "2.0.19",
   "description": "The document store of the Leyyo scheduler: one run per scheduled time, the run history and the control, on a store of @leyyo/document",
   "keywords": [
     "leyyo",
@@ -56,12 +56,12 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.133",
+    "@leyyo/core": "^2.0.137",
     "@leyyo/scheduler": "^2.0.0",
     "@leyyo/document": "^2.0.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.133",
+    "@leyyo/core": "^2.0.137",
     "@leyyo/document": "^2.0.0",
     "@leyyo/document-couchbase": "^2.0.9",
     "@leyyo/scheduler": "*",

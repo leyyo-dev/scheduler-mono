@@ -809,7 +809,7 @@ on every path: the broker plug since 2026-11-15, the hook transports too since a
 hook server, which relays it, and stop the jobs of every service.
 
 Signed commands (audit 3, 5.1, 2026-11-15): `runCommand` opens every command with the signing of
-the hub of `@leyyo/core` (`hubSigning.open(channel, data, hubSigning.keysOf())`, leyyo/common-mono
+the hub of `@leyyo/core` (`hubSigning.openCommand(channel, data, hubSigning.keysOf())`, leyyo/common-mono
 `docs/hooks.md` section 6.12) before anything else, on every path (hook transports and the broker
 plug alike), as the hub areas do with their downstream channels:
 
@@ -822,6 +822,17 @@ plug alike), as the hub areas do with their downstream channels:
 dropped`, `reason`, `droppedSince`). A malformed key is the core's `DeveloperError`.
 - Without a key every command is taken as before, its signature (if any) removed; the hub warns at
   start outside local runs that downstream messages are taken unsigned.
+- Except in production (review 2, 11a-04, 2026-12-02): where `hubSigning.isKeyRequired` holds
+  (`deployment.environment` is `production`, which it is until `DEPLOY_ENV` or `NODE_ENV` states
+  the environment, and `IS_LOCAL` is not `true`) every command without a key is dropped as
+  `unsigned`. The start says why once, with the error line `scheduler commands are refused: there
+is no hub key to check them in production`, when the scheduler takes commands: a transport of
+  `scheduler.hook` (also one hooked after the start) or an extension with `takesCommands` (the
+  broker plug); the HTTP routes check their callers and take no unsigned commands. It is said
+  before the extensions open, since the broker plug subscribes in its `open`. The start does not
+  stop: the jobs run as timed, only the commands are refused. The hub's own gate stays stricter
+  (`hub.start()` throws `leyyo.core.hub.signature.required`), since a hub area has nothing else to
+  do than take commands.
 - The hook server of leyyo/playbook-mono signs what it writes to the command channels with
   `HUB_SIGNING_KEY` (`hookChannels.write`) and refuses a service's post to them.
 - An application that publishes scheduler commands to the broker itself (not through the central
@@ -829,7 +840,7 @@ dropped`, `reason`, `droppedSince`). A malformed key is the core's `DeveloperErr
 - The scheduler has no key of its own (no `HUB_SCHEDULER_SIGNING_KEY`): it reads the hub's, as the
   areas without their own key do.
 
-The broker carries no caller: without a key whoever can publish on the topics is trusted, and a
+The broker carries no caller: without a key (outside production) whoever can publish on the topics is trusted, and a
 trigger's payload reaches the job unchecked (a job declares no runtime type for it); `by` of a
 transport or broker command is taken from its data (the HTTP path takes it from the claims), so
 it tells who the central application says, not who proved it.

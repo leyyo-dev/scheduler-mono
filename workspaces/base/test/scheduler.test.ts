@@ -7,6 +7,8 @@ import {
   DeveloperError,
   Fqn,
   logger,
+  Overridable,
+  Overrider,
   ServiceUnavailableError,
   type AnyClass,
   type HookTransport,
@@ -470,13 +472,20 @@ const sharedStore = (): SchedulerStore => {
 };
 
 /** A run of a pod that died long ago. */
+/**
+ * When the dead runs started: a day ago, within the 30 days the scheduler keeps runs, so the purge
+ * of a start never removes them before the takeover reads them (a fixed date ages out).
+ */
+const DEAD_AT = new Date(
+  Math.floor(Date.now() / 86_400_000) * 86_400_000 - 86_400_000 + 4 * 3_600_000,
+);
 const deadRun = (job: string, runId: string): RunRecord => ({
   job,
   runId,
   trigger: 'schedule',
-  scheduledAt: new Date('2026-11-01T04:00:00Z'),
-  startedAt: new Date('2026-11-01T04:00:00Z'),
-  heartbeatAt: new Date('2026-11-01T04:00:05Z'),
+  scheduledAt: DEAD_AT,
+  startedAt: DEAD_AT,
+  heartbeatAt: new Date(DEAD_AT.getTime() + 5_000),
   pod: 'gone',
   status: 'running',
   progress: { current: 5, key: 'INV-5' },
@@ -524,7 +533,7 @@ describe('at least once and resuming', () => {
         previous: {
           runId: 'dead-1',
           status: 'taken-over',
-          startedAt: new Date('2026-11-01T04:00:00Z'),
+          startedAt: DEAD_AT,
           progress: { current: 5, key: 'INV-5' },
         },
       },
@@ -1401,5 +1410,65 @@ describe('jobs of the application', () => {
     });
     await lifecycle.start();
     testMatch.same(scheduler.jobs, ['CountScheduler']);
+  });
+
+  test('[scheduler-t280] a job list given by hand mounts an overridden job once, as its overrider', async () => {
+    let runs: string[] = [];
+    @Scheduler({ pattern: '0 4 * * *' })
+    class ReportScheduler extends BaseScheduler {
+      @Overridable() override run(): Promise<{ by: string }> {
+        runs.push('library');
+        return Promise.resolve({ by: 'library' });
+      }
+    }
+    @Overrider(ReportScheduler)
+    class MyReportScheduler extends ReportScheduler {
+      override run(): Promise<{ by: string }> {
+        runs.push('application');
+        return Promise.resolve({ by: 'application' });
+      }
+    }
+    ManualSchedulerProvider.create().attach();
+    // Either order: the overrider listed before or after its target.
+    for (const jobs of [
+      [ReportScheduler, MyReportScheduler],
+      [MyReportScheduler, ReportScheduler],
+    ]) {
+      scheduler.$testReset();
+      runs = [];
+      scheduler.mount({ jobs });
+      testMatch.same(scheduler.jobs, ['ReportScheduler']);
+      const record = await schedulerTesting.run(ReportScheduler);
+      testMatch.same(record.result, { by: 'application' });
+      assert.equal(record.job, 'ReportScheduler');
+      testMatch.same(runs, ['application']);
+    }
+  });
+
+  test('[scheduler-t281] a job asked for before the mount, by its target or its overrider, is one job run as the overrider', async () => {
+    const runs: string[] = [];
+    @Scheduler()
+    class ExportScheduler extends BaseScheduler {
+      @Overridable() override run(): Promise<{ by: string }> {
+        runs.push('library');
+        return Promise.resolve({ by: 'library' });
+      }
+    }
+    @Overrider(ExportScheduler)
+    class MyExportScheduler extends ExportScheduler {
+      override run(): Promise<{ by: string }> {
+        runs.push('application');
+        return Promise.resolve({ by: 'application' });
+      }
+    }
+    const first = await schedulerTesting.run(ExportScheduler);
+    const second = await schedulerTesting.run(MyExportScheduler);
+    testMatch.same([first.result, second.result], [{ by: 'application' }, { by: 'application' }]);
+    assert.equal(second.job, 'ExportScheduler');
+    testMatch.same(runs, ['application', 'application']);
+    testMatch.same(scheduler.jobs, ['ExportScheduler']);
+    // Mounted later with the overrider: the job asked for before is the same job, not a duplicate.
+    scheduler.mount({ jobs: [MyExportScheduler] });
+    testMatch.same(scheduler.jobs, ['ExportScheduler']);
   });
 });

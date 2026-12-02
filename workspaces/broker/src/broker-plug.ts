@@ -53,12 +53,14 @@ const BROADCAST_TOPICS = [
  * not have, and a malformed one, is skipped. `stop-all`, `start-all` and `trigger-job` must name
  * their service (`service`); without it they are dropped with a warning. With `HUB_VERIFY_KEY`
  * (or `HUB_SIGNING_KEY`) set, only commands signed by the central application run
- * (`scheduler.runCommand`); without a key whoever can publish on the topics is trusted: the broker
+ * (`scheduler.runCommand`); without a key every command is refused in production
+ * (`hubSigning.isKeyRequired`), and elsewhere whoever can publish on the topics is trusted: the broker
  * carries no caller, and a trigger's payload reaches the job as it is (a job declares no type for
  * it; `run` reads it as its `P` and must check it).
  */
 class BrokerCommands implements SchedulerExtension {
   readonly name: string;
+  readonly takesCommands = true;
   private readonly _ref: PlugRef<BrokerBase>;
   private readonly _subscriptions: Subscription[] = [];
 

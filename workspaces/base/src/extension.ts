@@ -7,6 +7,11 @@ export interface SchedulerExtension {
   /** For logs: `broker-commands:events`. */
   readonly name: string;
   /**
+   * Whether it hands commands to `scheduler.runCommand` (the broker plug does): then a start in
+   * production without a hub key says once that they are refused (`hubSigning.isKeyRequired`).
+   */
+  readonly takesCommands?: boolean;
+  /**
    * Starts it; called once when the scheduler opens, waited for up to `openTimeoutMs`. One that
    * fails within it fails the opening; one that takes longer is logged and the scheduler goes on
    * (it is not called again, and it is closed once its opening ends).
