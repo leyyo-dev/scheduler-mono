@@ -688,7 +688,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
   private _provider: SchedulerProvider | undefined;
   private _isDraining = false;
   private _lastPurgeAt = 0;
-  /** The runs of dead pods being taken over now, so a beat does not take one twice. */
+  /** When the runs of dead pods were last looked for in the jobs of `at-most-once` (`_takeOver`). */
+  private _lastAbandonScanAt = 0;
+  /** The runs of dead pods being taken over or closed now, so a beat does not take one twice. */
   private readonly _takingOver = new Set<string>();
   /** The jobs already warned of a resumable run without a `key`. */
   private readonly _warnedNoKey = new Set<string>();
@@ -1265,6 +1267,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._provider = undefined;
     this._isDraining = false;
     this._lastPurgeAt = 0;
+    this._lastAbandonScanAt = 0;
     this._hooks.$testReset();
     schedulerCommandRouter.$testReset();
     this._consumed.clear();
@@ -2600,21 +2603,32 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   /**
-   * Takes over the runs of dead pods, on every beat: for each job with `delivery:
-   * 'at-least-once'`, a `running` record whose heartbeat is older than 3 beats and that is not a
-   * run of this process is claimed under a takeover id (the same on every pod, so one wins) and
-   * run again. Gives the runs it started (detached already): a tick waits for them.
+   * Looks for the runs of dead pods: a `running` record whose heartbeat is older than 3 beats (its
+   * lease ran out) and that is not a run of this process. For each job with `delivery:
+   * 'at-least-once'`, on every beat, it is claimed under a takeover id (the same on every pod, so
+   * one wins) and run again. For the other jobs (`at-most-once`, the default), once per lease
+   * (3 beats), it is closed `abandoned` (`_abandonDead`), so it never stays `running` for good.
+   * Gives the runs it started (detached already): a tick waits for them.
    */
   private async _takeOver(): Promise<Promise<RunRecord | undefined>[]> {
     const started: Promise<RunRecord | undefined>[] = [];
     if (this._isDraining) {
       return started;
     }
-    const store = this._getSettings().store;
+    const settings = this._getSettings();
+    const store = settings.store;
     const staleBefore = this._staleBefore();
+    const now = Date.now();
+    // The runs of jobs that are not taken over are read once per lease, not on every beat: a run
+    // turns dead only 3 beats after its last heartbeat, and each look is a read per job.
+    const isAbandonScan = now - this._lastAbandonScanAt >= 3 * settings.heartbeatMs;
+    if (isAbandonScan) {
+      this._lastAbandonScanAt = now;
+    }
     const mine = new Set([...this._active].map((r) => r.record.runId));
     for (const job of this._jobs.values()) {
-      if (job.options.delivery !== 'at-least-once' || !job.isEnabled) {
+      const isTakenOver = job.options.delivery === 'at-least-once';
+      if (isTakenOver ? !job.isEnabled : !isAbandonScan) {
         continue;
       }
       let runs: readonly RunRecord[];
@@ -2633,7 +2647,18 @@ class SchedulerEngineImpl implements SchedulerEngine {
         if (!isDead) {
           continue;
         }
+        if (this._hasDrainBegun()) {
+          return started;
+        }
         this._takingOver.add(old.runId);
+        if (!isTakenOver) {
+          try {
+            await this._abandonDead(old);
+          } finally {
+            this._takingOver.delete(old.runId);
+          }
+          continue;
+        }
         const running = this._run(job, 'takeover', old.scheduledAt, runIds.takeover(old.runId), {
           takeover: old,
           ...(old.payload === undefined ? {} : { payload: old.payload }),
@@ -2645,6 +2670,72 @@ class SchedulerEngineImpl implements SchedulerEngine {
       }
     }
     return started;
+  }
+
+  /**
+   * Closes the run of a dead pod of a job that is not taken over (`at-most-once`): `abandoned`,
+   * with a warning that names the job, the run, the pod that held it and when its lease ended. The
+   * store writes it only while the record is still the dead one read (`abandon`), so of the pods
+   * that read it one closes it, and a run whose pod wrote a heartbeat since stays as it is. A
+   * failure is only logged: the next look tries again.
+   */
+  private async _abandonDead(dead: RunRecord): Promise<void> {
+    const settings = this._getSettings();
+    const store = settings.store;
+    const lastBeat = dead.heartbeatAt ?? dead.startedAt;
+    const leaseEndedAt = new Date(lastBeat.getTime() + 3 * settings.heartbeatMs);
+    const now = new Date();
+    const abandoned: RunRecord = {
+      ...dead,
+      status: 'abandoned',
+      finishedAt: now,
+      durationMs: now.getTime() - dead.startedAt.getTime(),
+    };
+    let isClosed: boolean;
+    try {
+      isClosed =
+        store.abandon === undefined
+          ? await this._abandonByUpdate(store, abandoned, lastBeat)
+          : await store.abandon(abandoned);
+    } catch (e) {
+      log.warn('the run of a dead pod could not be closed; the next look tries again', e, {
+        job: dead.job,
+        runId: dead.runId,
+        pod: dead.pod,
+      });
+      return;
+    }
+    if (!isClosed) {
+      return;
+    }
+    this._finished(abandoned);
+    log.warn('run of a dead pod abandoned, its lease ran out', {
+      job: dead.job,
+      runId: dead.runId,
+      pod: dead.pod,
+      leaseEndedAt: leaseEndedAt.toISOString(),
+      scheduledAt: dead.scheduledAt.toISOString(),
+    });
+  }
+
+  /**
+   * `abandon` of a store without it: reads the run again and writes it while it is still the dead
+   * one. Not atomic: two pods that read it at once may both close it and log it.
+   */
+  private async _abandonByUpdate(
+    store: SchedulerStore,
+    abandoned: RunRecord,
+    lastBeat: Date,
+  ): Promise<boolean> {
+    const stored = await store.findRun(abandoned.runId);
+    if (
+      stored?.status !== 'running' ||
+      (stored.heartbeatAt ?? stored.startedAt).getTime() !== lastBeat.getTime()
+    ) {
+      return false;
+    }
+    await store.update(abandoned);
+    return true;
   }
 
   /**

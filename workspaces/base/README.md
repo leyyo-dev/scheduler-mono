@@ -79,7 +79,15 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 ```
 
 A scheduled run is at most once, every run starts from the beginning and a time missed while no
-pod ran is skipped (scheduler-t130, scheduler-t302). Three options of `@Scheduler` change that, each only when the job asks for it
+pod ran is skipped (scheduler-t130, scheduler-t302). A run whose pod died is never run again: once
+its lease ran out (no heartbeat for 3 beats), the next pod that reads it closes it as `abandoned`
+and logs a warning, `run of a dead pod abandoned, its lease ran out`, with the job, the run id, the
+pod that held it and when its lease ended (`leaseEndedAt`) (2026-12-04, scheduler-t320). Each pod
+looks at the newest 20 runs of its at-most-once jobs once per lease (3 beats; every tick of
+`runTick`), paused and disabled jobs too; the store closes the run only while it is still the one
+read (`abandon` of `SchedulerStore`), so of the pods that read it one closes it, and a run whose
+pod wrote a heartbeat since stays `running`. Before, such a record stayed `running` for good, also
+after the next run of the job ended. With `canResume` the next run goes on from it. Three options of `@Scheduler` change that, each only when the job asks for it
 (2026-11-13):
 
 - `delivery: 'at-least-once'`: a run whose pod died (no heartbeat for 3 beats) is taken over by

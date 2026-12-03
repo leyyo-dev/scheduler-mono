@@ -603,16 +603,110 @@ describe('at least once and resuming', () => {
     assert.equal(replaced, 0);
   });
 
-  test('[scheduler-t130] at most once (the default) leaves a dead run stuck and gives no previous run', async () => {
+  test('[scheduler-t130] at most once (the default) never runs a dead run again: it is closed abandoned, and gives no previous run', async () => {
     const store = sharedStore();
     await store.update(deadRun('OnceScheduler', 'dead-2'));
     ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [OnceScheduler] });
     await scheduler.start();
     await testTool.settle(150);
-    assert.equal((await store.findRun('dead-2'))?.status, 'running');
+    assert.equal((await store.findRun('dead-2'))?.status, 'abandoned');
+    testMatch.same(seen, []);
     await scheduler.trigger(OnceScheduler).finished;
     testMatch.same(seen, [{ trigger: 'manual', previous: undefined }]);
+  });
+
+  test('[scheduler-t320] at most once: the next pod closes a dead run abandoned once, with a warning naming the job, the run, its pod and the end of its lease', async () => {
+    onTestFinished(() => {
+      logger.$testReset();
+    });
+    const lines = logger.$testCapture();
+    // A store without `abandon`: the scheduler reads the run again and writes it.
+    const store = sharedStore();
+    assert.equal('abandon' in store, false);
+    await store.update(deadRun('OnceScheduler', 'dead-4'));
+    const finished: RunRecord[] = [];
+    scheduler.hook({
+      finished: (record) => {
+        finished.push(record);
+      },
+    });
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [OnceScheduler] });
+    await scheduler.start();
+    await testTool.settle(200);
+    const dead = await store.findRun('dead-4');
+    assert.equal(dead?.status, 'abandoned');
+    assert.equal(dead.skipReason, undefined);
+    assert.ok(dead.finishedAt !== undefined);
+    assert.equal(dead.durationMs, dead.finishedAt.getTime() - DEAD_AT.getTime());
+    // Never run again, logged and told once, however many beats saw it.
+    testMatch.same(seen, []);
+    const warnings = lines.filter(
+      (l) => l.message === 'run of a dead pod abandoned, its lease ran out',
+    );
+    assert.equal(warnings.length, 1);
+    testMatch.same(warnings[0]?.level, 'warn');
+    testMatch.same(warnings[0]?.fields, {
+      job: 'OnceScheduler',
+      runId: 'dead-4',
+      pod: 'gone',
+      // Its last heartbeat and three beats of 20 ms.
+      leaseEndedAt: new Date(DEAD_AT.getTime() + 5_060).toISOString(),
+      scheduledAt: DEAD_AT.toISOString(),
+    });
+    testMatch.like(
+      finished.filter((r) => r.runId === 'dead-4'),
+      [{ status: 'abandoned', pod: 'gone' }],
+    );
+  });
+
+  test('[scheduler-t321] at most once on the memory store: a dead run is closed also after the next run ended success; a fresh run of another pod stays running', async () => {
+    const store = memorySchedulerStore();
+    await store.update(deadRun('OnceScheduler', 'dead-5'));
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 50 }).attach();
+    scheduler.mount({ jobs: [OnceScheduler] });
+    assert.equal((await scheduler.trigger(OnceScheduler).finished).status, 'success');
+    // Another pod's run with a fresh heartbeat: alive, not this pod's to close.
+    const now = new Date();
+    await store.update({
+      ...deadRun('OnceScheduler', 'alive-1'),
+      startedAt: now,
+      heartbeatAt: new Date(now.getTime() + 60_000),
+    });
+    // The job is disabled by now: its dead run is closed anyway, it is never run again.
+    await scheduler.disable(OnceScheduler, { reason: 'broken' });
+    await scheduler.start();
+    await testTool.until(async () => (await store.findRun('dead-5'))?.status === 'abandoned');
+    assert.equal((await store.findRun('alive-1'))?.status, 'running');
+    testMatch.same(
+      seen.map((s) => s.trigger),
+      ['manual'],
+    );
+  });
+
+  test('[scheduler-t322] canResume: the run after a dead run closed abandoned goes on from its progress', async () => {
+    const store = sharedStore();
+    await store.update({
+      ...deadRun('ResumeScheduler', 'dead-6'),
+      progress: { current: 7, key: 'INV-7' },
+    });
+    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [ResumeScheduler] });
+    await scheduler.start();
+    await testTool.until(async () => (await store.findRun('dead-6'))?.status === 'abandoned');
+    await scheduler.trigger(ResumeScheduler).finished;
+    testMatch.same(seen, [
+      {
+        trigger: 'manual',
+        previous: {
+          runId: 'dead-6',
+          status: 'abandoned',
+          startedAt: DEAD_AT,
+          progress: { current: 7, key: 'INV-7' },
+        },
+      },
+    ]);
   });
 
   test('[scheduler-t131] canResume gives the previous run that did not finish; after a finished one, none', async () => {

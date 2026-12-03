@@ -593,8 +593,14 @@ with the DDL in its README. The records store (section 6.1.5) replaced it.
 ### 6.1.2 At least once (decided and built 2026-11-13)
 
 - Opt-in per job (the user, 2026-11-13): `@Scheduler({ delivery: 'at-least-once' })`. The
-  default stays `'at-most-once'` (section 6.1): a dead pod's run stays `running` until it is
-  cleared to `abandoned` by hand.
+  default stays `'at-most-once'` (section 6.1): a dead pod's run is never run again. Since
+  2026-12-04 (scheduler-316) the next pod that reads it after its lease ran out (no heartbeat for
+  3 beats) closes it as `abandoned`, with a warning naming the job, the run, the pod and the end of
+  its lease; each pod reads the newest 20 runs of its at-most-once jobs once per lease (every tick
+  with `runTick`). The store writes it by compare-and-set (`abandon` of `SchedulerStore`, optional:
+  the memory store and the records store have it; without it the scheduler reads the run again
+  and writes it with `update`, not atomic): of the pods that read it one closes it, and a heartbeat
+  written since keeps it `running`. Before, it stayed `running` until it was cleared by hand.
 - Only for a job that may run twice (idempotent): the dead pod may have done part of the work, and
   the run that takes it over does it again (invoices sent twice), unless it resumes (section
   4.4.1).
@@ -731,7 +737,7 @@ section 4.3), `heartbeatAt`, `correlationId` (to find the run's log lines), `isD
 
 Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with its reason:
 `overlap`, `paused`, `disabled`, `store-down`, `stopped`), `interrupted` (shutdown), `abandoned`
-(cleared by hand), `cancelled` (section 8), `taken-over` (its pod died and another took it over,
+(cleared by hand, or its pod died and its job is not taken over, section 6.1.2), `cancelled` (section 8), `taken-over` (its pod died and another took it over,
 `delivery: 'at-least-once'`).
 
 - The running pod writes `heartbeatAt` (and the progress) every few seconds. A `running` record

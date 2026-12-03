@@ -229,6 +229,33 @@ describe('the records scheduler store', () => {
   });
 });
 
+describe('the records scheduler store, closing a dead run', () => {
+  test('[scheduler-t325] a heartbeat written between the read and the write keeps the run running', async () => {
+    const { store } = await memoryStore();
+    await store.claim(record({ runId: 'r-1' }), stale(30_000));
+    const update = store.runs.update.bind(store.runs);
+    let isFirst = true;
+    vi.spyOn(store.runs, 'update').mockImplementation(async (key, body, revision) => {
+      if (isFirst) {
+        isFirst = false;
+        // The pod of the run is alive: its heartbeat lands first and moves the revision.
+        await store.update(
+          record({ runId: 'r-1', heartbeatAt: new Date('2026-11-07T03:00:10.000Z') }),
+        );
+      }
+      return update(key, body, revision);
+    });
+    const closed = await store.abandon(
+      record({ runId: 'r-1', status: 'abandoned', finishedAt: new Date('2026-11-07T03:05:00Z') }),
+    );
+    assert.equal(closed, false);
+    testMatch.like(await store.findRun('r-1'), {
+      status: 'running',
+      heartbeatAt: new Date('2026-11-07T03:00:10.000Z'),
+    });
+  });
+});
+
 /** Claim options of a job that cannot overlap, stale after `staleMs`. */
 function stale(staleMs: number): {
   canOverlap: false;

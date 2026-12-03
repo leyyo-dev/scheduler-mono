@@ -463,5 +463,67 @@ export function schedulerStoreSuite(_file: number, create: () => Promise<Schedul
       // Its end freed the job; the late heartbeat did not take it again.
       assert.equal(await store.claim(record({ runId: 'r-2' }), options), 'claimed');
     });
+
+    test(`[scheduler-t318] abandon closes a dead run while it is the one read; a heartbeat since or an end keeps the stored one`, async (ctx) => {
+      const store = await create();
+      ctx.skip(store.abandon === undefined);
+      const options = { canOverlap: true, staleBefore: new Date(0), staleMs: 30_000 };
+      const ended = {
+        status: 'abandoned',
+        finishedAt: new Date('2026-11-07T03:05:00.000Z'),
+        durationMs: 299_880,
+      } as const;
+      await store.claim(record({ runId: 'r-1' }), options);
+      assert.equal(await store.abandon?.(record({ runId: 'r-1', ...ended })), true);
+      testMatch.like(await store.findRun('r-1'), { status: 'abandoned', durationMs: 299_880 });
+      // Closed already: a second pod that read it running does not close it again.
+      assert.equal(await store.abandon?.(record({ runId: 'r-1', ...ended })), false);
+      // Its pod wrote a heartbeat after the read: alive after all, it stays running.
+      await store.claim(record({ runId: 'r-2' }), options);
+      await store.update(
+        record({ runId: 'r-2', heartbeatAt: new Date('2026-11-07T03:00:10.120Z') }),
+      );
+      assert.equal(await store.abandon?.(record({ runId: 'r-2', ...ended })), false);
+      assert.equal((await store.findRun('r-2'))?.status, 'running');
+      // An ended run and a missing one stay as they are.
+      await store.update(record({ runId: 'r-2', status: 'success' }));
+      assert.equal(
+        await store.abandon?.(
+          record({ runId: 'r-2', heartbeatAt: new Date('2026-11-07T03:00:10.120Z'), ...ended }),
+        ),
+        false,
+      );
+      assert.equal((await store.findRun('r-2'))?.status, 'success');
+      assert.equal(await store.abandon?.(record({ runId: 'r-9', ...ended })), false);
+      assert.equal(await store.findRun('r-9'), undefined);
+    });
+
+    test(`[scheduler-t319] of pods that close one dead run at once, one closes it`, async (ctx) => {
+      const store = await create();
+      ctx.skip(store.abandon === undefined);
+      await store.claim(record({ runId: 'r-1' }), {
+        canOverlap: true,
+        staleBefore: new Date(0),
+        staleMs: 30_000,
+      });
+      const closes = await Promise.all(
+        ['pod-b', 'pod-c', 'pod-d'].map(
+          async (pod) =>
+            (await store.abandon?.(
+              record({
+                runId: 'r-1',
+                status: 'abandoned',
+                finishedAt: new Date('2026-11-07T03:05:00.000Z'),
+                result: { closedBy: pod },
+              }),
+            )) === true,
+        ),
+      );
+      assert.equal(closes.filter((c) => c).length, 1);
+      testMatch.like(await store.findRun('r-1'), {
+        status: 'abandoned',
+        result: { closedBy: ['pod-b', 'pod-c', 'pod-d'][closes.indexOf(true)] },
+      });
+    });
   });
 }

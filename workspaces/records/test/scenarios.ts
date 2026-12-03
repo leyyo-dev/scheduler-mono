@@ -195,6 +195,33 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
       );
     });
 
+    test('[scheduler-t324] at most once: a dead run is closed abandoned once and never run again; the next run runs', async () => {
+      const store = await create();
+      await store.update(deadRun('RecordsNightlyScheduler', 'dead-3'));
+      const lines = logger.$testCapture();
+      const timing = ManualSchedulerProvider.create()
+        .scheduler({ store, heartbeatMs: 200 })
+        .attach();
+      scheduler.mount({ jobs: [RecordsNightlyScheduler] });
+      await scheduler.start();
+      timing.tick('RecordsNightlyScheduler', new Date('2026-11-27T03:00:00Z'));
+      await testTool.until(async () => (await store.findRun('dead-3'))?.status === 'abandoned', {
+        timeoutMs: 20_000,
+      });
+      await testTool.until(() => ran.length > 0, { timeoutMs: 20_000 });
+      await testTool.settle(500);
+      await scheduler.drain();
+      testMatch.same(ran, ['nightly@2026-11-27T03:00:00.000Z']);
+      testMatch.same(
+        (await scheduler.history(RecordsNightlyScheduler)).items.map((r) => r.status),
+        ['success', 'abandoned'],
+      );
+      testMatch.like(
+        lines.filter((l) => l.message === 'run of a dead pod abandoned, its lease ran out'),
+        [{ fields: { job: 'RecordsNightlyScheduler', runId: 'dead-3', pod: 'gone' } }],
+      );
+    });
+
     test('[scheduler-t290] run-once: the latest missed time runs once at start, as that time; without planned runs nothing', async () => {
       const store = await create();
       const fake = ManualSchedulerProvider.create()

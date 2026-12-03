@@ -234,6 +234,32 @@ describe('a tick of a platform cron', () => {
     await testTool.until(() => beats.length === 1);
     testMatch.like(beats, [{ runIds: [] }]);
   });
+
+  test('[scheduler-t323] a tick closes the dead run of an at-most-once job abandoned; the runs of such jobs are read once per lease', async () => {
+    const store = podStore();
+    await store.update(deadRun('NightlyScheduler', 'dead-2'));
+    await store.update(deadRun('TakeoverScheduler', 'dead-3'));
+    const reads: string[] = [];
+    const counted: SchedulerStore = new Proxy(store, {
+      get: (target, key: keyof SchedulerStore) =>
+        key === 'listRuns'
+          ? (job: string, page: { readonly limit: number; readonly offset: number }) => {
+              reads.push(job);
+              return target.listRuns(job, page);
+            }
+          : (Reflect.get(target, key) as unknown),
+    });
+    attach(counted);
+    scheduler.mount({ jobs: [NightlyScheduler, TakeoverScheduler] });
+    await scheduler.runTick(new Date('2026-11-27T05:00:00Z'));
+    assert.equal((await store.findRun('dead-2'))?.status, 'abandoned');
+    assert.equal((await store.findRun('dead-3'))?.status, 'taken-over');
+    // The next tick, within three beats: the job taken over is read again, the other one not.
+    await scheduler.runTick(new Date('2026-11-27T05:01:00Z'));
+    testMatch.same(reads.filter((j) => j === 'NightlyScheduler').length, 1);
+    testMatch.same(reads.filter((j) => j === 'TakeoverScheduler').length, 2);
+    testMatch.same(ran, ['Takeover:takeover']);
+  });
 });
 
 let sequence = 0;

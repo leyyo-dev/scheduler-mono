@@ -74,6 +74,15 @@ export interface SchedulerStore {
    * back to `running`.
    */
   update(record: RunRecord): Promise<void>;
+  /**
+   * Closes the run of a dead pod: writes `record` (ended, `abandoned`) only while the stored run is
+   * still `running` with the heartbeat `record` carries (its `startedAt` without one), as one
+   * compare-and-set; `true` when this call wrote it. A heartbeat written since (the pod is alive
+   * after all) or another pod that closed it first keeps the stored record, and the call answers
+   * `false`, so of the pods that read a dead run one closes it and logs it. A store without it gets
+   * `findRun` and `update`, where two pods that read the run at once may both close it.
+   */
+  abandon?(record: RunRecord): Promise<boolean>;
   /** The run, or `undefined`. */
   findRun(runId: string): Promise<RunRecord | undefined>;
   /** The runs of a job, newest first. */
@@ -185,6 +194,21 @@ class MemorySchedulerStore implements SchedulerStore {
       }
     }
     return Promise.resolve();
+  }
+
+  abandon(record: RunRecord): Promise<boolean> {
+    // One process, no await between the read and the write: nothing comes between.
+    const stored = this._runs.get(record.runId);
+    if (
+      stored?.status !== 'running' ||
+      (stored.heartbeatAt ?? stored.startedAt).getTime() !==
+        (record.heartbeatAt ?? record.startedAt).getTime()
+    ) {
+      return Promise.resolve(false);
+    }
+    this._runs.set(record.runId, record);
+    this._cap(record.job);
+    return Promise.resolve(true);
   }
 
   findRun(runId: string): Promise<RunRecord | undefined> {

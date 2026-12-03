@@ -64,6 +64,8 @@ export interface RecordsSchedulerStore extends SchedulerStore {
   claimChange(claim: ChangeClaim): Promise<boolean>;
   /** Always there: the jobs of `misfirePolicy: 'run-once'` run on it. */
   lastScheduled(job: string): Promise<Date | undefined>;
+  /** Always there: the run of a dead pod is closed at the revision read. */
+  abandon(record: RunRecord): Promise<boolean>;
 }
 
 /**
@@ -194,6 +196,39 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
    */
   async update(record: RunRecord): Promise<void> {
     await this._writeRun(record);
+  }
+
+  /**
+   * Closes the run of a dead pod at the revision read, while it is still `running` with the
+   * heartbeat of `record`: of many pods one wins. A write between is read again, up to `TRIES`
+   * times; a run that kept changing is left for the next look (`false`).
+   */
+  async abandon(record: RunRecord): Promise<boolean> {
+    const lastBeat = (record.heartbeatAt ?? record.startedAt).getTime();
+    const body = this._runBody(record);
+    for (let attempt = 0; attempt < TRIES; attempt++) {
+      const found = await this.runs.get(record.runId);
+      if (found === undefined) {
+        return false;
+      }
+      const stored = this._record(found.value);
+      if (
+        stored.status !== 'running' ||
+        (stored.heartbeatAt ?? stored.startedAt).getTime() !== lastBeat
+      ) {
+        return false;
+      }
+      try {
+        await this.runs.update(record.runId, body, found.revision);
+        return true;
+      } catch (e) {
+        if (!(e instanceof ConflictError)) {
+          throw e;
+        }
+        // Written between the read and the write: read again.
+      }
+    }
+    return false;
   }
 
   async findRun(runId: string): Promise<RunRecord | undefined> {
