@@ -190,6 +190,22 @@ describe('events', () => {
     assert.equal(purged, 0);
   });
 
+  test('[scheduler-t310] after a run the old runs are purged at most once a day, those older than 30 days', async () => {
+    const store = memorySchedulerStore();
+    const befores: number[] = [];
+    store.purge = (before) => {
+      befores.push(before.getTime());
+      return Promise.resolve(0);
+    };
+    ManualSchedulerProvider.create().scheduler({ store }).attach();
+    const startedAt = Date.now();
+    await schedulerTesting.run(HourlyScheduler);
+    await schedulerTesting.run(HourlyScheduler);
+    assert.equal(befores.length, 1);
+    const ageMs = startedAt - (befores[0] ?? 0);
+    assert.ok(Math.abs(ageMs - 30 * 86_400_000) < 60_000, String(ageMs));
+  });
+
   test('[scheduler-t77] skipped runs are finished events too', async () => {
     const hook = recordingHook();
     scheduler.hook(hook);
