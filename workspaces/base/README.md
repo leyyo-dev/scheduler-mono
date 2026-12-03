@@ -163,7 +163,7 @@ container sees, never every job defined in the process, and their instances (tho
 too, once their unit loads) come from that container (scheduler-t278). An application that lists its own `classes`
 (a test lifecycle, `testTool.lifecycle([...])`, too) lists its jobs there; a job that is only
 imported is no longer timed, which an application on the global container (`bootstrap` without
-`classes`) never notices (scheduler-t278). By hand, `scheduler.mount({ jobs })` mounts the given classes,
+`classes`) never notices (scheduler-t278). A job asked for before any mount (`schedulerTesting.run(Job)` in a test application that lists its `classes` but not `SchedulerHost`) is built by the global container, so it injects other instances than the application's; it warns once per job, `leyyo.scheduler.unmounted`, with the fix to list `SchedulerHost` (scheduler-t313). By hand, `scheduler.mount({ jobs })` mounts the given classes,
 `scheduler.mount({ container })` the jobs of that container, and `scheduler.mount()` those of the
 global container. A job class an application overrides (`@Overrider` of `@leyyo/core`) is one job:
 it is mounted and run once, as the overrider (scheduler-t280, scheduler-t281), also when a list given by hand names both classes or

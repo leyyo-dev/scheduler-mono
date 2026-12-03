@@ -9,6 +9,7 @@ import {
   config,
   container as globalContainer,
   DeveloperError,
+  developerWarnings,
   HookSet,
   hubSigning,
   isHookTransport,
@@ -1658,11 +1659,33 @@ class SchedulerEngineImpl implements SchedulerEngine {
     }
     // A job not mounted yet (before start, or in a test) is compiled when first asked for.
     if (typeof target !== 'string' && registry.has(target, schedulerDef)) {
+      if (!this._isMounted) {
+        this._warnUnmounted(target, id);
+      }
       const job = this._compile(target, id);
       this._jobs.set(id, job);
       return job;
     }
     throw new JobNotFoundError({ job: id });
+  }
+
+  /**
+   * Warns, once per job, that a job runs before any `SchedulerHost` mounted the scheduler
+   * (scheduler-311): its instance, and what it injects, comes from the global container, not from
+   * the container of an application. A test application that lists its own `classes` without
+   * `SchedulerHost` gets this: the job ran on other instances than the test's and reported success.
+   */
+  private _warnUnmounted(cls: AnyClass, id: string): void {
+    developerWarnings.warn(
+      'leyyo.scheduler.unmounted',
+      `${id} runs before the scheduler was mounted, on an instance of the global container`,
+      {
+        job: id,
+        hint: 'SchedulerHost mounts the jobs of the application it runs in when it gets ready, and their instances come from its container; a job asked for before (a test without the host) is built by the global container, so it injects other instances than an application with its own classes.',
+        fix: 'In a test application that lists its classes, list SchedulerHost of @leyyo/scheduler too: useTestApp({ classes: [SchedulerHost, MyJob, MyStore] }); a test without an application may ignore this.',
+      },
+      { cls },
+    );
   }
 
   private _getSettings(): Settings {

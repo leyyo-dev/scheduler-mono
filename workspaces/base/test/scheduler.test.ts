@@ -5,6 +5,7 @@ import {
   config,
   ConfigLoadError,
   DeveloperError,
+  developerWarnings,
   Fqn,
   logger,
   Overridable,
@@ -1536,5 +1537,28 @@ describe('jobs of the application', () => {
     // Mounted later with the overrider: the job asked for before is the same job, not a duplicate.
     scheduler.mount({ jobs: [MyExportScheduler] });
     testMatch.same(scheduler.jobs, ['ExportScheduler']);
+  });
+});
+
+describe('a job asked for before the scheduler was mounted', () => {
+  test('[scheduler-t313] warns once that its instance comes from the global container, and not once mounted', async () => {
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+      developerWarnings.$testReset();
+    });
+    const keys = (): string[] =>
+      warned.mock.calls.map((c) => c[0]).filter((k) => k === 'leyyo.scheduler.unmounted');
+    await schedulerTesting.run(CountScheduler);
+    await schedulerTesting.run(CountScheduler);
+    testMatch.same(keys(), ['leyyo.scheduler.unmounted']);
+    assert.equal(warned.mock.calls[0]?.[2]?.['job'], 'CountScheduler');
+    schedulerTesting.reset();
+    warned.mockClear();
+    // Mounted (as SchedulerHost does when the application gets ready), it warns nothing.
+    ManualSchedulerProvider.create().attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await schedulerTesting.run(CountScheduler);
+    testMatch.same(keys(), []);
   });
 });
