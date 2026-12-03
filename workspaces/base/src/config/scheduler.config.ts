@@ -36,26 +36,32 @@ export class SchedulerConfig {
    * `SCHEDULER_MAX_CONCURRENCY`: the most runs of the process at once; a due run waits for a
    * place. No limit when unset.
    */
-  @Field('leyyo.core.Integer | undefined') maxConcurrency: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  maxConcurrency: number | undefined;
   /** `SCHEDULER_SHUTDOWN_WAIT_MS`: how long a drain waits for the running runs; 30 000. */
-  @Field('leyyo.core.Integer') shutdownWaitMs = 30_000;
+  @Field('leyyo.core.Integer')
+  shutdownWaitMs = 30_000;
   /**
    * `SCHEDULER_CLOSE_TIMEOUT_MS`: how long a drain waits for each command channel and extension
    * to stop; 10 000.
    */
-  @Field('leyyo.core.Integer') closeTimeoutMs = 10_000;
+  @Field('leyyo.core.Integer')
+  closeTimeoutMs = 10_000;
   /**
    * `SCHEDULER_OPEN_TIMEOUT_MS`: how long the start waits for each command channel of a transport
    * to be consumed and each extension to open; 30 000. One that takes longer is logged and the
    * start goes on without waiting for it; `0` waits without a limit.
    */
-  @Field('leyyo.core.Integer') openTimeoutMs = 30_000;
+  @Field('leyyo.core.Integer')
+  openTimeoutMs = 30_000;
   /** `SCHEDULER_HEARTBEAT_MS`: how often a running run writes its heartbeat and progress; 10 000. */
-  @Field('leyyo.core.Integer') heartbeatMs = 10_000;
+  @Field('leyyo.core.Integer')
+  heartbeatMs = 10_000;
   /**
    * `SCHEDULER_MAX_RUNS_PER_JOB`: the most runs the default memory store keeps per job, besides
    * the age (30 days); 100. The oldest ended runs go first, never a running one. Also applies while
    * a hook keeps the history. A store given in code (`.scheduler({ store })`) takes its own.
    */
-  @Field('leyyo.core.Integer') maxRunsPerJob = 100;
+  @Field('leyyo.core.Integer')
+  maxRunsPerJob = 100;
 }

@@ -1480,7 +1480,8 @@ describe('jobs of the application', () => {
     let runs: string[] = [];
     @Scheduler({ pattern: '0 4 * * *' })
     class ReportScheduler extends BaseScheduler {
-      @Overridable() override run(): Promise<{ by: string }> {
+      @Overridable()
+      override run(): Promise<{ by: string }> {
         runs.push('library');
         return Promise.resolve({ by: 'library' });
       }
@@ -1513,7 +1514,8 @@ describe('jobs of the application', () => {
     const runs: string[] = [];
     @Scheduler()
     class ExportScheduler extends BaseScheduler {
-      @Overridable() override run(): Promise<{ by: string }> {
+      @Overridable()
+      override run(): Promise<{ by: string }> {
         runs.push('library');
         return Promise.resolve({ by: 'library' });
       }
