@@ -452,6 +452,14 @@ class ResumeScheduler extends BaseScheduler {
   }
 }
 
+@Scheduler({ canResume: true })
+class KeylessScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
+    ctx.setProgress({ current: 1 });
+    return Promise.resolve({ ok: true });
+  }
+}
+
 /** A store in memory the tests take as shared by the pods. */
 const sharedStore = (): SchedulerStore => {
   const memory = memorySchedulerStore();
@@ -617,6 +625,27 @@ describe('at least once and resuming', () => {
       [undefined, { status: 'failed', progress: { current: 2, key: 'INV-2' } }, undefined],
     );
   });
+
+  test('[scheduler-t301] a resumable job that writes no key is logged once, not at every run', async () => {
+    const lines = logger.$testCapture();
+    onTestFinished(() => {
+      logger.$testReset();
+    });
+    ManualSchedulerProvider.create().attach();
+    scheduler.mount({ jobs: [KeylessScheduler, ResumeScheduler] });
+    await scheduler.trigger(KeylessScheduler).finished;
+    await scheduler.trigger(KeylessScheduler).finished;
+    await scheduler.trigger(ResumeScheduler).finished;
+    testMatch.same(
+      lines
+        .filter(
+          (l) =>
+            l.message === 'a resumable job wrote no key; its next run has nowhere to go on from',
+        )
+        .map((l) => l.fields?.['job']),
+      ['KeylessScheduler'],
+    );
+  });
 });
 
 const ran: string[] = [];
@@ -687,6 +716,25 @@ describe('missed times and outside triggers', () => {
     testMatch.same(
       items.map((r) => `${r.trigger}:${r.status}`),
       ['misfire:success', 'schedule:success'],
+    );
+  });
+
+  test('[scheduler-t302] without run-once a time missed while no pod ran is skipped at start', async () => {
+    seen.length = 0;
+    const store = sharedStore();
+    await store.update({
+      ...plannedRun('planned-2', '2026-11-10T05:00:00Z'),
+      job: 'OnceScheduler',
+    });
+    const fake = ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    fake.missed = new Date('2026-11-12T05:00:00Z');
+    scheduler.mount({ jobs: [OnceScheduler] });
+    await scheduler.start();
+    await testTool.settle(50);
+    testMatch.same(seen, []);
+    testMatch.same(
+      (await scheduler.history(OnceScheduler)).items.map((r) => r.runId),
+      ['planned-2'],
     );
   });
 
@@ -1087,6 +1135,22 @@ describe('draining and opening', () => {
           .attach(),
       testMatch.error({ code: 'leyyo.util.retry.invalid-options' }),
     );
+  });
+  test('[scheduler-t305] a developer error of the store at start is never tried again', async () => {
+    let opens = 0;
+    const store: SchedulerStore = {
+      ...sharedStore(),
+      open: () => {
+        opens++;
+        return Promise.reject(new DeveloperError('leyyo.test.store-setup', 'Collections missing'));
+      },
+    };
+    ManualSchedulerProvider.create()
+      .scheduler({ store, openRetry: { times: 5, delayMs: 1, jitter: 'none' } })
+      .attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await assert.rejects(scheduler.start(), testMatch.error({ code: 'leyyo.test.store-setup' }));
+    assert.equal(opens, 1);
   });
   test('[scheduler-t147] SCHEDULER_* sets what the code leaves out; the code wins; TZ of CommonConfig times the jobs', () => {
     config.load({

@@ -1,5 +1,6 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
+import fs from 'node:fs';
 import { BadRequestError, config, testResets } from '@leyyo/core';
 import { testTool, type RecordingInfra } from '@leyyo/core/testing';
 import {
@@ -113,5 +114,22 @@ describe('drain needs', () => {
     const record = await run.finished;
     assert.equal(record.status, 'success');
     assert.ok(Number(record.result?.['synced']) > 0);
+  });
+});
+
+describe('without @leyyo/app-infra', () => {
+  test('[scheduler-t306] the package never depends on @leyyo/app-infra nor imports it', () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as Record<string, Record<string, string> | undefined>;
+    for (const section of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+      assert.equal(pkg[section]?.['@leyyo/app-infra'], undefined, section);
+    }
+    const src = new URL('../src/', import.meta.url);
+    const importers = fs
+      .readdirSync(src, { recursive: true, encoding: 'utf8' })
+      .filter((f) => f.endsWith('.ts'))
+      .filter((f) => fs.readFileSync(new URL(f, src), 'utf8').includes("from '@leyyo/app-infra"));
+    assert.deepEqual(importers, []);
   });
 });

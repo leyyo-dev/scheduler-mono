@@ -1,6 +1,6 @@
-import { afterEach, describe, test, vi } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { getFqn } from '@leyyo/core';
+import { getFqn, runtimeInfo, systemInfo } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
@@ -127,6 +127,36 @@ describe('limits and the lifecycle', () => {
       items.map((r) => r.result),
       [{ trigger: 'start' }],
     );
+  });
+
+  test('[scheduler-t303] the start run is claimed once per application version on a shared store', async () => {
+    onTestFinished(() => {
+      runtimeInfo.$testReset();
+    });
+    const memory = memorySchedulerStore();
+    // The pods share the store in memory.
+    const store = new Proxy(memory, {
+      get: (target, key) => (key === 'isShared' ? true : (Reflect.get(target, key) as unknown)),
+    });
+    const startPod = async (): Promise<void> => {
+      schedulerTesting.reset();
+      ManualSchedulerProvider.create().scheduler({ store }).attach();
+      scheduler.mount({ jobs: [WarmScheduler] });
+      await scheduler.start();
+      await testTool.settle(20);
+    };
+    const starts = async (): Promise<number> =>
+      (await memory.listRuns('WarmScheduler', { limit: 10, offset: 0 })).items.filter(
+        (r) => r.trigger === 'start',
+      ).length;
+    runtimeInfo.use({ version: '1.4.0' });
+    assert.equal(systemInfo.version, '1.4.0');
+    await startPod();
+    await startPod();
+    assert.equal(await starts(), 1);
+    runtimeInfo.use({ version: '1.5.0' });
+    await startPod();
+    assert.equal(await starts(), 2);
   });
 
   test('[scheduler-t84] a drain aborts the runs; one that listens ends interrupted', async () => {

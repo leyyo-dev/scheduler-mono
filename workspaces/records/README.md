@@ -83,7 +83,7 @@ A run is the `RunRecord` in JSON (its times as ISO strings) with `startedMs` and
 its start and its planned time in milliseconds, for the history, `lastScheduled` and the purge. A
 control is `{ kind: 'control', job, pause, disabled, stopped, changes }`. A claim of a timed change
 is `{ kind: 'change-claim', job, changeId, keptMs }` (the time of the change). A job's FQN has no
-colon, so these keys never meet a job's control. The releases before lock-2 kept the running run
+colon, so these keys never meet a job's control (scheduler-t308). The releases before lock-2 kept the running run
 of a job as `running:<job>` (`{ kind: 'run-lock', job, runId, keptMs }`); nothing reads such a
 record now, and the purge removes it once its last heartbeat is older than the purge's time.
 
@@ -116,7 +116,7 @@ record now, and the purge removes it once its last heartbeat is older than the p
   store has none: the purge keeps its size.
 - `listRuns` pages with the record layer's `find` (`offset`, ordered by `startedMs` and `runId`,
   both in the index `job`) and its `count`; `purge` passes its time to the layer's `expire`
-  (`expire({ field, now })`), so the store never reads the entity store's collection itself.
+  (`expire({ field, now })`), so the store never reads the entity store's collection itself (scheduler-t309).
 
 ## Schema
 

@@ -75,7 +75,7 @@ env:
 The lifecycle runs the bootstrap stage only (no server listens, no consumer takes messages), the
 task runs the job through `scheduler.runDue(job, scheduledAt)`, then the application stops and the
 process exits. The run is a `schedule` run of its time: claimed in the store, so a time Kubernetes
-starts twice runs once, and skipped when the job is paused, disabled or stopped. Without a time the
+starts twice runs once, and skipped when the job is paused, disabled or stopped (scheduler-t195, scheduler-t135). Without a time the
 run is the one of the minute the pod started: a pod cannot read the time its CronJob scheduled (it
 is an annotation of the Job, not of the pod), so a pod that starts late (pending, a slow image
 pull) runs the minute it started, and a time Kubernetes starts twice in different minutes is

@@ -1,6 +1,7 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { asl, logger, systemInfo } from '@leyyo/core';
+import { generateKeyPairSync } from 'node:crypto';
+import { asl, config, hubSigning, logger, systemInfo } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
@@ -183,6 +184,48 @@ describe('commands that need their service', () => {
       );
     } finally {
       logger.$testReset();
+    }
+  });
+});
+
+describe('signed commands', () => {
+  test('[scheduler-t307] with HUB_VERIFY_KEY an unsigned command is dropped, warned once per topic and reason, never retried', async () => {
+    const pair = generateKeyPairSync('ed25519');
+    const privateKey = pair.privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const publicKey = pair.publicKey.export({ type: 'spki', format: 'pem' });
+    const lines = logger.$testCapture();
+    try {
+      config.load({
+        sources: [testTool.source({ HUB_VERIFY_KEY: publicKey, HUB_REPORT_KEY: 'r'.repeat(32) })],
+      });
+      const broker = await memory();
+      ManualSchedulerProvider.create()
+        .scheduler({ extensions: [brokerSchedulerCommands('events')] })
+        .attach();
+      scheduler.mount({ jobs: [ReportScheduler] });
+      await scheduler.start();
+      const stop = { service, reason: 'incident' };
+      await broker.publish(SCHEDULER_TOPICS.stopAll, { data: stop });
+      await broker.publish(SCHEDULER_TOPICS.stopAll, { data: stop });
+      await broker.drain();
+      assert.equal((await scheduler.state(ReportScheduler)).isStopped, false);
+      testMatch.same(broker.native.get(`${SCHEDULER_TOPICS.stopAll}.dlq`) ?? [], []);
+      testMatch.same(
+        lines
+          .filter((l) => l.message === 'a scheduler command without a valid signature is dropped')
+          .map((l) => `${String(l.fields?.['channel'])}:${String(l.fields?.['reason'])}`),
+        ['scheduler.stop-all:unsigned'],
+      );
+      // Signed by the central application: runs.
+      await broker.publish(SCHEDULER_TOPICS.stopAll, {
+        data: await hubSigning.sign(SCHEDULER_TOPICS.stopAll, stop, { current: privateKey }),
+      });
+      await broker.drain();
+      assert.equal((await scheduler.state(ReportScheduler)).isStopped, true);
+    } finally {
+      logger.$testReset();
+      hubSigning.$testReset();
+      config.$testReset();
     }
   });
 });

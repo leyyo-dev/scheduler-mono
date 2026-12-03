@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, test } from 'vitest';
+import { beforeAll, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
@@ -128,6 +128,43 @@ describe('the records scheduler store', () => {
     assert.equal(stored['scheduledMs'], run.scheduledAt.getTime());
     assert.equal(stored['startedAt'], run.startedAt.toISOString());
     testMatch.same(await store.findRun('r-1'), run);
+  });
+
+  test('[scheduler-t308] the claims of timed changes never meet the control of a job in the controls collection', async () => {
+    const { store } = await memoryStore();
+    const job = 'test.RecordsJob';
+    const at = new Date('2026-11-07T03:00:00.000Z');
+    await store.setControl(job, { stopped: { at, reason: 'kept' } });
+    const claim = { claimId: job, job, changeId: 'c-1', at };
+    // A claim whose id equals the job's FQN is kept under `change:<id>`: the control stays.
+    assert.equal(await store.claimChange(claim), true);
+    assert.equal(await store.claimChange(claim), false);
+    testMatch.like(await store.findControl(job), { stopped: { reason: 'kept' } });
+    assert.ok((await store.controls.get(`change:${job}`)) !== undefined);
+  });
+
+  test('[scheduler-t309] the history and the purge go through the record layer (find, count, expire)', async () => {
+    const { store } = await memoryStore();
+    await store.update(record({ runId: 'r-1', status: 'success' }));
+    await store.update(
+      record({ runId: 'r-2', status: 'success', startedAt: new Date('2026-11-08T03:00:00.000Z') }),
+    );
+    const find = vi.spyOn(store.runs, 'find');
+    const count = vi.spyOn(store.runs, 'count');
+    const runsExpire = vi.spyOn(store.runs, 'expire');
+    const controlsExpire = vi.spyOn(store.controls, 'expire');
+    const page = await store.listRuns('test.RecordsJob', { limit: 1, offset: 1 });
+    testMatch.same(
+      page.items.map((r) => r.runId),
+      ['r-1'],
+    );
+    assert.equal(page.total, 2);
+    testMatch.like(find.mock.calls[0]?.[0], { limit: 1, offset: 1 });
+    assert.equal(count.mock.calls.length, 1);
+    assert.equal(await store.purge(new Date('2026-11-08T00:00:00.000Z')), 1);
+    testMatch.like(runsExpire.mock.calls[0]?.[0], { field: 'startedMs' });
+    assert.equal(controlsExpire.mock.calls.length, 1);
+    assert.equal(await store.findRun('r-1'), undefined);
   });
 
   test('[scheduler-t299] the claim only inserts: no overlap check of its own and no mark of the running run', async () => {

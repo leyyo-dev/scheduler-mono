@@ -139,6 +139,42 @@ describe('a tick of a platform cron', () => {
     );
   });
 
+  test('[scheduler-t304] a tick opens the store only, never the extensions', async () => {
+    const events: string[] = [];
+    const store = podStore();
+    const timing = ManualSchedulerProvider.create()
+      .scheduler({
+        store: new Proxy(store, {
+          get: (target, key: keyof SchedulerStore) =>
+            key === 'open'
+              ? () => {
+                  events.push('store');
+                  return target.open();
+                }
+              : (Reflect.get(target, key) as unknown),
+        }),
+        heartbeatMs: 1_000,
+        extensions: [
+          {
+            name: 'watched-extension',
+            open: () => {
+              events.push('extension');
+              return Promise.resolve();
+            },
+            close: () => Promise.resolve(),
+          },
+        ],
+      })
+      .attach();
+    timing.matcher = hourly;
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    const round = await scheduler.runTick(AT_3_UTC);
+    testMatch.same(round.due, ['NightlyScheduler']);
+    testMatch.same(ran, ['Nightly@2026-11-27T03:00:00.000Z']);
+    assert.equal(events.includes('extension'), false);
+    assert.equal(events.includes('store'), true);
+  });
+
   test('[scheduler-t250] two ticks of the same minute, and a timer of it, run the job once', async () => {
     const timing = attach();
     scheduler.mount({ jobs: [NightlyScheduler] });
