@@ -7,9 +7,12 @@ import {
   DeveloperError,
   developerWarnings,
   Fqn,
+  Injectable,
   logger,
+  OnVerify,
   Overridable,
   Overrider,
+  scheduledRounds,
   ServiceUnavailableError,
   type AnyClass,
   type HookTransport,
@@ -1560,6 +1563,42 @@ describe('draining and opening', () => {
 });
 
 describe('jobs of the application', () => {
+  test('[scheduler-t328] startup rollback stops timing, command subscriptions and extensions', async () => {
+    const open = vi.fn(() => Promise.resolve());
+    const close = vi.fn(() => Promise.resolve());
+    const unsubscribe = vi.fn(() => Promise.resolve());
+    const consume = vi.fn(() => Promise.resolve(unsubscribe));
+    scheduler.hook({
+      send: () => Promise.resolve(),
+      request: () => Promise.reject(new ServiceUnavailableError('No answers here')),
+      consume,
+    });
+    const timing = ManualSchedulerProvider.create()
+      .scheduler({ extensions: [{ name: 'probe', open, close }] })
+      .attach();
+    let didVerify = false;
+
+    @Injectable()
+    class Refused {
+      @OnVerify()
+      check(): void {
+        assert.equal(timing.isStarted, true);
+        assert.equal(open.mock.calls.length, 1);
+        didVerify = true;
+        throw new Error('injected verify failure');
+      }
+    }
+
+    const lifecycle = testTool.lifecycle([SchedulerHost, CountScheduler, Refused]);
+    await assert.rejects(lifecycle.start());
+    assert.equal(didVerify, true);
+    assert.equal(timing.isStarted, false);
+    assert.equal(close.mock.calls.length, 1);
+    assert.equal(consume.mock.calls.length, Object.keys(SCHEDULER_COMMAND_CHANNELS).length);
+    assert.equal(unsubscribe.mock.calls.length, consume.mock.calls.length);
+    assert.ok(!scheduledRounds.names.includes('leyyo.scheduler'));
+  });
+
   test('[scheduler-t278] the lifecycle mounts only the jobs of its application, from its container', async () => {
     // The other jobs of this file are defined in the process but not in the application; some of
     // them (a bad pattern, a bad time zone) would fail the mount.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.56 (2026-12-07)
+
+Start scheduler work only after the lifecycle start completes
+
 ## 2.0.55 (2026-12-04)
 
 scheduler: close the run of a dead pod as abandoned

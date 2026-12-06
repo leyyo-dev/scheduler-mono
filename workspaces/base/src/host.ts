@@ -1,6 +1,7 @@
 import {
   containerOf,
   drainNeeds,
+  type HookCall,
   Injectable,
   isolated,
   OnBootstrap,
@@ -8,11 +9,16 @@ import {
   OnReady,
   OnShutdown,
   scheduledRounds,
+  ServiceUnavailableError,
 } from '@leyyo/core';
 import { scheduler } from './scheduler.ts';
 
+// Older Core versions still omit the startup completion predicate.
+type SchedulerHookCall = HookCall & { readonly isStartupComplete?: () => boolean };
+
 /** The name of the scheduler's round in `scheduledRounds` of `@leyyo/core`. */
 const ROUND = 'leyyo.scheduler';
+const DRAIN_MS = 600_000;
 
 /**
  * Puts the scheduler into the lifecycle: jobs are mounted and timed when the application gets
@@ -28,6 +34,7 @@ const ROUND = 'leyyo.scheduler';
 export class SchedulerHost {
   /** Removes the round added at bootstrap; a no-op once the rounds of core were reset. */
   private static _removeRound: (() => void) | undefined;
+  private _needsDrain = false;
 
   /**
    * Adds the round of the scheduler to `scheduledRounds`, once. Always, not only without a timing
@@ -36,12 +43,17 @@ export class SchedulerHost {
    * process without jobs makes a tick a no-op. In the worker of an isolated job it does nothing.
    */
   @OnBootstrap()
-  schedule(): void {
+  schedule(call?: SchedulerHookCall): void {
     // Asked of the rounds, not kept here: a test may reset the rounds of core in between.
     if (isolated.isWorker || scheduledRounds.names.includes(ROUND)) {
       return;
     }
-    SchedulerHost._removeRound = scheduledRounds.add(ROUND, (t) => scheduler.runTick(t.at, t.cron));
+    SchedulerHost._removeRound = scheduledRounds.add(ROUND, async (t) => {
+      if (call?.isStartupComplete?.() === false) {
+        throw new ServiceUnavailableError('The scheduler is starting');
+      }
+      return scheduler.runTick(t.at, t.cron);
+    });
   }
 
   /**
@@ -51,7 +63,7 @@ export class SchedulerHost {
    * nothing and tells no drain need. In the worker of an isolated job it does nothing.
    */
   @OnReady()
-  async start(): Promise<void> {
+  async start(call?: SchedulerHookCall): Promise<void> {
     if (isolated.isWorker) {
       // The worker of an isolated job runs that one run; the scheduler is the main thread's.
       return;
@@ -62,16 +74,24 @@ export class SchedulerHost {
     }
     // The force exit of the shutdown must cover the drain; the shutdown package warns when not.
     drainNeeds.need('scheduler', scheduler.drainBudgetMs);
-    await scheduler.start();
+    this._needsDrain = true;
+    await scheduler.start(call?.isStartupComplete);
   }
 
   /** Stops timing and waits for the running runs; the scheduler's own wait bounds it. */
-  @OnDrain({ timeoutMs: 600_000 })
+  @OnDrain({ timeoutMs: DRAIN_MS })
   async stop(): Promise<void> {
-    if (isolated.isWorker) {
+    if (!this._needsDrain) {
       return;
     }
+    this._needsDrain = false;
     await scheduler.drain();
+  }
+
+  /** Drains a partially started scheduler when startup fails before the normal drain stage. */
+  @OnShutdown({ timeoutMs: DRAIN_MS })
+  async rollback(): Promise<void> {
+    await this.stop();
   }
 
   /** Removes the round of the scheduler from `scheduledRounds`. */

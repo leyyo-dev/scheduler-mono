@@ -1,6 +1,12 @@
 import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { getFqn, runtimeInfo, systemInfo } from '@leyyo/core';
+import {
+  getFqn,
+  runtimeInfo,
+  scheduledRounds,
+  ServiceUnavailableError,
+  systemInfo,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
@@ -22,6 +28,8 @@ import {
   RunTriggerItems,
   ScheduledActionItems,
   Scheduler,
+  SchedulerHost,
+  SCHEDULER_COMMAND_CHANNELS,
   scheduler,
   SkipReasonItems,
   type SchedulerContext,
@@ -40,6 +48,13 @@ class BusyScheduler extends BaseScheduler {
     await testTool.settle(30);
     running--;
     return { ok: true };
+  }
+}
+
+@Scheduler({ pattern: '* * * * *' })
+class TimedScheduler extends BaseScheduler {
+  override run(): Promise<{ ok: boolean }> {
+    return Promise.resolve({ ok: true });
   }
 }
 
@@ -99,6 +114,7 @@ class LateScheduler extends BaseScheduler {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   releaseDeaf();
   schedulerTesting.reset();
 });
@@ -127,6 +143,64 @@ describe('limits and the lifecycle', () => {
       items.map((r) => r.result),
       [{ trigger: 'start' }],
     );
+  });
+
+  test('[scheduler-t329] startup retains due work and rejects external commands until ready', async () => {
+    vi.useFakeTimers();
+    let ready = false;
+    const provider = ManualSchedulerProvider.create().attach();
+    scheduler.mount({ jobs: [WarmScheduler, TimedScheduler] });
+    const host = new SchedulerHost();
+    host.schedule({
+      stage: 'bootstrap',
+      signal: new AbortController().signal,
+      timeoutMs: 1000,
+      isStartupComplete: () => ready,
+    });
+    try {
+      await scheduler.start(() => ready);
+      const due = new Date('2026-12-06T10:00:00Z');
+      provider.tick('TimedScheduler', due);
+      provider.tick('TimedScheduler', due);
+      await vi.advanceTimersByTimeAsync(500);
+      assert.equal((await scheduler.history(WarmScheduler)).items.length, 0);
+      assert.equal((await scheduler.history(TimedScheduler)).items.length, 0);
+      assert.equal((await scheduledRounds.run({ at: due })).isOk, false);
+      await assert.rejects(
+        scheduler.runCommand(SCHEDULER_COMMAND_CHANNELS.triggerJob, { job: 'WarmScheduler' }),
+        ServiceUnavailableError,
+      );
+
+      ready = true;
+      await vi.advanceTimersByTimeAsync(200);
+      const starts = (await scheduler.history(WarmScheduler)).items;
+      assert.deepEqual(
+        starts.map((run) => run.trigger),
+        ['start'],
+      );
+      const timed = (await scheduler.history(TimedScheduler)).items;
+      assert.equal(timed.length, 1);
+      assert.equal(timed[0]?.scheduledAt.toISOString(), due.toISOString());
+    } finally {
+      host.unschedule();
+      await scheduler.drain();
+    }
+  });
+
+  test('[scheduler-t330] rollback discards timing callbacks and cancels pending startup work', async () => {
+    vi.useFakeTimers();
+    let ready = false;
+    const provider = ManualSchedulerProvider.create().attach();
+    scheduler.mount({ jobs: [WarmScheduler, TimedScheduler] });
+    await scheduler.start(() => ready);
+    provider.tick('TimedScheduler', new Date());
+    await scheduler.drain();
+
+    ready = true;
+    await vi.advanceTimersByTimeAsync(500);
+    assert.equal(provider.isStarted, false);
+    assert.equal((await scheduler.history(WarmScheduler)).items.length, 0);
+    assert.equal((await scheduler.history(TimedScheduler)).items.length, 0);
   });
 
   test('[scheduler-t303] the start run is claimed once per application version on a shared store', async () => {

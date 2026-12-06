@@ -295,6 +295,7 @@ interface ActiveRun {
 
 const DAY_MS = 86_400_000;
 const MINUTE_MS = 60_000;
+const STARTUP_POLL_MS = 100;
 /** The longest delay of a Node.js timer; a longer one fires at once. */
 const MAX_TIMER_MS = 2_147_483_647;
 /** The reason of a pause a timed `deactivate` sets without one. */
@@ -510,9 +511,10 @@ export interface SchedulerEngine {
    * Opens the store and the extensions, starts timing, announces the jobs to the hooks, consumes
    * the command channels of the transports and runs the start jobs (after `mount`). Without a job
    * and without a timing provider (`isConfigured`) it starts nothing: no store, no timer, no
-   * heartbeat, no event, no command channel.
+   * heartbeat, no event, no command channel. With the lifecycle's predicate, timing and transport
+   * setup can complete before startup, while claims and command handling wait for startup to succeed.
    */
-  start(): Promise<void>;
+  start(isStartupComplete?: () => boolean): Promise<void>;
   /**
    * Runs a job as the run of its pattern at a time and waits for it to end: for a trigger from
    * outside the process, which times nothing itself (a Kubernetes CronJob,
@@ -671,6 +673,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
   /** The closes of extensions still going: a new opening waits for them. */
   private readonly _extensionClosings = new Map<SchedulerExtension, Promise<void>>();
   private _stopBeat: StopWork | undefined;
+  private _isStartupComplete: (() => boolean) | undefined;
+  private _cancelStartup: StopWork | undefined;
+  /** Timing callbacks received before readiness, keyed by their scheduled run id. */
+  private readonly _startupDue = new Map<string, { readonly job: MountedJob; readonly at: Date }>();
   private _isKeepingHistory = false;
   private _isStarted = false;
   /** Whether the start said that the commands are refused for want of a key (once). */
@@ -734,7 +740,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
     return this._commands;
   }
 
-  runCommand(channel: string, data: unknown): Promise<void> {
+  async runCommand(channel: string, data: unknown): Promise<void> {
+    this._assertStartupComplete();
     return schedulerCommandRouter.run(this._commands, channel, data);
   }
 
@@ -831,7 +838,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
     );
   }
 
-  async start(): Promise<void> {
+  async start(isStartupComplete?: () => boolean): Promise<void> {
+    this._isStartupComplete ??= isStartupComplete;
     if (!this.isConfigured) {
       log.debug('no jobs and no timing provider; the scheduler starts nothing');
       return;
@@ -839,10 +847,55 @@ class SchedulerEngineImpl implements SchedulerEngine {
     // Before the extensions open: the broker plug subscribes in its `open`.
     this._checkCommandKeys();
     await this._open();
+    if (this._hasDrainBegun()) {
+      return;
+    }
     this._checkDelivery();
     this._checkMisfire();
     this._checkOverlap();
     this._isStarted = true;
+    for (const transport of this._hooks.$leyyo.transports) {
+      await this._consume(transport);
+      if (this._hasDrainBegun()) {
+        return;
+      }
+    }
+    const timing = this._provider;
+    if (timing !== undefined) {
+      for (const job of this._jobs.values()) {
+        if (job.isEnabled && job.pattern !== undefined) {
+          timing.addJob({
+            id: job.id,
+            pattern: job.pattern,
+            timezone: job.timezone,
+            due: (at) => {
+              this._timedDue(job, toSecond(at));
+            },
+          });
+        }
+      }
+      timing.start();
+    }
+    this._startWork();
+  }
+
+  /** Starts claims, startup jobs and the heartbeat only once the lifecycle succeeded. */
+  private _startWork(): void {
+    if (this._hasDrainBegun()) {
+      return;
+    }
+    if (this._isStartupComplete?.() === false) {
+      this._cancelStartup = backgroundWork.retryLater(
+        'leyyo.scheduler.Scheduler.startup',
+        STARTUP_POLL_MS,
+        () => {
+          this._cancelStartup = undefined;
+          this._startWork();
+          return Promise.resolve();
+        },
+      );
+      return;
+    }
     this._announce();
     this._stopBeat = backgroundWork.every(
       'leyyo.scheduler.Scheduler.beat',
@@ -856,34 +909,17 @@ class SchedulerEngineImpl implements SchedulerEngine {
         return takeover;
       },
     );
-    for (const transport of this._hooks.$leyyo.transports) {
-      await this._consume(transport);
+    const now = new Date();
+    for (const { job, at } of this._startupDue.values()) {
+      this._timedDue(job, at);
     }
-    const timing = this._provider;
-    if (timing !== undefined) {
-      for (const job of this._jobs.values()) {
-        if (job.isEnabled && job.pattern !== undefined) {
-          timing.addJob({
-            id: job.id,
-            pattern: job.pattern,
-            timezone: job.timezone,
-            due: (at) => {
-              this._detach(
-                this._run(job, 'schedule', toSecond(at), runIds.scheduled(job.id, toSecond(at))),
-                job,
-              );
-            },
-          });
-        }
-      }
-      timing.start();
-      for (const job of this._jobs.values()) {
-        this._planPreload(job, new Date());
-      }
-    }
+    this._startupDue.clear();
     for (const job of this._jobs.values()) {
+      if (this._provider !== undefined) {
+        this._planPreload(job, now);
+      }
       if (job.isEnabled && job.options.shouldRunOnStart === true) {
-        this._detach(this._run(job, 'start', toSecond(new Date()), this._startId(job)), job);
+        this._detach(this._run(job, 'start', toSecond(now), this._startId(job)), job);
       }
       if (job.isEnabled && job.options.misfirePolicy === 'run-once') {
         this._detach(this._runMissed(job), job);
@@ -891,13 +927,34 @@ class SchedulerEngineImpl implements SchedulerEngine {
     }
   }
 
+  /** Preserves due dates from the timing provider without claiming before readiness. */
+  private _timedDue(job: MountedJob, at: Date): void {
+    if (this._hasDrainBegun()) {
+      return;
+    }
+    const runId = runIds.scheduled(job.id, at);
+    if (this._isStartupComplete?.() === false) {
+      this._startupDue.set(runId, { job, at });
+      return;
+    }
+    this._detach(this._run(job, 'schedule', at, runId), job);
+  }
+
+  private _assertStartupComplete(): void {
+    if (this._isStartupComplete?.() === false) {
+      throw new ServiceUnavailableError('The scheduler is starting');
+    }
+  }
+
   async runDue(target: AnyClass | string, scheduledAt: Date): Promise<RunRecord | undefined> {
+    this._assertStartupComplete();
     const job = this._find(target);
     const at = toSecond(scheduledAt);
     return this._run(job, 'schedule', at, runIds.scheduled(job.id, at), { isStoreOnly: true });
   }
 
   async runTick(at: Date, cron?: string): Promise<TickRound> {
+    this._assertStartupComplete();
     if (!(at instanceof Date) || Number.isNaN(at.getTime())) {
       throw new DeveloperError('leyyo.scheduler.invalid-tick', 'The time of a tick is no date', {
         at: String(at),
@@ -945,6 +1002,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
 
   private async _drain(): Promise<void> {
     this._isDraining = true;
+    this._cancelStartup?.();
+    this._cancelStartup = undefined;
+    this._startupDue.clear();
     this._openAbort.abort();
     if (!this._isStarted && this._opened === undefined && this._active.size === 0) {
       // Nothing was started (`isConfigured`), opened or run: nothing to stop or to announce.
@@ -1005,6 +1065,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   trigger(target: AnyClass | string, options: TriggerOptions = {}): TriggeredRun {
+    this._assertStartupComplete();
     const job = this._find(target);
     if (options.isDryRun === true && job.options.canDryRun !== true) {
       throw new DryRunRefusedError({ job: job.id });
@@ -1254,6 +1315,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   $testReset(): void {
+    this._cancelStartup?.();
+    this._cancelStartup = undefined;
+    this._isStartupComplete = undefined;
+    this._startupDue.clear();
     this._hasSaidUnsigned = false;
     this._jobs.clear();
     this._lazy.clear();
@@ -1783,6 +1848,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
       await this._openStore();
       try {
         for (const extension of settings.extensions) {
+          if (this._hasDrainBegun()) {
+            return;
+          }
           await this._openExtension(extension, settings.openTimeoutMs);
         }
       } catch (e) {

@@ -43,7 +43,8 @@ describe('importing the package', () => {
     scheduler.hook(transport);
     const fake = ManualSchedulerProvider.create().attach();
     await lifecycle.start();
-    await testTool.settle(20);
+    // The announce waits for the start to complete (a poll of the lifecycle's predicate).
+    await testTool.until(() => transport.channels.length > 0);
     assert.equal(scheduler.isConfigured, true);
     assert.equal(fake.isStarted, true);
     testMatch.same(transport.channels, ['scheduler.announced']);
@@ -63,7 +64,7 @@ describe('importing the package', () => {
     const transport = new FakeTransport();
     scheduler.hook(transport);
     await lifecycle.start();
-    await testTool.settle(20);
+    await testTool.until(() => transport.channels.length > 0);
     testMatch.same(scheduler.jobs, ['ManualScheduler']);
     testMatch.same(transport.channels, ['scheduler.announced']);
     assert.equal((await schedulerTesting.run(ManualScheduler)).status, 'success');
