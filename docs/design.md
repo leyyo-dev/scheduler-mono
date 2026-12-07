@@ -650,7 +650,7 @@ DynamoDB) with no SQL or document code of its own. Its README maps each method o
   id, with `startedMs` and `scheduledMs` besides its ISO times; indexes `job (job, startedMs, runId)`,
   `planned (job, trigger, scheduledMs)`, `started (startedMs)`) and `controls`
   (`leyyo_scheduler_controls`: a job's control keyed by its FQN, the claims of timed changes as
-  `change:<claim id>`; index `kept (keptMs)`). The prefix is `LEYYO_TABLE_PREFIX`, `leyyo_` by default.
+  `change:<claim id>`; index `kept (keptMs)`). The prefix is `RECORD_TABLE_PREFIX`, `leyyo_` by default.
 - **Claims.** A run is claimed by `insertIfAbsent` of its id: the first pod wins, the others get
   `taken`. The claim never answers `overlap` (`hasOverlapCheck: false`): the lock of the next
   point keeps a job that cannot overlap apart. `claimChange` is `insertIfAbsent` of its claim id.
