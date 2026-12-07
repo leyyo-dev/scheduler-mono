@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.57 (2026-12-07)
+
+Depend on the stable lock 2.0
+
 ## 2.0.56 (2026-12-07)
 
 Start scheduler work only after the lifecycle start completes
