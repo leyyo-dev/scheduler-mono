@@ -33,7 +33,7 @@ and sent to the hooks. Without a plugged-in store the runs are kept in memory: t
 one pod and for tests. Each pod keeps its own runs and loses them on restart, and it keeps at most
 `SCHEDULER_MAX_RUNS_PER_JOB` runs per job (100; `memorySchedulerStore({ maxRunsPerJob })` when
 given in code), dropping the oldest ended ones first, never a running one (scheduler-t261). Services with more
-pods plug in a shared store (`@leyyo/scheduler-records`, on any entity store).
+pods plug in a shared store (`@leyyo/scheduler-records`, on any record store).
 
 A job does not overlap unless it says `canOverlap: true`. The memory store keeps that itself; on
 a store that does not (`hasOverlapCheck: false` of `SchedulerStore`, `@leyyo/scheduler-records`),

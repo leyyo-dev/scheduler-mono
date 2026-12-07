@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.58 (2026-12-07)
+
+Move to @leyyo/record: record stores, drivers and RecordStoreHost replace the entity store names
+
 ## 2.0.57 (2026-12-07)
 
 Depend on the stable lock 2.0

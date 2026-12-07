@@ -20,7 +20,7 @@ planned. The developer tools (version, commit, publish, banner) come from the gl
 - The timing is the `scheduler` area of providers (`prv`); the library of a provider is installed
   by that provider only and re-exported from it (croner from `@leyyo/scheduler-croner`).
 - A plug builds on the base package of its kind, never on a driver: `@leyyo/entity`,
-  `@leyyo/entity-records`, `@leyyo/broker`, `@leyyo/http` and `@leyyo/server` come from the
+  `@leyyo/record`, `@leyyo/broker`, `@leyyo/http` and `@leyyo/server` come from the
   registry and are peer dependencies of their plug.
 - A plugged instance is taken by name, token or object (`prv.6.3`), resolved at start, or by a
   function (`PlugFactory`) resolved at every use; a plug checks `plugs.isFactory(ref, kind)` and
@@ -77,7 +77,7 @@ standard TC39 decorators, `@leyyo/core` imported first.
   lists the stopped channels and its consume mode defaults to `shared`.
 - Every timing provider runs the shared suite (`schedulerSuite` of `@leyyo/scheduler-testing`, a dev
   dependency next to Vitest). The store tests (`schedulerStoreSuite`) run on the memory store, and the records store on the
-  memory entity store of `@leyyo/entity/testing` always; on PostgreSQL, MySQL, MongoDB and
+  memory record store of `@leyyo/entity/testing` always; on PostgreSQL, MySQL, MongoDB and
   Couchbase only when their keys are set (`SQL_POSTGRES_*`, `SQL_MYSQL_*`, `DOCUMENT_MONGODB_*`,
   `DOCUMENT_COUCHBASE_*`, with `couchbase://127.0.0.1:41210?network=external`; the values of the
   `ly-*` containers in the leyyo catalog). The broker plug runs on the memory broker of

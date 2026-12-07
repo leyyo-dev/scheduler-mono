@@ -2,8 +2,8 @@ import { beforeAll, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { entityStores, type EntityStore } from '@leyyo/entity';
-import { MemoryEntityStore } from '@leyyo/entity/testing';
+import { recordStores, type RecordStore } from '@leyyo/record';
+import { MemoryRecordStore } from '@leyyo/record/testing';
 import type { RunRecord } from '@leyyo/scheduler';
 import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
 import {
@@ -15,21 +15,21 @@ import { schemaRaceTest, sharedStoreScenarios } from './scenarios.ts';
 
 let count = 0;
 
-/** A connected memory entity store of its own, on `clock` when given. */
-async function memoryEntityStore(clock?: () => number): Promise<EntityStore> {
+/** A connected memory record store of its own, on `clock` when given. */
+async function memoryRecordStore(clock?: () => number): Promise<RecordStore> {
   count++;
-  const setup = MemoryEntityStore.create(`scheduler-${String(count)}`);
+  const setup = MemoryRecordStore.create(`scheduler-${String(count)}`);
   const entity = (clock === undefined ? setup : setup.clock(clock)).attach();
   await entity.connect();
   return entity;
 }
 
-/** A records store, its schema made and opened, on a new memory entity store. */
+/** A records store, its schema made and opened, on a new memory record store. */
 async function memoryStore(
   options: RecordsSchedulerStoreOptions = {},
   clock?: () => number,
-): Promise<{ readonly store: RecordsSchedulerStore; readonly entity: EntityStore }> {
-  const entity = await memoryEntityStore(clock);
+): Promise<{ readonly store: RecordsSchedulerStore; readonly entity: RecordStore }> {
+  const entity = await memoryRecordStore(clock);
   const store = recordsSchedulerStore({ store: entity.name, ...options });
   await store.applySchema();
   await store.open();
@@ -58,7 +58,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  entityStores.$testReset();
+  recordStores.$testReset();
 });
 
 schedulerStoreSuite(2, async () => (await memoryStore()).store);
@@ -66,7 +66,7 @@ schedulerStoreSuite(2, async () => (await memoryStore()).store);
 sharedStoreScenarios('memory', async () => (await memoryStore()).store);
 
 schemaRaceTest('memory', async () => {
-  const name = (await memoryEntityStore()).name;
+  const name = (await memoryRecordStore()).name;
   return Promise.allSettled(
     [1, 2].map((): Promise<void> =>
       recordsSchedulerStore({ store: name, shouldCreateCollections: true }).open(),
@@ -93,28 +93,28 @@ describe('the records scheduler store', () => {
     // The schema step may run again, and shouldCreateCollections runs it at open.
     await store.applySchema();
     const created = recordsSchedulerStore({
-      store: (await memoryEntityStore()).name,
+      store: (await memoryRecordStore()).name,
       shouldCreateCollections: true,
     });
     await created.open();
     assert.equal(await created.claim(record({ runId: 'r-1' }), stale(30_000)), 'claimed');
   });
 
-  test('[scheduler-t285] opening it without the entity store, or on a store without a clock or expiry, is a developer error', async () => {
+  test('[scheduler-t285] opening it without the record store, or on a store without a clock or expiry, is a developer error', async () => {
     assert.equal(
       await testTool.rejectionCodeOf(recordsSchedulerStore({ store: 'missing' }).open()),
-      'leyyo.entity.store.not-found',
+      'leyyo.record.store.not-found',
     );
     for (const capabilities of [
       { claimDue: 'fallback', expire: 'fallback', clock: 'none' },
       { claimDue: 'fallback', expire: 'none', clock: 'native' },
     ]) {
-      const entity = await memoryEntityStore();
+      const entity = await memoryRecordStore();
       // A store that lacks one, as ClickHouse lacks both.
       Object.defineProperty(entity, 'recordCapabilities', { get: () => capabilities });
       assert.equal(
         await testTool.rejectionCodeOf(recordsSchedulerStore({ store: entity.name }).open()),
-        'leyyo.entity.store.no-capability',
+        'leyyo.record.store.no-capability',
       );
     }
   });

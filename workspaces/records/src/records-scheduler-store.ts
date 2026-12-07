@@ -1,6 +1,10 @@
 import { ConflictError, logger } from '@leyyo/core';
-import type { StoreCondition, StoreValue } from '@leyyo/entity';
-import { RecordCollection, RecordConflictError } from '@leyyo/entity-records';
+import {
+  RecordCollection,
+  RecordConflictError,
+  type StoreCondition,
+  type StoreValue,
+} from '@leyyo/record';
 import {
   JobControlConflictError,
   storedControlCodec,
@@ -17,7 +21,7 @@ export const SCHEDULER_RECORDS_NAMESPACE = 'scheduler';
 
 /** Options of `recordsSchedulerStore`. */
 export interface RecordsSchedulerStoreOptions {
-  /** The entity store the records live in, by name; `main` when left out. */
+  /** The record store the records live in, by name; `main` when left out. */
   readonly store?: string;
   /**
    * How long the offset to the store's clock is used before it is read again, in milliseconds
@@ -35,9 +39,9 @@ export interface RecordsSchedulerStoreOptions {
 }
 
 /**
- * The store of the scheduler on the system records of `@leyyo/entity-records`: the collections
+ * The store of the scheduler on the system records of `@leyyo/record`: the collections
  * `scheduler.runs` and `scheduler.controls` (`leyyo_scheduler_runs`, `leyyo_scheduler_controls`)
- * on any entity store.
+ * on any record store.
  */
 export interface RecordsSchedulerStore extends SchedulerStore {
   /** The collection of the runs, one record per run id. */
@@ -112,7 +116,7 @@ const bodyOf = (value: object): StoreValue => JSON.parse(JSON.stringify(value)) 
  */
 class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
   readonly name: string;
-  /** The pods of the service share the entity store: a dead pod's run is seen by the others. */
+  /** The pods of the service share the record store: a dead pod's run is seen by the others. */
   readonly isShared = true;
   /** The claim only inserts: the scheduler keeps the overlap with the lock `scheduler:running:<job>`. */
   readonly hasOverlapCheck = false;
@@ -138,13 +142,13 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
   }
 
   /**
-   * Finds the entity store and checks that it gives a clock (the heartbeats of running runs) and
+   * Finds the record store and checks that it gives a clock (the heartbeats of running runs) and
    * `expire` (the purge); with `shouldCreateCollections`, creates the collections first. `start()`
    * of each collection makes it where `schemaSteps.isOnStart()` of `@leyyo/core` says so
    * (development and test) and checks that it and its indexes exist, so in staging and production
    * the start stops until `leyyo run core.schema` made them.
-   * @throws {DeveloperError} `leyyo.entity.records.missing-collection`,
-   * `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
+   * @throws {DeveloperError} `leyyo.record.missing-collection`,
+   * `leyyo.record.store.not-found`, `leyyo.record.store.no-capability`.
    */
   async open(): Promise<void> {
     // The schema first: the start checks that the collections and their indexes exist.
@@ -426,11 +430,11 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
 }
 
 /**
- * A new store of the scheduler on the system records of an entity store:
+ * A new store of the scheduler on the system records of a record store:
  * `CronerProvider.create().scheduler({ store: recordsSchedulerStore({ store: 'main' }) })`. The
  * schema step `records.scheduler.{store}` of `@leyyo/core` makes its collections (`leyyo run
  * core.schema`); in development and test the start does.
- * @throws {DeveloperError} `leyyo.entity.records.invalid-name` for a configured table prefix that
+ * @throws {DeveloperError} `leyyo.record.invalid-name` for a configured table prefix that
  * makes a name too long (at the first use).
  */
 export function recordsSchedulerStore(

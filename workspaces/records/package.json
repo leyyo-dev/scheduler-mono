@@ -1,7 +1,7 @@
 {
   "name": "@leyyo/scheduler-records",
-  "version": "2.0.11",
-  "description": "The store of the Leyyo scheduler on the system records of @leyyo/entity-records: one run per scheduled time, the run history and the controls in two collections of any entity store",
+  "version": "2.0.12",
+  "description": "The store of the Leyyo scheduler on the system records of @leyyo/record: one run per scheduled time, the run history and the controls in two collections of any record store",
   "keywords": [
     "leyyo",
     "scheduler",
@@ -58,8 +58,7 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.168",
-    "@leyyo/entity": "^2.0.61",
-    "@leyyo/entity-records": "^2.0.6",
+    "@leyyo/record": "^0.1.1",
     "@leyyo/scheduler": "^2.0.54"
   },
   "devDependencies": {
@@ -67,16 +66,15 @@
     "@leyyo/document": "^2.0.31",
     "@leyyo/document-couchbase": "^2.0.15",
     "@leyyo/document-mongodb": "^2.0.17",
-    "@leyyo/entity": "^2.0.61",
-    "@leyyo/entity-couchbase": "^2.0.24",
-    "@leyyo/entity-mongodb": "^2.0.24",
-    "@leyyo/entity-mssql": "^2.0.27",
-    "@leyyo/entity-mysql": "^2.0.23",
-    "@leyyo/entity-oracle": "^2.0.27",
-    "@leyyo/entity-postgres": "^2.0.23",
-    "@leyyo/entity-records": "^2.0.6",
     "@leyyo/lock": "^2.0.0",
     "@leyyo/lock-testing": "^2.0.0",
+    "@leyyo/record": "^0.1.1",
+    "@leyyo/record-couchbase": "^0.1.0",
+    "@leyyo/record-mongodb": "^0.1.0",
+    "@leyyo/record-mssql": "^0.1.0",
+    "@leyyo/record-mysql": "^0.1.0",
+    "@leyyo/record-oracle": "^0.1.0",
+    "@leyyo/record-postgres": "^0.1.0",
     "@leyyo/scheduler": "*",
     "@leyyo/scheduler-testing": "*",
     "@leyyo/sql": "^2.0.33",

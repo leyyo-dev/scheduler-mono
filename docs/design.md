@@ -20,7 +20,7 @@ capability:
 
 The scheduler never knows a database, a broker library or an HTTP library: it depends on the base
 packages of leyyo/entity-mono (its system record layer), leyyo/broker-mono and leyyo/http-mono,
-and the application gives it an entity store, a broker or a target.
+and the application gives it a record store, a broker or a target.
 
 The deterministic run id and the claim by insert, the split of a job into its declaration (code)
 and its control (remote), the misfire and overlap policies and the run statuses are this
@@ -28,18 +28,18 @@ repository's. A central manager, a panel, a chunk protocol and HMAC signatures a
 
 ## 2. Packages
 
-| Folder                 | Package                      | Depends on                               | Holds                                                                                                                                                      |
-| ---------------------- | ---------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workspaces/base`      | `@leyyo/scheduler`           | `@leyyo/core`                            | the area, `@Scheduler`, `BaseScheduler`, the runner, `SchedulerHost`, the store, hook and command interfaces, the memory store, `@leyyo/scheduler/testing` |
-| `workspaces/croner`    | `@leyyo/scheduler-croner`    | croner                                   | `CronerProvider`: timing in the process                                                                                                                    |
-| `workspaces/node-cron` | `@leyyo/scheduler-node-cron` | node-cron                                | `NodeCronProvider`: timing in the process                                                                                                                  |
-| `workspaces/records`   | `@leyyo/scheduler-records`   | `@leyyo/entity`, `@leyyo/entity-records` | the store on the system records of any entity store: claims, runs, controls (section 6.1.5)                                                                |
-| `workspaces/broker`    | `@leyyo/scheduler-broker`    | `@leyyo/broker` (the base)               | the hook that publishes run events; the consumer of commands                                                                                               |
-| `workspaces/http`      | `@leyyo/scheduler-http`      | `@leyyo/http`, `@leyyo/server`           | the hook that calls a service; the `SchedulerApi` contract and its controller                                                                              |
-| `workspaces/k8s`       | `@leyyo/scheduler-k8s`       | `@leyyo/core` (its tasks)                | `K8sCronJobProvider`: timing by Kubernetes CronJobs; the one job mode (section 3.3)                                                                        |
+| Folder                 | Package                      | Depends on                       | Holds                                                                                                                                                      |
+| ---------------------- | ---------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaces/base`      | `@leyyo/scheduler`           | `@leyyo/core`                    | the area, `@Scheduler`, `BaseScheduler`, the runner, `SchedulerHost`, the store, hook and command interfaces, the memory store, `@leyyo/scheduler/testing` |
+| `workspaces/croner`    | `@leyyo/scheduler-croner`    | croner                           | `CronerProvider`: timing in the process                                                                                                                    |
+| `workspaces/node-cron` | `@leyyo/scheduler-node-cron` | node-cron                        | `NodeCronProvider`: timing in the process                                                                                                                  |
+| `workspaces/records`   | `@leyyo/scheduler-records`   | `@leyyo/entity`, `@leyyo/record` | the store on the system records of any record store: claims, runs, controls (section 6.1.5)                                                                |
+| `workspaces/broker`    | `@leyyo/scheduler-broker`    | `@leyyo/broker` (the base)       | the hook that publishes run events; the consumer of commands                                                                                               |
+| `workspaces/http`      | `@leyyo/scheduler-http`      | `@leyyo/http`, `@leyyo/server`   | the hook that calls a service; the `SchedulerApi` contract and its controller                                                                              |
+| `workspaces/k8s`       | `@leyyo/scheduler-k8s`       | `@leyyo/core` (its tasks)        | `K8sCronJobProvider`: timing by Kubernetes CronJobs; the one job mode (section 3.3)                                                                        |
 
 - `@leyyo/core` is a peer dependency of every package; `@leyyo/scheduler` is a peer of the others,
-  and the base package of each plug (`@leyyo/entity-records`, `@leyyo/broker`, ...) a peer of its package.
+  and the base package of each plug (`@leyyo/record`, `@leyyo/broker`, ...) a peer of its package.
 - No `scheduler-types` for now: the HTTP contract lives in `@leyyo/scheduler-http`. ⚠ A front end
   (a panel) needs the DTOs without Node.js code; revisit when a panel is planned.
 
@@ -116,9 +116,9 @@ brokerSchedulerCommands(events); // the object `.attach()` returned, as it is
 - A name is looked up in the pool of its kind (`brokers`, ...): those pools hold their
   connections by kebab-case name, and leyyo/sql-mono decided on no token per name (its design,
   11.1). The scheduler reads the pools; broker-mono changes nothing.
-- The records store (section 6.1.5) is the exception: it takes the entity store by name only
+- The records store (section 6.1.5) is the exception: it takes the record store by name only
   (`recordsSchedulerStore({ store: 'main' })`), as the record layer defines its collections once
-  on a store of `entityStores`; no token, object or function.
+  on a store of `recordStores`; no token, object or function.
 - A token is read from the DI container; its FQN is its identity.
 - Every form is resolved at start (`@OnReady`), never at the first run, so the order of setup does
   not matter; one that resolves to nothing, or to an object of another kind, stops the start with
@@ -373,7 +373,7 @@ not consumed: timed out; ...`, `extension not opened: timed out; ...`) and the s
   3.9, 2026-11-15): `openRetry` of the setup, `DEFAULT_SCHEDULER_OPEN_RETRY` by default (5 tries
   after the first, 500 ms doubling up to 10 s with full jitter: at most about 15 s), each failed
   try logged (`the scheduler store did not open; trying again`, `attempt`, `delayMs`); a
-  `DeveloperError` (a mistake of the setup, such as `leyyo.entity.records.missing-collection`) is
+  `DeveloperError` (a mistake of the setup, such as `leyyo.record.missing-collection`) is
   thrown at once, never tried again (2026-12-02). So a
   database that comes up a few seconds after the service no longer fails `start`; one still down
   after the tries fails it with the last error (and is forgotten, as above). A drain ends the
@@ -560,7 +560,7 @@ and removes it at `@OnShutdown` (common-1549, 2026-11-28), next to `leyyo.delaye
 ## 6. Store (db)
 
 An interface of `@leyyo/scheduler`: `@leyyo/scheduler-records` on the system records of any
-entity store (section 6.1.5) and the memory store in the base (tests, single process).
+record store (section 6.1.5) and the memory store in the base (tests, single process).
 `@leyyo/scheduler-sql` and `@leyyo/scheduler-document` were the first two (sections 6.1.1 and
 6.1.3); they went on 2026-12-02.
 
@@ -642,7 +642,7 @@ start, with the trigger `misfire`.
 
 `@leyyo/scheduler-records`, `recordsSchedulerStore({ store, clockRefreshMs?,
 shouldCreateCollections? })`: the store on the system record layer of leyyo/entity-mono
-(`@leyyo/entity-records`, its design 12.2), so the scheduler runs on every database the entity
+(`@leyyo/record`, its design 12.2), so the scheduler runs on every database the entity
 stores run on (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore,
 DynamoDB) with no SQL or document code of its own. Its README maps each method of the contract.
 
@@ -707,7 +707,7 @@ DynamoDB) with no SQL or document code of its own. Its README maps each method o
 - **Paging.** `listRuns` pages with the layer's `find` (`offset`) and its `count` on the index
   `job (job, startedMs, runId)`, which ends with the id the page is ordered by too; `purge` passes
   its time to the layer (`expire({ field, now })`). Todo entity-711 of leyyo/common-mono gave the
-  layer both (2026-12-02), so the store never reads the entity store's collection itself.
+  layer both (2026-12-02), so the store never reads the record store's collection itself.
 - **Races of the database.** On PostgreSQL two pods that run `ensure()` at once may fail on the
   catalog (`pg_type_typname_nsp_index`, `type ... already exists`), and on MySQL two inserts of
   one key at once may end one as a deadlock (`SqlDeadlockError`). The record layer runs both again
@@ -715,7 +715,7 @@ DynamoDB) with no SQL or document code of its own. Its README maps each method o
   deadlocked update or remove writes again), so the store has no retry of its own for them; its
   CAS loops still read again on any `ConflictError` (scheduler-t293 checks the race on every
   server).
-- **One store by name.** The entity store is given by name; the layer defines its collections
+- **One store by name.** The record store is given by name; the layer defines its collections
   once, so no token, object or per-tenant function (section 3.1).
 - **The old stores.** `@leyyo/scheduler-sql` and `@leyyo/scheduler-document` (2.0.0 to 2.0.20 each)
   were on Verdaccio only, never on npmjs. One repository uses `@leyyo/scheduler-sql`:

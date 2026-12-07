@@ -29,7 +29,7 @@
 
 Scheduled jobs of the Leyyo platform for Node.js. A job is a class with `@Scheduler`; a timing
 provider says when it is due. On its own the scheduler runs the jobs in the process; a plugged-in
-store (`@leyyo/scheduler-records`, on any entity store) adds one run per scheduled time across pods and a shared history, a broker adds events and
+store (`@leyyo/scheduler-records`, on any record store) adds one run per scheduled time across pods and a shared history, a broker adds events and
 commands, HTTP adds a run hook and the endpoints of the remote control. A hook
 (`scheduler.hook(...)`) tells a server of your own what the jobs do and takes its commands back
 (`docs/hooks.md` of leyyo/common-mono). Each workspace versions on its own. The design is in
@@ -41,7 +41,7 @@ commands, HTTP adds a run hook and the endpoints of the remote control. A hook
 | testing   | `workspaces/testing`   | `@leyyo/scheduler-testing`   | the shared provider and store tests, on Vitest; a dev dependency of tests only |
 | croner    | `workspaces/croner`    | `@leyyo/scheduler-croner`    | the timing provider on croner                                                  |
 | node-cron | `workspaces/node-cron` | `@leyyo/scheduler-node-cron` | the timing provider on node-cron                                               |
-| records   | `workspaces/records`   | `@leyyo/scheduler-records`   | the store on the system records of `@leyyo/entity-records`                     |
+| records   | `workspaces/records`   | `@leyyo/scheduler-records`   | the store on the system records of `@leyyo/record`                             |
 | broker    | `workspaces/broker`    | `@leyyo/scheduler-broker`    | run events and commands on a broker                                            |
 | http      | `workspaces/http`      | `@leyyo/scheduler-http`      | the HTTP run hook and the remote control endpoints                             |
 | k8s       | `workspaces/k8s`       | `@leyyo/scheduler-k8s`       | the Kubernetes CronJob provider, the one job mode                              |

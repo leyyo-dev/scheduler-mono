@@ -26,7 +26,7 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 }
 
 CronerProvider.create()
-  .scheduler({ store: recordsSchedulerStore({ store: 'billing' }) }) // an entity store, by name
+  .scheduler({ store: recordsSchedulerStore({ store: 'billing' }) }) // a record store, by name
   .attach();
 ```
 
@@ -34,7 +34,7 @@ CronerProvider.create()
 
 - Scaling a service out never runs a job twice; nothing to write for it.
 - The claim lives in the database the service already has (PostgreSQL, MySQL, SQL Server,
-  Oracle, MongoDB, Couchbase, ...: any entity store), never in a cache.
+  Oracle, MongoDB, Couchbase, ...: any record store), never in a cache.
 - `shouldRunOnStart` runs a job once per deploy with a store: three pods of one version run it
   once.
 - Without a store the same code runs in one process, with the runs kept in memory: good for local
@@ -42,7 +42,7 @@ CronerProvider.create()
 
 **Why it is shaped this way.** The id of a scheduled run is a UUID v5 of the job and its time, so
 every pod computes the same id and the first insert wins (`insertIfAbsent` of the record layer of
-`@leyyo/entity-records`, on any entity store). Redis is not used: it is a cache only,
+`@leyyo/record`, on any record store). Redis is not used: it is a cache only,
 and a restart would lose the claim. The default guarantee is at most once per time.
 
 **scheduler-u18**
@@ -66,7 +66,7 @@ store a run of such a job holds the lock `scheduler:running:<job>` of `@leyyo/lo
 
 - No two runs of a job at once in the whole service, with a skipped record that says why.
 - The running run of a job is one lock with a fence, so of two pods exactly one runs, on every
-  entity store or on Redis; the lease is judged by the lock store's clock, not the pods'.
+  record store or on Redis; the lease is judged by the lock store's clock, not the pods'.
 
 **scheduler-u19**
 
