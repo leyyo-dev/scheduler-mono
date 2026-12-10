@@ -52,7 +52,7 @@ export class SchedulerHost {
       if (call?.isStartupComplete?.() === false) {
         throw new ServiceUnavailableError('The scheduler is starting');
       }
-      return scheduler.runTick(t.at, t.cron);
+      return scheduler.runTick(t.at, t.cron, t.deadline);
     });
   }
 

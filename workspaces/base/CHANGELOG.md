@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.59 (2026-12-10)
+
+Scheduler: bounded cleanup and final writes, awaited node-cron tasks, a monotonic start window
+
 ## 2.0.58 (2026-12-07)
 
 Move to @leyyo/record: record stores, drivers and RecordStoreHost replace the entity store names

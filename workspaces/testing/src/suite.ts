@@ -38,9 +38,9 @@ export function schedulerSuite(
         timezone: 'UTC',
         due: (at) => times.push(at),
       });
-      timing.start();
+      await timing.start();
       await wait(2_300);
-      timing.stop();
+      await timing.stop();
       assert.ok(times.length >= 2);
       for (const at of times) {
         assert.equal(at.getUTCMilliseconds(), 0, 'the time of the pattern');
@@ -56,8 +56,8 @@ export function schedulerSuite(
         timezone: 'UTC',
         due: (at) => times.push(at),
       });
-      timing.start();
-      timing.stop();
+      await timing.start();
+      await timing.stop();
       await wait(1_300);
       testMatch.same(times, []);
     });

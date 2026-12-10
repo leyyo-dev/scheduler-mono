@@ -242,6 +242,43 @@ describe('limits and the lifecycle', () => {
     assert.throws(() => scheduler.trigger(EndlessScheduler), { message: /shutting down/ });
   });
 
+  test('[scheduler-t333] a timing provider stop failure does not interrupt scheduler cleanup', async () => {
+    const entered = Promise.withResolvers<AbortSignal>();
+    @Scheduler()
+    class TimingStopJob extends BaseScheduler {
+      override async run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
+        entered.resolve(ctx.signal);
+        await new Promise<void>((resolve) => {
+          ctx.signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return { ok: true };
+      }
+    }
+
+    const provider = ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 100 }).attach();
+    scheduler.mount({ jobs: [TimingStopJob] });
+    await scheduler.start();
+    const run = scheduler.trigger(TimingStopJob);
+    const signal = await entered.promise;
+    const stop = vi.spyOn(provider, 'stop').mockImplementationOnce(() => {
+      throw new Error('the timing provider stopped with an error');
+    });
+    try {
+      await scheduler.drain();
+      assert.equal(signal.aborted, true);
+      assert.equal((await run.finished).status, 'success');
+    } finally {
+      stop.mockRestore();
+      await scheduler.drain();
+    }
+  });
+
   test('[scheduler-t85] a run that does not end within shutdownWaitMs is recorded interrupted', async () => {
     ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 20 }).attach();
     const run = scheduler.trigger(DeafScheduler);

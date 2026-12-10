@@ -1,5 +1,5 @@
 import { Cron, type CronOptions } from 'croner';
-import { DeveloperError, logger, type ProviderFactory } from '@leyyo/core';
+import { DeveloperError, logger, MultipleError, type ProviderFactory } from '@leyyo/core';
 import {
   SchedulerProvider,
   SchedulerSetup,
@@ -137,17 +137,25 @@ export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>>
           job.due(at);
         },
       );
+      this._crons.set(job.id, cron);
       planned = cron.nextRun();
       cron.resume();
-      this._crons.set(job.id, cron);
     }
   }
 
   /** Stops every croner job; none is due after it. */
   stop(): void {
-    for (const cron of this._crons.values()) {
-      cron.stop();
+    const failures: unknown[] = [];
+    for (const [id, cron] of this._crons) {
+      try {
+        cron.stop();
+        this._crons.delete(id);
+      } catch (e) {
+        failures.push(e);
+      }
     }
-    this._crons.clear();
+    if (failures.length > 0) {
+      throw MultipleError.of(failures, 'Some Croner timers could not be stopped');
+    }
   }
 }

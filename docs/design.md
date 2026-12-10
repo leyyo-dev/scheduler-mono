@@ -332,14 +332,19 @@ interface SchedulerProgress {
   when `scheduler.isConfigured` is false (no job, no timing provider) it attaches no metrics and
   does not start; `scheduler.start()` checks it too, and `drain()` of a scheduler never started,
   opened or run does nothing. A hook alone does not set a scheduler up.
+- Startup waits for async timing providers before enabling scheduling work. If a node-cron
+  task is still starting when drain begins, its cleanup waits for that start to settle before
+  destroying it. Croner tries to stop every timer, retaining any failed timer for a later stop.
 - `@OnDrain`: stops new runs, aborts `ctx.signal` of the running ones first, waits for them up to
   `shutdownWaitMs` (setup option, 30 000 by default); a run still going is recorded
-  `interrupted`. Meanwhile the command channels and the extensions stop, each within
+  `interrupted`. Meanwhile the timing provider, command channels and extensions stop, each within
   `closeTimeoutMs` (setup option, 10 000 by default); one that takes longer (a broker that does
   not answer) is logged (`extension not closed: timed out`, `a command channel not stopped: timed
 out`) and left behind, so it never keeps the runs going (2026-11-15).
-- The whole drain takes at most `scheduler.drainBudgetMs`: the larger of `shutdownWaitMs` and
-  `closeTimeoutMs`, plus the tries of the final writes (30 s); 60 s with the defaults. The host
+- The drain budget includes the larger of `shutdownWaitMs` and `closeTimeoutMs`, the final write
+  budget (30 s of retry delays and `closeTimeoutMs`), and a concurrent cleanup phase for lock
+  release and history purge (one `closeTimeoutMs`). It is 80 s with the defaults.
+  Drain also waits for runs whose final persistence began before drain. The host
   tells it to `drainNeeds.need('scheduler', ...)` of `@leyyo/core`; the shutdown of
   `@leyyo/app-infra`, plugged into it, warns at
   start when `INFRA_FORCE_EXIT_AFTER_MS` is shorter: the process would exit with 1 in the middle
@@ -514,7 +519,11 @@ a unit of `@leyyo/core` (`defineUnit`, `catalog.resolve`) only when it is due.
 ### 5.5 Ticks of a platform cron (decided and built 2026-11-27)
 
 leyyo/common-mono `docs/edge.md` E11: where no process keeps a timer, a platform cron calls the
-application; `scheduler.runTick(at, cron?)` runs what is due then. The core "scheduled" entry point
+application; `scheduler.runTick(at, cron?, deadline?)` runs what is due then. The optional deadline
+prevents new run starts. If a scheduled run was already claimed, Scheduler records it as
+interrupted. The deadline is turned into a point on the monotonic clock once, at the start of the
+tick, so a step of the wall clock cannot reopen the window, and a run that skipped its lock
+because the window closed never starts. Work that began within the window can still finish. The core "scheduled" entry point
 calls it: `SchedulerHost` adds the round `leyyo.scheduler` to `scheduledRounds` at `@OnBootstrap`
 and removes it at `@OnShutdown` (common-1549, 2026-11-28), next to `leyyo.delayed`,
 `leyyo.webhook` and `leyyo.entity.loops`.
@@ -749,6 +758,9 @@ Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with 
   is tried again, 5 times over about 30 seconds, while the heartbeat keeps the record fresh, so a
   blip of the store at the end of a run does not let another pod take over a run that succeeded;
   after the last try it is logged as an error.
+- The final write budget also covers a pending heartbeat or a driver call that never confirms
+  its result. At expiry, the scheduler stops starting further writes for that run and returns
+  its in-memory outcome. A driver write already in flight can still settle afterward.
 - Self-fencing (2026-11-16): another pod takes a job over once its run's heartbeat is older than
   three beats, while the running pod cannot tell that it lost the lease (the store's `update`
   answers nothing about it). So the scheduler keeps, per run, the time of the last heartbeat the

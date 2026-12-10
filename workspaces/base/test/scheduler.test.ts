@@ -14,6 +14,7 @@ import {
   Overrider,
   scheduledRounds,
   ServiceUnavailableError,
+  timeLimits,
   type AnyClass,
   type HookTransport,
 } from '@leyyo/core';
@@ -979,10 +980,13 @@ describe('closing a run safely', () => {
     const count = store.writes.length;
     await testTool.settle(60);
     assert.equal(store.writes.length, count);
+    letDeafGo();
+    await first.finished;
     const second = scheduler.trigger(DeafScheduler);
     await testTool.settle(10);
     assert.equal((await store.findRun(second.runId))?.status, 'running');
     letDeafGo();
+    await second.finished;
   });
 
   test('[scheduler-t139] the final write waits for a heartbeat still on its way', async () => {
@@ -1003,6 +1007,112 @@ describe('closing a run safely', () => {
     const ended = store.writes.slice(0, final).filter((w) => w === 'beat:end').length;
     assert.ok(started > 0);
     assert.equal(ended, started);
+  });
+
+  test.each(['heartbeat', 'final'] as const)(
+    '[scheduler-t341] run completion is bounded when a %s write never confirms',
+    async (blockedPhase) => {
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      });
+      const durable = sharedStore();
+      const hold = Promise.withResolvers<undefined>();
+      let trapped = false;
+      const writes: string[] = [];
+      const store: SchedulerStore = {
+        ...durable,
+        update: async (record) => {
+          writes.push(record.status);
+          const isBeat = record.status === 'running';
+          if (!trapped && isBeat === (blockedPhase === 'heartbeat')) {
+            trapped = true;
+            await hold.promise;
+          }
+          await durable.update(record);
+        },
+      };
+      ManualSchedulerProvider.create()
+        .scheduler({ store, heartbeatMs: 30, closeTimeoutMs: 20 })
+        .attach();
+      scheduler.mount({ jobs: [QuickScheduler] });
+      const { finished } = scheduler.trigger(QuickScheduler);
+      const completion: RunRecord[] = [];
+      void finished.then((record) => {
+        completion.push(record);
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(31_000);
+        assert.equal(trapped, true);
+        assert.equal(completion[0]?.status, 'success');
+        const sentBeforeRelease = writes.length;
+        hold.resolve(undefined);
+        await vi.advanceTimersByTimeAsync(100);
+        assert.equal(writes.length, sentBeforeRelease);
+      } finally {
+        hold.resolve(undefined);
+        await vi.advanceTimersByTimeAsync(100);
+        await finished;
+      }
+    },
+  );
+
+  test('[scheduler-t342] a stalled history purge neither blocks completion nor starts an overlapping purge', async () => {
+    const gate = Promise.withResolvers<number>();
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const purge = vi
+      .fn<SchedulerStore['purge']>()
+      .mockReturnValueOnce(gate.promise)
+      .mockResolvedValue(0);
+    const store: SchedulerStore = { ...sharedStore(), purge };
+    ManualSchedulerProvider.create().scheduler({ store, closeTimeoutMs: 20 }).attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    const first = scheduler.trigger(CountScheduler).finished;
+    try {
+      assert.equal(await timeLimits.outlasts(first, 200), false);
+      assert.equal((await first).status, 'success');
+      now += 2 * 86_400_000;
+      assert.equal((await scheduler.trigger(CountScheduler).finished).status, 'success');
+      assert.equal(purge.mock.calls.length, 1);
+      gate.resolve(0);
+      await gate.promise;
+      assert.equal((await scheduler.trigger(CountScheduler).finished).status, 'success');
+      assert.equal(purge.mock.calls.length, 2);
+    } finally {
+      gate.resolve(0);
+      await first;
+      clock.mockRestore();
+    }
+  });
+
+  test('[scheduler-t344] drain waits for a final write that began before drain', async () => {
+    const entered = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    const durable = sharedStore();
+    const store: SchedulerStore = {
+      ...durable,
+      update: async (record) => {
+        if (record.status === 'success') {
+          entered.resolve(undefined);
+          await gate.promise;
+        }
+        await durable.update(record);
+      },
+    };
+    ManualSchedulerProvider.create().scheduler({ store }).attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    await scheduler.start();
+    const run = scheduler.trigger(CountScheduler);
+    await entered.promise;
+    const draining = scheduler.drain();
+    try {
+      assert.equal(await timeLimits.outlasts(draining, 20), true);
+    } finally {
+      gate.resolve(undefined);
+      await draining;
+      await run.finished;
+    }
+    assert.equal((await store.findRun(run.runId))?.status, 'success');
   });
 
   test('[scheduler-t140] a run whose heartbeats the store stops taking is aborted before another pod can take it over; its end is written later', async () => {
@@ -1170,12 +1280,12 @@ describe('draining and opening', () => {
 
   test('[scheduler-t144] the drain budget covers the wait for the runs and the final writes', () => {
     ManualSchedulerProvider.create().attach();
-    assert.equal(scheduler.drainBudgetMs, 60_000);
+    assert.equal(scheduler.drainBudgetMs, 80_000);
     schedulerTesting.reset();
     ManualSchedulerProvider.create()
       .scheduler({ shutdownWaitMs: 5_000, closeTimeoutMs: 8_000 })
       .attach();
-    assert.equal(scheduler.drainBudgetMs, 38_000);
+    assert.equal(scheduler.drainBudgetMs, 54_000);
   });
 
   test('[scheduler-t145] a store down for a moment at start is opened again by the retry, with a warning per try', async () => {
@@ -1268,10 +1378,10 @@ describe('draining and opening', () => {
         maxConcurrency: undefined,
       });
       ManualSchedulerProvider.create().attach();
-      assert.equal(scheduler.drainBudgetMs, 37_000);
+      assert.equal(scheduler.drainBudgetMs, 43_000);
       schedulerTesting.reset();
       ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
-      assert.equal(scheduler.drainBudgetMs, 33_000);
+      assert.equal(scheduler.drainBudgetMs, 39_000);
       @Scheduler({ pattern: '0 4 * * *' })
       class ZonedScheduler extends BaseScheduler<{ counted: number }> {
         override run(): Promise<{ counted: number }> {

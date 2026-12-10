@@ -1,5 +1,5 @@
 import nodeCron, { type NodeCron, type ScheduledTask, type TaskOptions } from 'node-cron';
-import { DeveloperError, logger, type ProviderFactory } from '@leyyo/core';
+import { DeveloperError, logger, MultipleError, type ProviderFactory } from '@leyyo/core';
 import {
   SchedulerProvider,
   SchedulerSetup,
@@ -52,6 +52,7 @@ export class NodeCronSetup extends SchedulerSetup<NodeCronProvider, NodeCronSetu
 export class NodeCronProvider extends SchedulerProvider<NodeCron> {
   readonly native: NodeCron = nodeCron;
   private readonly _tasks = new Map<string, ScheduledTask>();
+  private readonly _starting = new WeakMap<ScheduledTask, Promise<void>>();
   private readonly _jobs: SchedulerProviderJob[] = [];
   private readonly _options: TaskOptions;
 
@@ -192,7 +193,7 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
   }
 
   /** Creates and starts a node-cron task for every job. */
-  start(): void {
+  async start(): Promise<void> {
     for (const job of this._jobs) {
       // node-cron gives the time of the pattern as `date`.
       const task = nodeCron.createTask(
@@ -202,16 +203,41 @@ export class NodeCronProvider extends SchedulerProvider<NodeCron> {
         },
         { ...this._options, timezone: job.timezone, name: job.id },
       );
-      void task.start();
       this._tasks.set(job.id, task);
+      const starting = Promise.resolve().then(async () => {
+        if (this._tasks.get(job.id) === task) {
+          await task.start();
+        }
+      });
+      this._starting.set(task, starting);
+      try {
+        await starting;
+      } finally {
+        this._starting.delete(task);
+      }
+      if (this._tasks.get(job.id) !== task) {
+        // Drain removed this task during startup. Stop owns its cleanup.
+        return;
+      }
     }
   }
 
-  /** Destroys every task; none is due after it. */
-  stop(): void {
-    for (const task of this._tasks.values()) {
-      void task.destroy();
-    }
+  /** Destroys every task and reports failures after the other tasks have been stopped. */
+  async stop(): Promise<void> {
+    const tasks = [...this._tasks.values()];
     this._tasks.clear();
+    const results = await Promise.allSettled(
+      tasks.map(async (task) => {
+        // Destroy after start settles so a late start cannot recreate a timer.
+        await this._starting.get(task)?.catch(() => undefined);
+        await task.destroy();
+      }),
+    );
+    const failures: unknown[] = results
+      .filter((result) => result.status === 'rejected')
+      .map((result) => result.reason as unknown);
+    if (failures.length > 0) {
+      throw MultipleError.of(failures, 'Some node-cron tasks could not be destroyed');
+    }
   }
 }

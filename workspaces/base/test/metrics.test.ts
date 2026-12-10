@@ -94,7 +94,7 @@ describe('drain needs', () => {
     const host = new SchedulerHost();
     await host.start();
     try {
-      assert.equal(infra.needs.get('scheduler'), 60_000);
+      assert.equal(infra.needs.get('scheduler'), 80_000);
     } finally {
       await host.stop();
     }

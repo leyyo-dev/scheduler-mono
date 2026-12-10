@@ -37,6 +37,7 @@ import {
   type LazyRecord,
   type StopWork,
   testResets,
+  timeLimits,
 } from '@leyyo/core';
 import { LockHeldError, locks, type Lease } from '@leyyo/lock';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
@@ -104,6 +105,11 @@ interface RunOptions extends TriggerOptions {
   readonly takeover?: RunRecord;
   /** Opens the store only, not the extensions (`runDue`). */
   readonly isStoreOnly?: boolean;
+  /**
+   * Cutoff for starting work during a platform tick, on the monotonic clock (`performance.now()`),
+   * so a step of the wall clock cannot reopen a closed start window.
+   */
+  readonly deadlineAt?: number | undefined;
 }
 
 /** The statuses of a run that did not finish its work; `canResume` goes on from them. */
@@ -539,12 +545,12 @@ export interface SchedulerEngine {
    * imported after its claim. A job the code disables is not due. The tick is also one beat of
    * the process: the `beat` event, and the takeover of dead runs (`delivery: 'at-least-once'`),
    * awaited too. Like `runDue` it opens the store only, never the extensions; jobs not mounted yet
-   * are mounted first. During a drain nothing runs.
+   * are mounted first. Drain and the optional deadline stop new runs from starting.
    * @throws {DeveloperError} `leyyo.scheduler.invalid-tick` for a time that is no date;
    * `leyyo.scheduler.tick-not-supported` when the provider has no `matches` and no `cron` is
    * given; the errors of `mount`.
    */
-  runTick(at: Date, cron?: string): Promise<TickRound>;
+  runTick(at: Date, cron?: string, deadline?: Date): Promise<TickRound>;
   /**
    * Stops timing, aborts the running runs and waits for them up to `shutdownWaitMs`; a run still
    * going is recorded `interrupted`. Meanwhile the command channels and the extensions stop, each
@@ -658,6 +664,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
   /** The preload timers of the lazy jobs, by FQN. */
   private readonly _preloads = new Map<string, StopWork>();
   private readonly _active = new Set<ActiveRun>();
+  private readonly _closing = new Set<Promise<void>>();
   /** The run whose job is running in the current async context. */
   private readonly _ownRun = new AsyncLocalStorage<ActiveRun>();
   private readonly _hooks = new HookSet<SchedulerHook>('scheduler', '@leyyo/scheduler');
@@ -694,6 +701,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
   private _provider: SchedulerProvider | undefined;
   private _isDraining = false;
   private _lastPurgeAt = 0;
+  private _purging: Promise<number> | undefined;
   /** When the runs of dead pods were last looked for in the jobs of `at-most-once` (`_takeOver`). */
   private _lastAbandonScanAt = 0;
   /** The runs of dead pods being taken over or closed now, so a beat does not take one twice. */
@@ -874,7 +882,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
           });
         }
       }
-      timing.start();
+      await timing.start();
     }
     this._startWork();
   }
@@ -953,7 +961,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     return this._run(job, 'schedule', at, runIds.scheduled(job.id, at), { isStoreOnly: true });
   }
 
-  async runTick(at: Date, cron?: string): Promise<TickRound> {
+  async runTick(at: Date, cron?: string, deadline?: Date): Promise<TickRound> {
     this._assertStartupComplete();
     if (!(at instanceof Date) || Number.isNaN(at.getTime())) {
       throw new DeveloperError('leyyo.scheduler.invalid-tick', 'The time of a tick is no date', {
@@ -962,19 +970,30 @@ class SchedulerEngineImpl implements SchedulerEngine {
         fix: 'await scheduler.runTick(new Date(event.scheduledTime), event.cron)',
       });
     }
+    const minute = new Date(Math.floor(at.getTime() / MINUTE_MS) * MINUTE_MS);
+    // The wall-clock deadline becomes a point on the monotonic clock once.
+    const deadlineAt =
+      deadline === undefined ? undefined : performance.now() + (deadline.getTime() - Date.now());
+    if (this._startWindowClosed(deadlineAt)) {
+      return { at: minute, due: [], records: [] };
+    }
     if (!this._isMounted) {
       this.mount();
     }
-    const minute = new Date(Math.floor(at.getTime() / MINUTE_MS) * MINUTE_MS);
     const due = this._dueAt(minute, cron);
-    if (this._isDraining || !this.isConfigured) {
+    if (this._startWindowClosed(deadlineAt) || !this.isConfigured) {
       return { at: minute, due: [], records: [] };
     }
     await this._openStore();
-    const takeovers = await this._takeOver();
-    this._emitBeat();
+    const takeovers = await this._takeOver(deadlineAt);
+    if (!this._startWindowClosed(deadlineAt)) {
+      this._emitBeat();
+    }
     const runs = due.map((job) =>
-      this._run(job, 'schedule', minute, runIds.scheduled(job.id, minute), { isStoreOnly: true }),
+      this._run(job, 'schedule', minute, runIds.scheduled(job.id, minute), {
+        isStoreOnly: true,
+        deadlineAt,
+      }),
     );
     const records = await Promise.all([
       ...runs,
@@ -1006,11 +1025,16 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._cancelStartup = undefined;
     this._startupDue.clear();
     this._openAbort.abort();
-    if (!this._isStarted && this._opened === undefined && this._active.size === 0) {
+    if (
+      !this._isStarted &&
+      this._opened === undefined &&
+      this._active.size === 0 &&
+      this._closing.size === 0
+    ) {
       // Nothing was started (`isConfigured`), opened or run: nothing to stop or to announce.
       return;
     }
-    this._provider?.stop();
+    const provider = this._provider;
     this._stopBeat?.();
     this._stopBeat = undefined;
     this._clearPreloads();
@@ -1030,6 +1054,18 @@ class SchedulerEngineImpl implements SchedulerEngine {
       ),
       this._closeExtensions(settings.closeTimeoutMs),
     ];
+    if (provider !== undefined) {
+      closing.push(
+        this._closeWithin(
+          async () => {
+            await provider.stop();
+          },
+          settings.closeTimeoutMs,
+          'the timing provider did not stop',
+          {},
+        ),
+      );
+    }
     let timer: NodeJS.Timeout | undefined;
     await Promise.all([
       Promise.all(closing),
@@ -1042,11 +1078,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
     ]);
     clearTimeout(timer);
     const interrupted = [...this._active].map((r) => r.record.runId);
-    await Promise.all(
-      [...this._active].map((run) =>
+    await Promise.all([
+      ...this._closing,
+      ...[...this._active].map((run) =>
         this._close(run, run.ending ?? { status: 'interrupted' }, run.ctx),
       ),
-    );
+    ]);
     this._emit('drained', () => ({
       service: systemInfo.serviceName ?? '',
       pod: systemInfo.instance,
@@ -1057,11 +1094,19 @@ class SchedulerEngineImpl implements SchedulerEngine {
 
   get drainBudgetMs(): number {
     const settings = this._getSettings();
-    let finalWritesMs = 0;
+    return (
+      Math.max(settings.shutdownWaitMs, settings.closeTimeoutMs) +
+      this._finalWriteBudgetMs(settings.closeTimeoutMs) +
+      settings.closeTimeoutMs
+    );
+  }
+
+  private _finalWriteBudgetMs(closeTimeoutMs: number): number {
+    let budget = closeTimeoutMs;
     for (let attempt = 1; attempt <= FINAL_WRITE_RETRY.times; attempt++) {
-      finalWritesMs += retryTool.delayOf(FINAL_WRITE_RETRY, attempt);
+      budget += retryTool.delayOf(FINAL_WRITE_RETRY, attempt);
     }
-    return Math.max(settings.shutdownWaitMs, settings.closeTimeoutMs) + finalWritesMs;
+    return budget;
   }
 
   trigger(target: AnyClass | string, options: TriggerOptions = {}): TriggeredRun {
@@ -1324,6 +1369,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._lazy.clear();
     this._clearPreloads();
     this._active.clear();
+    this._closing.clear();
     this._settings = undefined;
     this._slots = undefined;
     this._opened = undefined;
@@ -1332,6 +1378,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._provider = undefined;
     this._isDraining = false;
     this._lastPurgeAt = 0;
+    this._purging = undefined;
     this._lastAbandonScanAt = 0;
     this._hooks.$testReset();
     schedulerCommandRouter.$testReset();
@@ -1779,11 +1826,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   /**
-   * Stops a command channel or an extension within `timeoutMs`; a failure or a timeout is logged
+   * Stops a provider, command channel, or extension within `timeoutMs`; a failure or a timeout is logged
    * with `message` and `fields` and never thrown. A stop that ends later is left to itself.
    */
   private async _closeWithin(
-    close: () => Promise<void>,
+    close: () => void | Promise<void>,
     timeoutMs: number,
     message: string,
     fields: Readonly<Record<string, string>>,
@@ -2278,12 +2325,12 @@ class SchedulerEngineImpl implements SchedulerEngine {
     runId: string,
     options: RunOptions = {},
   ): Promise<RunRecord | undefined> {
-    if (this._isDraining) {
+    if (this._startWindowClosed(options.deadlineAt)) {
       return undefined;
     }
     await (options.isStoreOnly === true ? this._openStore() : this._open());
-    // A drain may have begun during each await below: a run never starts after it.
-    if (this._hasDrainBegun()) {
+    // A drain or deadline may stop a run during any awaited startup step.
+    if (this._startWindowClosed(options.deadlineAt)) {
       return undefined;
     }
     const settings = this._getSettings();
@@ -2312,7 +2359,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       } catch (e) {
         return this._storeDown(base, e);
       }
-      if (this._hasDrainBegun()) {
+      if (this._startWindowClosed(options.deadlineAt)) {
         return undefined;
       }
       // A job the code disables is not timed; only a trigger from outside (`runDue`) gets here.
@@ -2338,7 +2385,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       log.info('run waits for a free place', { job: job.id, runId });
     }
     await this._slots?.take();
-    if (this._hasDrainBegun()) {
+    if (this._startWindowClosed(options.deadlineAt)) {
       this._slots?.give();
       return undefined;
     }
@@ -2356,7 +2403,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
       return this._storeDown(base, e);
     }
     let lease: Lease | undefined;
-    if (outcome === 'claimed' && isLocked) {
+    // Decided once: a run that skips its lock because the window closed never starts later, so a
+    // locked job never runs without its lease.
+    const isClosedBeforeLock = this._startWindowClosed(options.deadlineAt);
+    if (outcome === 'claimed' && isLocked && !isClosedBeforeLock) {
       // After the claim of the run's id, so of the pods that claim one run, only its winner asks
       // for the lock; and before anything else: a run that does not get it is skipped.
       try {
@@ -2412,7 +2462,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         pod: takeover.pod,
       });
     }
-    if (this._hasDrainBegun()) {
+    if (isClosedBeforeLock || this._startWindowClosed(options.deadlineAt)) {
       // Claimed but not started: the record says so, and the time is not run again.
       this._slots?.give();
       return this._notStarted(base, lease);
@@ -2427,7 +2477,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       this._free(lease);
       return this._loadFailed(base, e);
     }
-    if (this._hasDrainBegun()) {
+    if (this._startWindowClosed(options.deadlineAt)) {
       this._slots?.give();
       return this._notStarted(base, lease);
     }
@@ -2437,7 +2487,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
           ? this._previousOf({ ...takeover, status: 'taken-over' })
           : await this._findPrevious(job.id, runId)
         : undefined;
-    if (this._hasDrainBegun()) {
+    if (this._startWindowClosed(options.deadlineAt)) {
       this._slots?.give();
       return this._notStarted(base, lease);
     }
@@ -2451,6 +2501,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
    */
   private _hasDrainBegun(): boolean {
     return this._isDraining;
+  }
+
+  /** Whether a run may no longer start: a drain began, or `deadlineAt` (monotonic) passed. */
+  private _startWindowClosed(deadlineAt?: number): boolean {
+    return this._hasDrainBegun() || (deadlineAt !== undefined && !(performance.now() < deadlineAt));
   }
 
   /**
@@ -2478,7 +2533,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     });
   }
 
-  /** A claimed run that a drain stopped before its job started: recorded `interrupted`. */
+  /** Records a claimed run that was stopped before its handler could start. */
   private async _notStarted(base: RunRecord, lease?: Lease): Promise<RunRecord> {
     this._free(lease);
     const now = new Date();
@@ -2488,7 +2543,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
       finishedAt: now,
       durationMs: now.getTime() - base.startedAt.getTime(),
     };
-    log.info('run not started, the scheduler drains', { job: base.job, runId: base.runId });
+    log.info('run did not start', {
+      job: base.job,
+      runId: base.runId,
+      reason: this._hasDrainBegun() ? 'drain' : 'deadline',
+    });
     await this._write(record);
     this._finished(record);
     return record;
@@ -2678,9 +2737,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
    * (3 beats), it is closed `abandoned` (`_abandonDead`), so it never stays `running` for good.
    * Gives the runs it started (detached already): a tick waits for them.
    */
-  private async _takeOver(): Promise<Promise<RunRecord | undefined>[]> {
+  private async _takeOver(deadlineAt?: number): Promise<Promise<RunRecord | undefined>[]> {
     const started: Promise<RunRecord | undefined>[] = [];
-    if (this._isDraining) {
+    if (this._startWindowClosed(deadlineAt)) {
       return started;
     }
     const settings = this._getSettings();
@@ -2695,6 +2754,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
     }
     const mine = new Set([...this._active].map((r) => r.record.runId));
     for (const job of this._jobs.values()) {
+      if (this._startWindowClosed(deadlineAt)) {
+        return started;
+      }
       const isTakenOver = job.options.delivery === 'at-least-once';
       if (isTakenOver ? !job.isEnabled : !isAbandonScan) {
         continue;
@@ -2715,7 +2777,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         if (!isDead) {
           continue;
         }
-        if (this._hasDrainBegun()) {
+        if (this._startWindowClosed(deadlineAt)) {
           return started;
         }
         this._takingOver.add(old.runId);
@@ -2729,6 +2791,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         }
         const running = this._run(job, 'takeover', old.scheduledAt, runIds.takeover(old.runId), {
           takeover: old,
+          deadlineAt,
           ...(old.payload === undefined ? {} : { payload: old.payload }),
         }).finally(() => {
           this._takingOver.delete(old.runId);
@@ -3116,12 +3179,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
       ...(end.error === undefined ? {} : { error: end.error }),
       ...(progress === undefined ? {} : { progress }),
     };
-    await this._writeFinal(run);
-    clearInterval(run.heartbeat);
-    if (run.lease !== undefined) {
-      // Freed once the record is final, so the next run of the job never meets this one running.
-      await this._release(run.lease);
-    }
+    const closing = this._finishRecording(run).finally(() => {
+      this._closing.delete(closing);
+    });
+    this._closing.add(closing);
+    await closing;
     this._warnNoKey(run.record, ctx);
     const errorNames = [
       ...(ctx?.errors ?? []),
@@ -3138,7 +3200,17 @@ class SchedulerEngineImpl implements SchedulerEngine {
       ...(run.record.result === undefined ? {} : { result: this._shapeOf(run.record.result) }),
     });
     this._finished(run.record);
-    await this._purge();
+  }
+
+  /** Persists the outcome and runs the bounded cleanup steps for this run. */
+  private async _finishRecording(run: ActiveRun): Promise<void> {
+    await this._writeFinal(run);
+    clearInterval(run.heartbeat);
+    delete run.heartbeat;
+    await Promise.all([
+      run.lease === undefined ? undefined : this._release(run.lease),
+      this._purge(),
+    ]);
   }
 
   /** The type and size of a result, for the log: never its values. */
@@ -3211,7 +3283,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const store = this._getSettings().store;
     // The time the record carries: what the store and the other pods judge the run by.
     const beatAt = now.getTime();
-    run.beat = this._inTurn(run, () => store.update(record))
+    run.beat = this._inTurn(run, async () => {
+      if (run.heartbeat !== undefined) {
+        await store.update(record);
+      }
+    })
       .then(() => {
         run.lastBeatAt = Math.max(run.lastBeatAt, beatAt);
       })
@@ -3274,15 +3350,14 @@ class SchedulerEngineImpl implements SchedulerEngine {
     );
   }
 
-  /** Frees the lock of a run; one already lost is logged only. */
-  private async _release(lease: Lease): Promise<void> {
-    try {
-      await locks.release(lease);
-    } catch (e) {
-      log.warn('the lock of a run could not be freed; its lease runs out by itself', e, {
-        lock: lease.key,
-      });
-    }
+  /** Frees the lock of a run and bounds waiting for the lock store's response. */
+  private _release(lease: Lease): Promise<void> {
+    return this._closeWithin(
+      () => locks.release(lease),
+      this._getSettings().closeTimeoutMs,
+      'the lock of a run could not be freed; its lease runs out by itself',
+      { lock: lease.key },
+    );
   }
 
   /** Frees the lock of a run that does not start, in the background; nothing without one. */
@@ -3343,22 +3418,27 @@ class SchedulerEngineImpl implements SchedulerEngine {
   /**
    * Writes the final record of a run, after a heartbeat on its way; a failure is tried again, 5
    * times over about 30 seconds (`FINAL_WRITE_RETRY`), while the heartbeat keeps the record
-   * fresh, so no other pod takes over a run that ended. After the last try the record stays
-   * `running`: logged as an error, since another pod may run the job again.
+   * fresh. A budget also bounds waiting for a stuck heartbeat or final write.
    */
   private async _writeFinal(run: ActiveRun): Promise<void> {
-    const store = this._getSettings().store;
+    const { store, closeTimeoutMs } = this._getSettings();
+    const timeoutMs = this._finalWriteBudgetMs(closeTimeoutMs);
+    const controller = new AbortController();
     const { job, runId } = run.record;
     try {
-      await retryTool.run(
+      const writing = retryTool.run(
         async (attempt) => {
-          await this._inTurn(run, () => store.update(run.record));
+          await this._inTurn(run, () => {
+            controller.signal.throwIfAborted();
+            return store.update(run.record);
+          });
           if (attempt > 1) {
             log.info('run record written after a retry', { job, runId, attempt });
           }
         },
         {
           ...FINAL_WRITE_RETRY,
+          signal: controller.signal,
           onRetry: ({ attempt, error, delayMs }) => {
             log.warn('run record not written; trying again', error, {
               job,
@@ -3369,6 +3449,17 @@ class SchedulerEngineImpl implements SchedulerEngine {
           },
         },
       );
+      if (await timeLimits.outlasts(writing, timeoutMs)) {
+        controller.abort();
+        log.error('the final write of a run exceeded its budget', {
+          job,
+          runId,
+          timeoutMs,
+          status: run.record.status,
+        });
+        return;
+      }
+      await writing;
     } catch (e) {
       log.error('run record not written', e, {
         job,
@@ -3411,17 +3502,30 @@ class SchedulerEngineImpl implements SchedulerEngine {
   private async _purge(): Promise<void> {
     const settings = this._getSettings();
     const now = Date.now();
-    if (this._isKeepingHistory || now - this._lastPurgeAt < DAY_MS) {
+    if (this._isKeepingHistory || this._purging !== undefined || now - this._lastPurgeAt < DAY_MS) {
       return;
     }
     this._lastPurgeAt = now;
-    try {
-      const removed = await settings.store.purge(new Date(now - KEEP_DAYS * DAY_MS));
-      if (removed > 0) {
-        log.info('old runs removed', { removed });
-      }
-    } catch (e) {
-      log.warn('old runs not removed', e);
+    const pending = Promise.resolve().then(() =>
+      settings.store.purge(new Date(now - KEEP_DAYS * DAY_MS)),
+    );
+    this._purging = pending;
+    const settled = pending
+      .then((removed) => {
+        if (removed > 0) {
+          log.info('old runs removed', { removed });
+        }
+      })
+      .catch((e: unknown) => {
+        log.warn('old runs not removed', e);
+      })
+      .finally(() => {
+        if (this._purging === pending) {
+          this._purging = undefined;
+        }
+      });
+    if (await timeLimits.outlasts(settled, settings.closeTimeoutMs)) {
+      log.warn('old run cleanup did not confirm in time', { timeoutMs: settings.closeTimeoutMs });
     }
   }
 

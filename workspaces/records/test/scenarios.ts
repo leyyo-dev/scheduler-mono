@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, test } from 'vitest';
+import { afterEach, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { backgroundWork, defineUnit, Fqn, logger, scheduledRounds } from '@leyyo/core';
+import { backgroundWork, defineUnit, Fqn, logger, scheduledRounds, timeLimits } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
@@ -173,6 +173,34 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
       scheduledRounds.$testReset();
       backgroundWork.$testReset();
       logger.$testReset();
+    });
+
+    test('[scheduler-t343] a lock release that never confirms cannot hold the run result', async () => {
+      locks.$testReset();
+      const lockStore = memoryLockStore();
+      locks.use(lockStore);
+      const release = lockStore.release.bind(lockStore);
+      const gate = Promise.withResolvers<undefined>();
+      const entered = Promise.withResolvers<undefined>();
+      const pending = vi.spyOn(lockStore, 'release').mockImplementationOnce(async (...args) => {
+        entered.resolve(undefined);
+        await gate.promise;
+        return release(...args);
+      });
+      const store = await create();
+      ManualSchedulerProvider.create().scheduler({ store, closeTimeoutMs: 20 }).attach();
+      scheduler.mount({ jobs: [RecordsTakeoverScheduler] });
+      const run = scheduler.trigger(RecordsTakeoverScheduler);
+      try {
+        await entered.promise;
+        assert.equal(await timeLimits.outlasts(run.finished, 200), false);
+        assert.equal((await run.finished).status, 'success');
+        assert.equal((await store.findRun(run.runId))?.status, 'success');
+      } finally {
+        gate.resolve(undefined);
+        await run.finished;
+        pending.mockRestore();
+      }
     });
 
     test('[scheduler-t289] at least once: a run of a dead pod is taken over once and goes on from it', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   backgroundWork,
@@ -9,6 +9,7 @@ import {
   type AnyClass,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
+import { locks, type LockStore } from '@leyyo/lock';
 import {
   BaseScheduler,
   memorySchedulerStore,
@@ -137,6 +138,131 @@ describe('a tick of a platform cron', () => {
       scheduler.runTick(new Date('not a time')),
       testMatch.error({ code: 'leyyo.scheduler.invalid-tick' }),
     );
+  });
+
+  test('[scheduler-t338] the scheduled entry point passes expired deadlines before opening the store', async () => {
+    const store = podStore();
+    const open = vi.spyOn(store, 'open');
+    attach(store);
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    const host = new SchedulerHost();
+    host.schedule();
+    try {
+      const report = await scheduledRounds.run({ at: AT_3_UTC, deadline: new Date(0) });
+      assert.equal(report.isOk, true);
+      assert.equal(open.mock.calls.length, 0);
+      assert.deepEqual(ran, []);
+    } finally {
+      host.unschedule();
+      open.mockRestore();
+    }
+  });
+
+  test('[scheduler-t339] a claim returning past the tick deadline is closed without running the job', async () => {
+    const store = podStore();
+    attach(store);
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    // The start window runs on the monotonic clock.
+    let now = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const claim = store.claim.bind(store);
+    const late = vi.spyOn(store, 'claim').mockImplementationOnce(async (...args) => {
+      const outcome = await claim(...args);
+      now += 101;
+      return outcome;
+    });
+    try {
+      const result = await scheduler.runTick(AT_3_UTC, undefined, new Date(Date.now() + 100));
+      assert.deepEqual(ran, []);
+      assert.deepEqual(
+        result.records.map((record) => record.status),
+        ['interrupted'],
+      );
+      const record = result.records[0];
+      assert.ok(record);
+      assert.equal((await store.findRun(record.runId))?.status, 'interrupted');
+    } finally {
+      late.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  test('[scheduler-t345] a wall-clock step back during the claim cannot start a locked job past the tick deadline', async () => {
+    // A store without an overlap check: the job holds the lock of @leyyo/lock while it runs.
+    const store = new Proxy(podStore(), {
+      get: (target, key: keyof SchedulerStore) =>
+        key === 'hasOverlapCheck' ? false : (Reflect.get(target, key) as unknown),
+    });
+    const acquired: string[] = [];
+    const lockStore: LockStore = {
+      name: 'test',
+      open: () => Promise.resolve(),
+      acquire: (key) => {
+        acquired.push(key);
+        return Promise.resolve(1);
+      },
+      renew: () => Promise.resolve(true),
+      release: () => Promise.resolve(true),
+      holder: () => Promise.resolve(undefined),
+    };
+    locks.use(lockStore);
+    attach(store);
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    let mono = performance.now();
+    let wall = Date.now();
+    const monoClock = vi.spyOn(performance, 'now').mockImplementation(() => mono);
+    const wallClock = vi.spyOn(Date, 'now').mockImplementation(() => wall);
+    const claim = store.claim.bind(store);
+    const late = vi.spyOn(store, 'claim').mockImplementationOnce(async (...args) => {
+      const outcome = await claim(...args);
+      // The deadline passes while the wall clock is stepped back an hour.
+      mono += 101;
+      wall -= 3_600_000;
+      return outcome;
+    });
+    onTestFinished(() => {
+      late.mockRestore();
+      wallClock.mockRestore();
+      monoClock.mockRestore();
+      locks.$testReset();
+    });
+    const result = await scheduler.runTick(AT_3_UTC, undefined, new Date(wall + 100));
+    assert.deepEqual(ran, []);
+    assert.deepEqual(acquired, []);
+    assert.deepEqual(
+      result.records.map((record) => record.status),
+      ['interrupted'],
+    );
+  });
+
+  test('[scheduler-t340] a stale-run scan returning after the tick deadline leaves takeover for later', async () => {
+    const store = podStore();
+    const dead = deadRun('TakeoverScheduler', 'deadline-dead');
+    await store.update(dead);
+    attach(store);
+    scheduler.mount({ jobs: [TakeoverScheduler] });
+    let now = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const list = store.listRuns.bind(store);
+    const late = vi.spyOn(store, 'listRuns').mockImplementationOnce(async (...args) => {
+      const result = await list(...args);
+      now += 101;
+      return result;
+    });
+    try {
+      const result = await scheduler.runTick(AT_3_UTC, undefined, new Date(Date.now() + 100));
+      assert.deepEqual(result.records, []);
+      assert.deepEqual(ran, []);
+      assert.equal((await store.findRun(dead.runId))?.status, 'running');
+      const next = await scheduler.runTick(AT_3_UTC);
+      assert.deepEqual(
+        next.records.map((record) => record.trigger),
+        ['takeover'],
+      );
+    } finally {
+      late.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   test('[scheduler-t304] a tick opens the store only, never the extensions', async () => {

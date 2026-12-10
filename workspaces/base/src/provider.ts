@@ -203,11 +203,11 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
   /** Adds a job; called for every job with a pattern before `start`. */
   abstract addJob(job: SchedulerProviderJob): void;
 
-  /** Starts timing the jobs. */
-  abstract start(): void;
+  /** Starts timing the jobs; asynchronous providers resolve when their tasks have started. */
+  abstract start(): void | Promise<void>;
 
-  /** Stops timing; no job is due after it. */
-  abstract stop(): void;
+  /** Stops timing and awaits any asynchronous task cleanup. */
+  abstract stop(): void | Promise<void>;
 }
 
 provider.defineArea<SchedulerProvider>({ area: 'scheduler', base: SchedulerProvider });
