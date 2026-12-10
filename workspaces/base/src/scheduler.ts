@@ -8,6 +8,7 @@ import {
   compileHandler,
   config,
   container as globalContainer,
+  deployment,
   DeveloperError,
   developerWarnings,
   HookSet,
@@ -1910,6 +1911,19 @@ class SchedulerEngineImpl implements SchedulerEngine {
         store: settings.store.name,
         extensions: settings.extensions.map((e) => e.name),
       });
+      const environment = deployment.environment;
+      if (
+        settings.store.name === 'memory' &&
+        environment !== 'development' &&
+        environment !== 'test'
+      ) {
+        // scheduler-315: every pod keeps its own runs, so every pod runs every job.
+        log.warn('the scheduler runs on the memory store outside development and test', {
+          environment,
+          hint: 'A memory store is not shared by the pods and is lost on a restart: every pod runs every job (the nightly job once per pod), and the history and the locks of a run are gone with the pod.',
+          fix: 'Attach a durable store: .scheduler({ store }) of the provider, e.g. the records store of @leyyo/scheduler-records.',
+        });
+      }
     })();
     this._opened = opening;
     opening.catch(() => {

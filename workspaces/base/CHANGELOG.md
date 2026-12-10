@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.61 (2026-12-10)
+
+scheduler: warn about the memory store outside development and test (scheduler-315)
+
 ## 2.0.60 (2026-12-10)
 
 scheduler: bound final writes only during drain, purge never holds a run; missed-time tests on recent dates

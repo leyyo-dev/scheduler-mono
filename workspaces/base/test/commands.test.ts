@@ -666,3 +666,35 @@ describe('the remote switch and the code', () => {
     ]);
   });
 });
+
+describe('memory store outside development and test', () => {
+  test('[scheduler-t347] the memory store is warned about at the start outside development and test', async () => {
+    const lines = logger.$testCapture();
+    const WARNING = 'the scheduler runs on the memory store outside development and test';
+    const startIn = async (environment: string): Promise<void> => {
+      config.load({ sources: [testTool.source({ DEPLOY_ENV: environment }, 'env')] });
+      ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+      scheduler.mount({ jobs: [NightlyScheduler] });
+      await scheduler.start();
+      schedulerTesting.reset();
+      config.$testReset();
+    };
+    try {
+      await startIn('development');
+      await startIn('test');
+      assert.equal(lines.filter((l) => l.message === WARNING).length, 0);
+      await startIn('staging');
+      await startIn('production');
+      testMatch.same(
+        lines.filter((l) => l.message === WARNING).map((l) => [l.level, l.fields?.['environment']]),
+        [
+          ['warn', 'staging'],
+          ['warn', 'production'],
+        ],
+      );
+    } finally {
+      logger.$testReset();
+      config.$testReset();
+    }
+  });
+});
