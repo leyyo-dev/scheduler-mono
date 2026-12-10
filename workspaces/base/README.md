@@ -448,7 +448,7 @@ question in `matched`.
 | ---------------------------- | ------- | ---------------------------------------------------------------------------- |
 | `SCHEDULER_MAX_CONCURRENCY`  | none    | the most runs of the process at once                                         |
 | `SCHEDULER_SHUTDOWN_WAIT_MS` | `30000` | how long a drain waits for the running runs                                  |
-| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | how long a drain waits for each command channel, extension                   |
+| `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | how long a drain waits for each command channel, extension, lock release     |
 | `SCHEDULER_OPEN_TIMEOUT_MS`  | `30000` | how long the start waits for each command channel, extension; `0`: no limit  |
 | `SCHEDULER_HEARTBEAT_MS`     | `10000` | how often a running run writes its heartbeat                                 |
 | `SCHEDULER_MAX_RUNS_PER_JOB` | `100`   | the most runs the memory store keeps per job; the oldest ended ones go first |
@@ -521,5 +521,10 @@ imported `@leyyo/app-infra` (which plugs itself into the core):
 those of `errorCount`) are measured for runs that were executed. Without `@leyyo/app-infra`
 nothing is measured; `@leyyo/scheduler` never depends on it (scheduler-t306). `SchedulerHost` also tells
 `drainNeeds` of `@leyyo/core` the drain budget (`drainBudgetMs`), so the shutdown of
-`@leyyo/app-infra` warns when its force exit comes sooner. Tests read both from the recorder of
+`@leyyo/app-infra` warns when its force exit comes sooner. Outside a drain a run waits for its
+final write (with its retries) and the release of its lock with no limit, so a slow store never
+leaves a record `running` behind a run that ended (scheduler-t346); the daily purge of old runs
+never holds a run's result (scheduler-t342). Once a drain begins, the drain budget bounds them,
+counted from its start: the final write by its retries and `closeTimeoutMs`, the lock release and
+a purge on its way by `closeTimeoutMs` (scheduler-t341, scheduler-t343, scheduler-t344). Tests read both from the recorder of
 `testTool.infra()` (`@leyyo/core/testing`).

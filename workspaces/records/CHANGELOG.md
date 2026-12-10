@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.15 (2026-12-10)
+
+scheduler: bound final writes only during drain, purge never holds a run; missed-time tests on recent dates
+
 ## 2.0.14 (2026-12-10)
 
 Scheduler: bounded cleanup and final writes, awaited node-cron tasks, a monotonic start window

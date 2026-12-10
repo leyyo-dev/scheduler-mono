@@ -37,7 +37,6 @@ import {
   type LazyRecord,
   type StopWork,
   testResets,
-  timeLimits,
 } from '@leyyo/core';
 import { LockHeldError, locks, type Lease } from '@leyyo/lock';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
@@ -1083,6 +1082,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
       ...[...this._active].map((run) =>
         this._close(run, run.ending ?? { status: 'interrupted' }, run.ctx),
       ),
+      this._purging === undefined
+        ? undefined
+        : this._waitPurge(this._purging, settings.closeTimeoutMs),
     ]);
     this._emit('drained', () => ({
       service: systemInfo.serviceName ?? '',
@@ -3350,14 +3352,65 @@ class SchedulerEngineImpl implements SchedulerEngine {
     );
   }
 
-  /** Frees the lock of a run and bounds waiting for the lock store's response. */
-  private _release(lease: Lease): Promise<void> {
-    return this._closeWithin(
-      () => locks.release(lease),
-      this._getSettings().closeTimeoutMs,
-      'the lock of a run could not be freed; its lease runs out by itself',
-      { lock: lease.key },
-    );
+  /**
+   * Frees the lock of a run. The wait for the lock store has no limit until a drain begins; from
+   * then on it is bounded by `closeTimeoutMs` (a lock left behind runs out by its lease).
+   */
+  private async _release(lease: Lease): Promise<void> {
+    const releasing = Promise.resolve()
+      .then(() => locks.release(lease))
+      .catch((e: unknown) => {
+        log.warn('the lock of a run could not be freed; its lease runs out by itself', e, {
+          lock: lease.key,
+        });
+      });
+    const { closeTimeoutMs } = this._getSettings();
+    if (await this._outlastsDrain(releasing, closeTimeoutMs)) {
+      log.warn('a close step timed out', {
+        lock: lease.key,
+        step: 'the lock of a run could not be freed; its lease runs out by itself',
+        timeoutMs: closeTimeoutMs,
+      });
+    }
+  }
+
+  /**
+   * Waits for `work`, with no limit until a drain begins (a plain run waits for its store as long
+   * as it takes); once a drain has begun, at most `budgetMs` from its start (or from now, when it
+   * began already). Whether the budget ran out first; a failure of `work` counts as its end.
+   */
+  private async _outlastsDrain(work: Promise<unknown>, budgetMs: number): Promise<boolean> {
+    const drain = this._openAbort.signal;
+    let timer: NodeJS.Timeout | undefined;
+    let onDrain: (() => void) | undefined;
+    const bound = new Promise<'timeout'>((resolve) => {
+      onDrain = () => {
+        timer = setTimeout(() => {
+          resolve('timeout');
+        }, budgetMs);
+        timer.unref();
+      };
+      if (drain.aborted) {
+        onDrain();
+      } else {
+        drain.addEventListener('abort', onDrain, { once: true });
+      }
+    });
+    try {
+      const result = await Promise.race([
+        work.then(
+          () => 'done' as const,
+          () => 'done' as const,
+        ),
+        bound,
+      ]);
+      return result === 'timeout';
+    } finally {
+      clearTimeout(timer);
+      if (onDrain !== undefined) {
+        drain.removeEventListener('abort', onDrain);
+      }
+    }
   }
 
   /** Frees the lock of a run that does not start, in the background; nothing without one. */
@@ -3418,7 +3471,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
   /**
    * Writes the final record of a run, after a heartbeat on its way; a failure is tried again, 5
    * times over about 30 seconds (`FINAL_WRITE_RETRY`), while the heartbeat keeps the record
-   * fresh. A budget also bounds waiting for a stuck heartbeat or final write.
+   * fresh. Outside a drain it waits for the store with no limit, so a slow store never leaves the
+   * record `running` behind a run that ended; once a drain begins, its budget (the retries and
+   * `closeTimeoutMs`, counted from the drain's start) bounds waiting for a stuck heartbeat or
+   * final write.
    */
   private async _writeFinal(run: ActiveRun): Promise<void> {
     const { store, closeTimeoutMs } = this._getSettings();
@@ -3449,9 +3505,17 @@ class SchedulerEngineImpl implements SchedulerEngine {
           },
         },
       );
-      if (await timeLimits.outlasts(writing, timeoutMs)) {
-        controller.abort();
-        log.error('the final write of a run exceeded its budget', {
+      if (await this._outlastsDrain(writing, timeoutMs)) {
+        // A leyyo error as the reason: a write still queued throws it, never a DOMException.
+        controller.abort(
+          new ServiceUnavailableError('The final write of a run exceeded the drain budget', {
+            job,
+            runId,
+            timeoutMs,
+          }),
+        );
+        writing.catch(() => undefined);
+        log.error('the final write of a run exceeded the drain budget', {
           job,
           runId,
           timeoutMs,
@@ -3524,8 +3588,17 @@ class SchedulerEngineImpl implements SchedulerEngine {
           this._purging = undefined;
         }
       });
-    if (await timeLimits.outlasts(settled, settings.closeTimeoutMs)) {
-      log.warn('old run cleanup did not confirm in time', { timeoutMs: settings.closeTimeoutMs });
+    // The run's result never waits for the cleanup of other runs; a drain waits for it, at most
+    // `closeTimeoutMs` (`_waitPurge`).
+    if (this._isDraining) {
+      await this._waitPurge(settled, settings.closeTimeoutMs);
+    }
+  }
+
+  /** Waits for a purge on its way during a drain, at most `timeoutMs`; a longer one is logged. */
+  private async _waitPurge(purging: Promise<unknown>, timeoutMs: number): Promise<void> {
+    if (await this._outlastsDrain(purging, timeoutMs)) {
+      log.warn('old run cleanup did not confirm in time', { timeoutMs });
     }
   }
 

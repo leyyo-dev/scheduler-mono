@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { backgroundWork, defineUnit, Fqn, logger, scheduledRounds, timeLimits } from '@leyyo/core';
+import { backgroundWork, defineUnit, Fqn, logger, scheduledRounds } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
@@ -175,7 +175,7 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
       logger.$testReset();
     });
 
-    test('[scheduler-t343] a lock release that never confirms cannot hold the run result', async () => {
+    test('[scheduler-t343] a lock release that never confirms holds the run result only until a drain bounds it', async () => {
       locks.$testReset();
       const lockStore = memoryLockStore();
       locks.use(lockStore);
@@ -191,14 +191,19 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
       ManualSchedulerProvider.create().scheduler({ store, closeTimeoutMs: 20 }).attach();
       scheduler.mount({ jobs: [RecordsTakeoverScheduler] });
       const run = scheduler.trigger(RecordsTakeoverScheduler);
+      let draining: Promise<void> | undefined;
       try {
         await entered.promise;
-        assert.equal(await timeLimits.outlasts(run.finished, 200), false);
-        assert.equal((await run.finished).status, 'success');
+        // The final record is written before the lock is freed.
         assert.equal((await store.findRun(run.runId))?.status, 'success');
+        // The release never confirms; the drain bounds it by closeTimeoutMs.
+        draining = scheduler.drain();
+        assert.equal((await run.finished).status, 'success');
+        await draining;
       } finally {
         gate.resolve(undefined);
         await run.finished;
+        await draining;
         pending.mockRestore();
       }
     });

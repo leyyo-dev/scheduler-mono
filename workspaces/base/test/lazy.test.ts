@@ -410,13 +410,16 @@ describe('a lazy job', () => {
 
   test('[scheduler-t247] a missed time of a lazy job runs once at start and imports it then', async () => {
     const lazy = lazyUnit();
+    // Times of the last days: the start removes runs older than 30 days (a fixed date expired).
+    const planned = daysAgoAt(3, 3);
+    const missedAt = daysAgoAt(1, 3);
     const store = podStore();
     await store.update({
       job: lazy.fqn,
       runId: 'planned-1',
       trigger: 'schedule',
-      scheduledAt: new Date('2026-11-10T03:00:00Z'),
-      startedAt: new Date('2026-11-10T03:00:00Z'),
+      scheduledAt: planned,
+      startedAt: planned,
       pod: 'gone',
       status: 'success',
       errorCount: 0,
@@ -425,7 +428,7 @@ describe('a lazy job', () => {
       timezone: 'UTC',
     });
     const fake = ManualSchedulerProvider.create().scheduler({ store }).attach();
-    fake.missed = new Date('2026-11-12T03:00:00Z');
+    fake.missed = missedAt;
     scheduler.lazy(lazy.fqn, { pattern: '0 3 * * *', misfirePolicy: 'run-once' });
     scheduler.mount({ jobs: [] });
     await scheduler.start();
@@ -433,6 +436,13 @@ describe('a lazy job', () => {
     assert.equal(lazy.loads, 1);
     const [missed] = (await scheduler.history(lazy.fqn)).items;
     testMatch.like(missed, { trigger: 'misfire', status: 'success' });
-    testMatch.same(missed?.scheduledAt, new Date('2026-11-12T03:00:00Z'));
+    testMatch.same(missed?.scheduledAt, missedAt);
   });
 });
+
+/** The given hour (UTC) of the day `days` before today. */
+function daysAgoAt(days: number, hour: number): Date {
+  const at = new Date(Date.now() - days * 86_400_000);
+  at.setUTCHours(hour, 0, 0, 0);
+  return at;
+}

@@ -14,7 +14,6 @@ import {
   Overrider,
   scheduledRounds,
   ServiceUnavailableError,
-  timeLimits,
   type AnyClass,
   type HookTransport,
 } from '@leyyo/core';
@@ -799,16 +798,18 @@ describe('missed times and outside triggers', () => {
   });
 
   test('[scheduler-t133] the latest missed time runs once at start, as that time', async () => {
+    // Times of the last days: the start removes runs older than 30 days (a fixed date expired).
+    const missedAt = daysAgoAt(1, 6);
     const store = sharedStore();
-    await store.update(plannedRun('planned-1', '2026-11-10T06:00:00Z'));
+    await store.update(plannedRun('planned-1', daysAgoAt(3, 6).toISOString()));
     const fake = ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
-    fake.missed = new Date('2026-11-12T06:00:00Z');
+    fake.missed = missedAt;
     scheduler.mount({ jobs: [MissedScheduler] });
     await scheduler.start();
     await testTool.settle(50);
-    testMatch.same(ran, ['misfire@2026-11-12T06:00:00.000Z']);
+    testMatch.same(ran, [`misfire@${missedAt.toISOString()}`]);
     // The time sent again by the pattern is the same run: claimed already.
-    fake.tick('MissedScheduler', new Date('2026-11-12T06:00:00Z'));
+    fake.tick('MissedScheduler', missedAt);
     await testTool.settle(50);
     assert.equal(ran.length, 1);
     const { items } = await scheduler.history(MissedScheduler);
@@ -1010,7 +1011,7 @@ describe('closing a run safely', () => {
   });
 
   test.each(['heartbeat', 'final'] as const)(
-    '[scheduler-t341] run completion is bounded when a %s write never confirms',
+    '[scheduler-t341] during a drain, run completion is bounded when a %s write never confirms',
     async (blockedPhase) => {
       vi.useFakeTimers({
         toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
@@ -1040,9 +1041,13 @@ describe('closing a run safely', () => {
       void finished.then((record) => {
         completion.push(record);
       });
+      let draining: Promise<void> | undefined;
       try {
-        await vi.advanceTimersByTimeAsync(31_000);
+        await vi.advanceTimersByTimeAsync(1_000);
         assert.equal(trapped, true);
+        assert.equal(completion.length, 0);
+        draining = scheduler.drain();
+        await vi.advanceTimersByTimeAsync(31_000);
         assert.equal(completion[0]?.status, 'success');
         const sentBeforeRelease = writes.length;
         hold.resolve(undefined);
@@ -1052,9 +1057,49 @@ describe('closing a run safely', () => {
         hold.resolve(undefined);
         await vi.advanceTimersByTimeAsync(100);
         await finished;
+        await draining;
       }
     },
   );
+
+  test('[scheduler-t346] outside a drain, a final write slower than the drain budget completes and the record is final', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    const durable = sharedStore();
+    const hold = Promise.withResolvers<undefined>();
+    const entered = Promise.withResolvers<undefined>();
+    const store: SchedulerStore = {
+      ...durable,
+      update: async (record) => {
+        if (record.status === 'success') {
+          entered.resolve(undefined);
+          await hold.promise;
+        }
+        await durable.update(record);
+      },
+    };
+    ManualSchedulerProvider.create().scheduler({ store, closeTimeoutMs: 20 }).attach();
+    scheduler.mount({ jobs: [CountScheduler] });
+    const run = scheduler.trigger(CountScheduler);
+    let isFinished = false;
+    void run.finished.then(() => {
+      isFinished = true;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await entered.promise;
+      // Far past the drain budget of these settings (20 ms and the retries, about 30 s).
+      await vi.advanceTimersByTimeAsync(120_000);
+      assert.equal(isFinished, false);
+      hold.resolve(undefined);
+      assert.equal((await run.finished).status, 'success');
+      assert.equal((await durable.findRun(run.runId))?.status, 'success');
+    } finally {
+      hold.resolve(undefined);
+      await run.finished;
+    }
+  });
 
   test('[scheduler-t342] a stalled history purge neither blocks completion nor starts an overlapping purge', async () => {
     const gate = Promise.withResolvers<number>();
@@ -1065,12 +1110,13 @@ describe('closing a run safely', () => {
       .mockReturnValueOnce(gate.promise)
       .mockResolvedValue(0);
     const store: SchedulerStore = { ...sharedStore(), purge };
-    ManualSchedulerProvider.create().scheduler({ store, closeTimeoutMs: 20 }).attach();
+    ManualSchedulerProvider.create().scheduler({ store }).attach();
     scheduler.mount({ jobs: [CountScheduler] });
     const first = scheduler.trigger(CountScheduler).finished;
     try {
-      assert.equal(await timeLimits.outlasts(first, 200), false);
+      // The purge never settles here: the run's result does not wait for it.
       assert.equal((await first).status, 'success');
+      assert.equal(purge.mock.calls.length, 1);
       now += 2 * 86_400_000;
       assert.equal((await scheduler.trigger(CountScheduler).finished).status, 'success');
       assert.equal(purge.mock.calls.length, 1);
@@ -1086,6 +1132,9 @@ describe('closing a run safely', () => {
   });
 
   test('[scheduler-t344] drain waits for a final write that began before drain', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
     const entered = Promise.withResolvers<undefined>();
     const gate = Promise.withResolvers<undefined>();
     const durable = sharedStore();
@@ -1103,12 +1152,19 @@ describe('closing a run safely', () => {
     scheduler.mount({ jobs: [CountScheduler] });
     await scheduler.start();
     const run = scheduler.trigger(CountScheduler);
+    await vi.advanceTimersByTimeAsync(0);
     await entered.promise;
-    const draining = scheduler.drain();
+    let isDrained = false;
+    const draining = scheduler.drain().then(() => {
+      isDrained = true;
+    });
     try {
-      assert.equal(await timeLimits.outlasts(draining, 20), true);
+      // Every timer of the first second fired: only the pending final write holds the drain.
+      await vi.advanceTimersByTimeAsync(1_000);
+      assert.equal(isDrained, false);
     } finally {
       gate.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(100);
       await draining;
       await run.finished;
     }
@@ -1805,3 +1861,10 @@ describe('a job asked for before the scheduler was mounted', () => {
     testMatch.same(keys(), []);
   });
 });
+
+/** The given hour (UTC) of the day `days` before today. */
+function daysAgoAt(days: number, hour: number): Date {
+  const at = new Date(Date.now() - days * 86_400_000);
+  at.setUTCHours(hour, 0, 0, 0);
+  return at;
+}
