@@ -151,8 +151,13 @@ class SchedulersImpl implements Schedulers {
     }
     developerWarnings.warn(
       'leyyo.scheduler.memory.exception',
-      `The scheduler store ${name} keeps its runs in memory in ${environment}`,
-      { name, environment, reason },
+      `The scheduler store ${name} keeps its runs in memory in ${environment}: run one pod only, as every pod runs every job`,
+      {
+        name,
+        environment,
+        reason,
+        hint: 'The reason is taken as given and cannot be checked: two pods with it run the nightly job twice, each with this one warning.',
+      },
     );
   }
 

@@ -40,7 +40,12 @@ The memory store is a developer warning in `development` and `test` (`leyyo.sche
 refused at the start elsewhere (`leyyo.scheduler.memory-refused`, scheduler-t347), since there every
 pod would run every job, unless a reason is given:
 `schedulers.attachMemory('main', { memory: { reason: 'a single pod' } })` or
-`SCHEDULER_MEMORY_REASON`.
+`SCHEDULER_MEMORY_REASON`. The reason is taken as given and cannot be checked: run one pod only,
+as two pods with it run every job twice, each with one warning
+(`leyyo.scheduler.memory.exception`). Outside `development` and `test` the memory refusal comes
+first: a memory store with an `at-least-once` job and no reason stops the start with
+`leyyo.scheduler.memory-refused`, not `leyyo.scheduler.at-least-once-without-store`; with a reason
+it stops with the latter, as memory is never shared.
 
 A job does not overlap unless it says `canOverlap: true`. The memory store keeps that itself; on
 a store that does not (`hasOverlapCheck: false` of `SchedulerStore`, `@leyyo/scheduler-records`),

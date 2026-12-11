@@ -2667,7 +2667,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         jobs: jobs.map((j) => j.id),
         store: store.name,
         hint: `The store ${store.name} keeps no overlap itself: a run of a job that cannot overlap holds the lock scheduler:running:<job> of @leyyo/lock, in the lock store the application attaches.`,
-        fix: "Attach one in the setup, before the scheduler starts: import { locks } from '@leyyo/lock'; then LockRecords.create().configure({ store: 'main' }).attach() of @leyyo/lock-records (a record store, the one of the scheduler's records does), or LockCache.create().configure({ cache: 'main' }).attach() of @leyyo/lock-cache (Redis). Or let the jobs overlap: @Scheduler({ canOverlap: true }).",
+        fix: "Attach one in the setup, before the scheduler starts: LockRecords.create().configure({ store: 'main' }).attach() of @leyyo/lock-records (a record store, the one of the scheduler's records does), or LockCache.create().configure({ cache: 'main' }).attach() of @leyyo/lock-cache (Redis). Or let the jobs overlap: @Scheduler({ canOverlap: true }).",
       },
     );
   }
