@@ -151,7 +151,7 @@ class SchedulersImpl implements Schedulers {
           name,
           environment,
           hint: 'A memory store is not shared by the pods (every pod runs every job, the nightly job once per pod) and loses the history on a restart, so it runs outside development and test only with a stated reason.',
-          fix: `Attach a store (SchedulerRecords.create('${name}').configure({ store: 'main' }).attach() of @leyyo/scheduler-records), or state why memory is fine: schedulers.attachMemory('${name}', { memory: { reason: '...' } }) or SCHEDULER_MEMORY_REASON.`,
+          fix: `For an application that runs one pod, state why memory is fine; one line is enough:\nSCHEDULER_MEMORY_REASON='one pod'\n(or schedulers.attachMemory('${name}', { memory: { reason: 'one pod' } })). With several pods, attach a shared store: SchedulerRecords.create('${name}').configure({ store: 'main' }).attach() of @leyyo/scheduler-records.`,
         },
       );
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.65 (2026-12-11)
+
+scheduler: the memory refusal leads with the one-line reason for a single-pod application (common-1872)
+
 ## 2.0.64 (2026-12-11)
 
 scheduler: the memory reason without a loaded config is read from the sources (no config error); SchedulerRecords.attach() gives RecordsSchedulerStore; README lists the schedulers API
