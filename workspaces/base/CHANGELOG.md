@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.66 (2026-12-11)
+
+use backgroundWork's { isPending } instead of deferring the run by hand (common-1567)
+
 ## 2.0.65 (2026-12-11)
 
 scheduler: the memory refusal leads with the one-line reason for a single-pod application (common-1872)

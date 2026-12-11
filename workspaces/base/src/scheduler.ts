@@ -916,11 +916,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
       () => {
         const takeover = this._takeOver();
         this._emitBeat();
-        // Counted as pending work, so the stop waits for a takeover still reading or claiming
-        // before the shutdown hooks close the store; the loop logs a failure.
-        backgroundWork.defer(takeover.catch(() => undefined));
         return takeover;
       },
+      // The stop waits for a takeover still reading or claiming before the shutdown hooks close
+      // the store; the loop logs a failure.
+      { isPending: true },
     );
     const now = new Date();
     for (const { job, at } of this._startupDue.values()) {
