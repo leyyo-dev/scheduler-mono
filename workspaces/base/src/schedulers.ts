@@ -136,7 +136,13 @@ class SchedulersImpl implements Schedulers {
       );
       return;
     }
-    const reason = entry.options.memory?.reason ?? config.get(SchedulerMemoryConfig).reason;
+    // Without a loaded config (a script, `schedulerTesting.run` without an application) the
+    // section is read from its sources as they are, so the refusal says what to do.
+    const reason =
+      entry.options.memory?.reason ??
+      (config.isLoaded
+        ? config.get(SchedulerMemoryConfig).reason
+        : config.$leyyo.peek(SchedulerMemoryConfig)?.reason);
     if (reason === undefined || reason.trim() === '') {
       throw new DeveloperError(
         'leyyo.scheduler.memory-refused',

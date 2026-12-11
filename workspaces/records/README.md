@@ -50,12 +50,15 @@ import { LockRecords } from '@leyyo/lock-records';
 import { CronerProvider } from '@leyyo/scheduler-croner';
 import { SchedulerRecords } from '@leyyo/scheduler-records';
 
-SchedulerRecords.create().configure({ store: 'main' }).attach(); // the record store, by name
+const store = SchedulerRecords.create().configure({ store: 'main' }).attach(); // the record store, by name
 CronerProvider.create().attach();
 // The jobs that cannot overlap hold a lock of @leyyo/lock; LockCache of @leyyo/lock-cache
 // (Redis) serves too.
 LockRecords.create().configure({ store: 'main' }).attach();
 ```
+
+`attach()` gives the `RecordsSchedulerStore` it attached (its `planSchema()`, the runs and the
+controls), no cast needed; `schedulers.get()` gives the same store as a plain `SchedulerStore`.
 
 `SchedulerRecords.create(name?)` names the store in `schedulers` (`main` by default, the one the
 scheduler reads); `configure({ store, clockRefreshMs?, shouldCreateCollections? })` once

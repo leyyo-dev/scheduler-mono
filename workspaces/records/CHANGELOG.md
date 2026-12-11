@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.18 (2026-12-11)
+
+scheduler: the memory reason without a loaded config is read from the sources (no config error); SchedulerRecords.attach() gives RecordsSchedulerStore; README lists the schedulers API
+
 ## 2.0.17 (2026-12-11)
 
 scheduler-mono: raise the floors the publish asked for

@@ -46,6 +46,20 @@ as two pods with it run every job twice, each with one warning
 first: a memory store with an `at-least-once` job and no reason stops the start with
 `leyyo.scheduler.memory-refused`, not `leyyo.scheduler.at-least-once-without-store`; with a reason
 it stops with the latter, as memory is never shared.
+Without a loaded config (a script, `schedulerTesting.run(Job)` with no application) the reason is
+read from the config sources as they are (`SCHEDULER_MEMORY_REASON`), and its absence is the same
+refusal, never a config error (scheduler-t352).
+
+`schedulers` keeps the stores by name:
+
+| Member                                  | What it does                                                                                                                                 |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get(name = 'main')`                    | the store; for `main` without one attached, a memory store made for it; `leyyo.scheduler.unknown-store` for another name                     |
+| `find(name = 'main')`                   | the store or `undefined`; makes none                                                                                                         |
+| `names`                                 | the names of the attached stores                                                                                                             |
+| `attach(name, store, options?)`         | adds a store (the setups of the store packages call it); `leyyo.scheduler.name-taken`, `leyyo.scheduler.invalid-name`                        |
+| `attachMemory(name = 'main', options?)` | adds a memory store (`maxRunsPerJob`, `memory: { reason }`)                                                                                  |
+| `open(name = 'main')`                   | checks the store against the environment (the memory warning or refusal); the scheduler calls it when it opens, so an application never does |
 
 A job does not overlap unless it says `canOverlap: true`. The memory store keeps that itself; on
 a store that does not (`hasOverlapCheck: false` of `SchedulerStore`, `@leyyo/scheduler-records`),

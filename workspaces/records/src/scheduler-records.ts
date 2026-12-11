@@ -1,7 +1,8 @@
 import { DeveloperError } from '@leyyo/core';
-import { schedulers, type SchedulerStore } from '@leyyo/scheduler';
+import { schedulers } from '@leyyo/scheduler';
 import {
   recordsSchedulerStore,
+  type RecordsSchedulerStore,
   type RecordsSchedulerStoreOptions,
 } from './records-scheduler-store.ts';
 
@@ -49,10 +50,11 @@ export class SchedulerRecords {
 
   /**
    * Adds the store to `schedulers`; the record store is found when the scheduler opens.
+   * @returns The store, with `planSchema()` and the rest of `RecordsSchedulerStore`, no cast.
    * @throws {DeveloperError} `leyyo.scheduler.records.not-configured` without `configure`, and the
    * errors of `schedulers.attach`.
    */
-  attach(): SchedulerStore {
+  attach(): RecordsSchedulerStore {
     const options = this._options;
     if (options === undefined) {
       throw new DeveloperError(
@@ -64,6 +66,8 @@ export class SchedulerRecords {
         },
       );
     }
-    return schedulers.attach(this._name, recordsSchedulerStore(options));
+    const store = recordsSchedulerStore(options);
+    schedulers.attach(this._name, store);
+    return store;
   }
 }

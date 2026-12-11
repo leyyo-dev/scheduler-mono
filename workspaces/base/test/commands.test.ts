@@ -724,6 +724,37 @@ describe('memory store outside development and test', () => {
     }
   });
 
+  test('[scheduler-t352] without a loaded config the memory reason is read from the config sources as they are, and its absence is the refusal', () => {
+    vi.stubEnv('DEPLOY_ENV', 'production');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      schedulerTesting.reset();
+    });
+    assert.equal(config.isLoaded, false);
+    schedulers.attachMemory('main');
+    assert.throws(
+      () => {
+        schedulers.open('main');
+      },
+      testMatch.error({ code: 'leyyo.scheduler.memory-refused' }),
+    );
+    // The sources the config would load from, not loaded: `peek` reads them as they are.
+    config.useSources(testTool.source({ SCHEDULER_MEMORY_REASON: 'an example run' }, 'env'));
+    onTestFinished(() => {
+      config.$testReset();
+    });
+    assert.equal(config.isLoaded, false);
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+    });
+    schedulers.open('main');
+    testMatch.same(
+      warned.mock.calls.map((c) => [c[0], c[2]?.['reason']]),
+      [['leyyo.scheduler.memory.exception', 'an example run']],
+    );
+  });
+
   test('[scheduler-t350] schedulers keep their stores by name: main by default, a memory main when none, a taken name refused', () => {
     const memory = schedulers.get();
     assert.equal(memory.name, 'memory');

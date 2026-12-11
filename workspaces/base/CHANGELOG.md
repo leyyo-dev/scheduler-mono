@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.64 (2026-12-11)
+
+scheduler: the memory reason without a loaded config is read from the sources (no config error); SchedulerRecords.attach() gives RecordsSchedulerStore; README lists the schedulers API
+
 ## 2.0.63 (2026-12-11)
 
 scheduler: the overlap fix text drops a stray import; the memory exception warns one pod only; the README says which refusal comes first
