@@ -26,6 +26,7 @@ import {
   RunNotStuckError,
   Scheduler,
   scheduler,
+  schedulers,
   SchedulerHost,
   type RunRecord,
   type SchedulerContext,
@@ -306,7 +307,8 @@ describe('scheduled runs', () => {
     const store = memorySchedulerStore();
     store.claim = () => Promise.reject(new BadRequestError('down'));
     const notifier = recording();
-    ManualSchedulerProvider.create().scheduler({ store }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().attach();
     scheduler.hook(notifier);
     scheduler.mount({ jobs: [NightlyScheduler] });
     await scheduler.start();
@@ -348,7 +350,8 @@ describe('notifiers and clearing', () => {
 
   test('[scheduler-t122] a stuck run is cleared to abandoned; a finished one is not', async () => {
     const store = memorySchedulerStore();
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     const stuck: RunRecord = {
       job: 'CountScheduler',
       runId: 'stuck-1',
@@ -527,7 +530,8 @@ describe('at least once and resuming', () => {
   test('[scheduler-t129] a run of a dead pod is taken over and goes on from its progress', async () => {
     const store = sharedStore();
     await store.update(deadRun('TakeoverScheduler', 'dead-1'));
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [TakeoverScheduler] });
     await scheduler.start();
     await testTool.settle(150);
@@ -557,7 +561,8 @@ describe('at least once and resuming', () => {
     await store.update(deadRun('TakeoverScheduler', 'dead-3'));
     const at = new Date('2026-11-02T00:00:00Z');
     await store.setControl('TakeoverScheduler', { disabled: { at, reason: 'broken' } });
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [TakeoverScheduler] });
     await scheduler.start();
     await testTool.settle(150);
@@ -595,7 +600,8 @@ describe('at least once and resuming', () => {
         return memory.changeControl?.(job, change) ?? Promise.resolve({});
       },
     };
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [OnceScheduler] });
     await scheduler.start();
     await scheduler.commands.disable('OnceScheduler', { reason: 'broken', by: 'ops' });
@@ -609,7 +615,8 @@ describe('at least once and resuming', () => {
   test('[scheduler-t130] at most once (the default) never runs a dead run again: it is closed abandoned, and gives no previous run', async () => {
     const store = sharedStore();
     await store.update(deadRun('OnceScheduler', 'dead-2'));
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [OnceScheduler] });
     await scheduler.start();
     await testTool.settle(150);
@@ -634,7 +641,8 @@ describe('at least once and resuming', () => {
         finished.push(record);
       },
     });
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [OnceScheduler] });
     await scheduler.start();
     await testTool.settle(200);
@@ -667,7 +675,8 @@ describe('at least once and resuming', () => {
   test('[scheduler-t321] at most once on the memory store: a dead run is closed also after the next run ended success; a fresh run of another pod stays running', async () => {
     const store = memorySchedulerStore();
     await store.update(deadRun('OnceScheduler', 'dead-5'));
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 50 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 50 }).attach();
     scheduler.mount({ jobs: [OnceScheduler] });
     assert.equal((await scheduler.trigger(OnceScheduler).finished).status, 'success');
     // Another pod's run with a fresh heartbeat: alive, not this pod's to close.
@@ -694,7 +703,8 @@ describe('at least once and resuming', () => {
       ...deadRun('ResumeScheduler', 'dead-6'),
       progress: { current: 7, key: 'INV-7' },
     });
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [ResumeScheduler] });
     await scheduler.start();
     await testTool.until(async () => (await store.findRun('dead-6'))?.status === 'abandoned');
@@ -786,7 +796,8 @@ describe('missed times and outside triggers', () => {
       }),
     );
     schedulerTesting.reset();
-    const fake = ManualSchedulerProvider.create().scheduler({ store: sharedStore() }).attach();
+    schedulers.attach('main', sharedStore());
+    const fake = ManualSchedulerProvider.create().attach();
     (fake as { lastDue?: unknown }).lastDue = undefined;
     scheduler.mount({ jobs: [MissedScheduler] });
     await assert.rejects(
@@ -802,7 +813,8 @@ describe('missed times and outside triggers', () => {
     const missedAt = daysAgoAt(1, 6);
     const store = sharedStore();
     await store.update(plannedRun('planned-1', daysAgoAt(3, 6).toISOString()));
-    const fake = ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    schedulers.attach('main', store);
+    const fake = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     fake.missed = missedAt;
     scheduler.mount({ jobs: [MissedScheduler] });
     await scheduler.start();
@@ -826,7 +838,8 @@ describe('missed times and outside triggers', () => {
       ...plannedRun('planned-2', '2026-11-10T05:00:00Z'),
       job: 'OnceScheduler',
     });
-    const fake = ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    schedulers.attach('main', store);
+    const fake = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     fake.missed = new Date('2026-11-12T05:00:00Z');
     scheduler.mount({ jobs: [OnceScheduler] });
     await scheduler.start();
@@ -839,9 +852,8 @@ describe('missed times and outside triggers', () => {
   });
 
   test('[scheduler-t134] a job without planned runs has missed nothing', async () => {
-    const fake = ManualSchedulerProvider.create()
-      .scheduler({ store: sharedStore(), heartbeatMs: 1_000 })
-      .attach();
+    schedulers.attach('main', sharedStore());
+    const fake = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     fake.missed = new Date('2026-11-12T06:00:00Z');
     scheduler.mount({ jobs: [MissedScheduler] });
     await scheduler.start();
@@ -927,7 +939,8 @@ describe('closing a run safely', () => {
   test('[scheduler-t136] a failed final write is retried while the heartbeat goes on; no takeover', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const store = watchedStore({ failFinal: 2 });
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [CountScheduler] });
     const { runId, finished } = scheduler.trigger(CountScheduler);
     // Tries at 0 s (fails), 2 s (fails), 6 s (written).
@@ -949,7 +962,8 @@ describe('closing a run safely', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const lines = logger.$testCapture();
     const store = watchedStore({ failFinal: 99 });
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [CountScheduler] });
     const { finished } = scheduler.trigger(CountScheduler);
     await vi.advanceTimersByTimeAsync(31_000);
@@ -967,7 +981,8 @@ describe('closing a run safely', () => {
   test('[scheduler-t138] a job that ignores its signal loses its place after a grace period', async () => {
     const lines = logger.$testCapture();
     const store = watchedStore();
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 20 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20 }).attach();
     scheduler.mount({ jobs: [DeafScheduler] });
     const first = scheduler.trigger(DeafScheduler);
     // The timeout (30 ms), then one beat of grace.
@@ -997,7 +1012,8 @@ describe('closing a run safely', () => {
       toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
     });
     const store = watchedStore({ beatMs: 60 });
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 30 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 30 }).attach();
     scheduler.mount({ jobs: [QuickScheduler] });
     const { finished } = scheduler.trigger(QuickScheduler);
     await vi.advanceTimersByTimeAsync(500);
@@ -1032,9 +1048,8 @@ describe('closing a run safely', () => {
           await durable.update(record);
         },
       };
-      ManualSchedulerProvider.create()
-        .scheduler({ store, heartbeatMs: 30, closeTimeoutMs: 20 })
-        .attach();
+      schedulers.attach('main', store);
+      ManualSchedulerProvider.create().scheduler({ heartbeatMs: 30, closeTimeoutMs: 20 }).attach();
       scheduler.mount({ jobs: [QuickScheduler] });
       const { finished } = scheduler.trigger(QuickScheduler);
       const completion: RunRecord[] = [];
@@ -1079,7 +1094,8 @@ describe('closing a run safely', () => {
         await durable.update(record);
       },
     };
-    ManualSchedulerProvider.create().scheduler({ store, closeTimeoutMs: 20 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ closeTimeoutMs: 20 }).attach();
     scheduler.mount({ jobs: [CountScheduler] });
     const run = scheduler.trigger(CountScheduler);
     let isFinished = false;
@@ -1110,7 +1126,8 @@ describe('closing a run safely', () => {
       .mockReturnValueOnce(gate.promise)
       .mockResolvedValue(0);
     const store: SchedulerStore = { ...sharedStore(), purge };
-    ManualSchedulerProvider.create().scheduler({ store }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().attach();
     scheduler.mount({ jobs: [CountScheduler] });
     const first = scheduler.trigger(CountScheduler).finished;
     try {
@@ -1148,7 +1165,8 @@ describe('closing a run safely', () => {
         await durable.update(record);
       },
     };
-    ManualSchedulerProvider.create().scheduler({ store }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().attach();
     scheduler.mount({ jobs: [CountScheduler] });
     await scheduler.start();
     const run = scheduler.trigger(CountScheduler);
@@ -1187,7 +1205,8 @@ describe('closing a run safely', () => {
         await base.update(r);
       },
     };
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [AbortableScheduler] });
     const { runId, finished } = scheduler.trigger(AbortableScheduler);
     await vi.advanceTimersByTimeAsync(10);
@@ -1315,8 +1334,9 @@ describe('draining and opening', () => {
       },
     };
     // Tried once: the retries of `openRetry` are the subject of 1.10.4.
+    schedulers.attach('main', store);
     ManualSchedulerProvider.create()
-      .scheduler({ store, openRetry: { times: 0 } })
+      .scheduler({ openRetry: { times: 0 } })
       .attach();
     scheduler.mount({ jobs: [CountScheduler] });
     const first = await Promise.allSettled([
@@ -1356,8 +1376,9 @@ describe('draining and opening', () => {
           : Promise.resolve();
       },
     };
+    schedulers.attach('main', store);
     ManualSchedulerProvider.create()
-      .scheduler({ store, openRetry: { times: 3, delayMs: 1, jitter: 'none' } })
+      .scheduler({ openRetry: { times: 3, delayMs: 1, jitter: 'none' } })
       .attach();
     scheduler.mount({ jobs: [CountScheduler] });
     await scheduler.start();
@@ -1380,8 +1401,9 @@ describe('draining and opening', () => {
         return Promise.reject(new ServiceUnavailableError('Store down'));
       },
     };
+    schedulers.attach('main', store);
     ManualSchedulerProvider.create()
-      .scheduler({ store, openRetry: { times: 5, delayMs: 60_000, jitter: 'none' } })
+      .scheduler({ openRetry: { times: 5, delayMs: 60_000, jitter: 'none' } })
       .attach();
     scheduler.mount({ jobs: [CountScheduler] });
     const starting = scheduler.start();
@@ -1409,8 +1431,9 @@ describe('draining and opening', () => {
         return Promise.reject(new DeveloperError('leyyo.test.store-setup', 'Collections missing'));
       },
     };
+    schedulers.attach('main', store);
     ManualSchedulerProvider.create()
-      .scheduler({ store, openRetry: { times: 5, delayMs: 1, jitter: 'none' } })
+      .scheduler({ openRetry: { times: 5, delayMs: 1, jitter: 'none' } })
       .attach();
     scheduler.mount({ jobs: [CountScheduler] });
     await assert.rejects(scheduler.start(), testMatch.error({ code: 'leyyo.test.store-setup' }));

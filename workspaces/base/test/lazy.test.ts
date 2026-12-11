@@ -8,6 +8,7 @@ import {
   memorySchedulerStore,
   Scheduler,
   scheduler,
+  schedulers,
   SCHEDULER_COMMAND_CHANNELS,
   type RunRecord,
   type SchedulerStore,
@@ -202,7 +203,8 @@ describe('a lazy job', () => {
             }
           : (Reflect.get(target, key) as unknown),
     });
-    const fake = ManualSchedulerProvider.create().scheduler({ store }).attach();
+    schedulers.attach('main', store);
+    const fake = ManualSchedulerProvider.create().attach();
     scheduler.lazy(lazy.fqn, { pattern: '0 3 * * *' });
     scheduler.mount({ jobs: [] });
     await scheduler.start();
@@ -383,7 +385,8 @@ describe('a lazy job', () => {
   test('[scheduler-t246] a lazy job that runs at start is imported at start by the pod that claims that run only', async () => {
     // This pod claims the start run: it imports the file at start and runs it once.
     const lazy = lazyUnit();
-    ManualSchedulerProvider.create().scheduler({ store: podStore() }).attach();
+    schedulers.attach('main', podStore());
+    ManualSchedulerProvider.create().attach();
     scheduler.lazy(lazy.fqn, { pattern: '0 3 * * *', shouldRunOnStart: true });
     scheduler.mount({ jobs: [] });
     await scheduler.start();
@@ -396,9 +399,8 @@ describe('a lazy job', () => {
     // Another pod claimed the start run first: this pod imports nothing and runs nothing.
     schedulerTesting.reset();
     const other = lazyUnit();
-    ManualSchedulerProvider.create()
-      .scheduler({ store: podStore(true) })
-      .attach();
+    schedulers.attach('main', podStore(true));
+    ManualSchedulerProvider.create().attach();
     scheduler.lazy(other.fqn, { pattern: '0 3 * * *', shouldRunOnStart: true });
     scheduler.mount({ jobs: [] });
     await scheduler.start();
@@ -427,7 +429,8 @@ describe('a lazy job', () => {
       isDryRun: false,
       timezone: 'UTC',
     });
-    const fake = ManualSchedulerProvider.create().scheduler({ store }).attach();
+    schedulers.attach('main', store);
+    const fake = ManualSchedulerProvider.create().attach();
     fake.missed = missedAt;
     scheduler.lazy(lazy.fqn, { pattern: '0 3 * * *', misfirePolicy: 'run-once' });
     scheduler.mount({ jobs: [] });

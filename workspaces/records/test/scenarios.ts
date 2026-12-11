@@ -6,13 +6,14 @@ import {
   BaseScheduler,
   Scheduler,
   scheduler,
+  schedulers,
   type RunRecord,
   type SchedulerContext,
   type SchedulerStore,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { locks } from '@leyyo/lock';
-import { fakeLockClock, memoryLockStore } from '@leyyo/lock-testing';
+import { locks, memoryLockStore } from '@leyyo/lock';
+import { fakeLockClock } from '@leyyo/lock-testing';
 
 // The tests of the base that need a store the pods share (at least once, run-once, a lazy job, a
 // tick of a platform cron), on a records store.
@@ -158,7 +159,7 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
   describe(`the scheduler on the records store (${name})`, () => {
     beforeEach(() => {
       // The records store keeps no overlap itself: the jobs that cannot overlap hold a lock.
-      locks.use(memoryLockStore());
+      locks.attachMemory();
     });
 
     afterEach(async () => {
@@ -178,7 +179,7 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
     test('[scheduler-t343] a lock release that never confirms holds the run result only until a drain bounds it', async () => {
       locks.$testReset();
       const lockStore = memoryLockStore();
-      locks.use(lockStore);
+      locks.attach('main', lockStore);
       const release = lockStore.release.bind(lockStore);
       const gate = Promise.withResolvers<undefined>();
       const entered = Promise.withResolvers<undefined>();
@@ -188,14 +189,18 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
         return release(...args);
       });
       const store = await create();
-      ManualSchedulerProvider.create().scheduler({ store, closeTimeoutMs: 20 }).attach();
+      schedulers.attach('main', store);
+      ManualSchedulerProvider.create().scheduler({ closeTimeoutMs: 20 }).attach();
       scheduler.mount({ jobs: [RecordsTakeoverScheduler] });
       const run = scheduler.trigger(RecordsTakeoverScheduler);
       let draining: Promise<void> | undefined;
       try {
         await entered.promise;
-        // The final record is written before the lock is freed.
-        assert.equal((await store.findRun(run.runId))?.status, 'success');
+        // The lock is freed next to the final write, not after it (scheduler-327): the record is
+        // written while the release still waits.
+        await testTool.until(async () => (await store.findRun(run.runId))?.status === 'success', {
+          timeoutMs: 5_000,
+        });
         // The release never confirms; the drain bounds it by closeTimeoutMs.
         draining = scheduler.drain();
         assert.equal((await run.finished).status, 'success');
@@ -211,7 +216,8 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
     test('[scheduler-t289] at least once: a run of a dead pod is taken over once and goes on from it', async () => {
       const store = await create();
       await store.update(deadRun('RecordsTakeoverScheduler', 'dead-1'));
-      ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 500 }).attach();
+      schedulers.attach('main', store);
+      ManualSchedulerProvider.create().scheduler({ heartbeatMs: 500 }).attach();
       scheduler.mount({ jobs: [RecordsTakeoverScheduler] });
       await scheduler.start();
       await testTool.until(
@@ -232,9 +238,8 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
       const store = await create();
       await store.update(deadRun('RecordsNightlyScheduler', 'dead-3'));
       const lines = logger.$testCapture();
-      const timing = ManualSchedulerProvider.create()
-        .scheduler({ store, heartbeatMs: 200 })
-        .attach();
+      schedulers.attach('main', store);
+      const timing = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 200 }).attach();
       scheduler.mount({ jobs: [RecordsNightlyScheduler] });
       await scheduler.start();
       timing.tick('RecordsNightlyScheduler', new Date('2026-11-27T03:00:00Z'));
@@ -257,9 +262,8 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
 
     test('[scheduler-t290] run-once: the latest missed time runs once at start, as that time; without planned runs nothing', async () => {
       const store = await create();
-      const fake = ManualSchedulerProvider.create()
-        .scheduler({ store, heartbeatMs: 1_000 })
-        .attach();
+      schedulers.attach('main', store);
+      const fake = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
       fake.missed = new Date('2026-11-12T06:00:00Z');
       scheduler.mount({ jobs: [RecordsMissedScheduler] });
       await scheduler.start();
@@ -275,9 +279,8 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
         startedAt: new Date('2026-11-10T06:00:00Z'),
         status: 'success',
       });
-      const again = ManualSchedulerProvider.create()
-        .scheduler({ store, heartbeatMs: 1_000 })
-        .attach();
+      schedulers.attach('main', store);
+      const again = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
       again.missed = new Date('2026-11-12T06:00:00Z');
       scheduler.mount({ jobs: [RecordsMissedScheduler] });
       await scheduler.start();
@@ -297,7 +300,8 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
     test('[scheduler-t291] a lazy job: a time due twice runs once, and only its claim imports the job', async () => {
       const lazy = lazyUnit();
       const store = await create();
-      const fake = ManualSchedulerProvider.create().scheduler({ store }).attach();
+      schedulers.attach('main', store);
+      const fake = ManualSchedulerProvider.create().attach();
       scheduler.lazy(lazy.fqn, { pattern: '0 3 * * *' });
       scheduler.mount({ jobs: [] });
       await scheduler.start();
@@ -324,9 +328,8 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
     test('[scheduler-t292] runTick: two ticks of a minute and its timer run the job once; a tick takes over a dead run', async () => {
       const store = await create();
       await store.update(deadRun('RecordsTakeoverScheduler', 'dead-2'));
-      const timing = ManualSchedulerProvider.create()
-        .scheduler({ store, heartbeatMs: 1_000 })
-        .attach();
+      schedulers.attach('main', store);
+      const timing = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
       timing.matcher = hourly;
       scheduler.mount({ jobs: [RecordsNightlyScheduler, RecordsTakeoverScheduler] });
       const first = await scheduler.runTick(new Date('2026-11-27T03:00:02Z'));
@@ -359,9 +362,8 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
 
     test('[scheduler-t295] two pods: a run of a job whose lock another pod holds is skipped; of two at once one runs', async () => {
       const store = await create();
-      const timing = ManualSchedulerProvider.create()
-        .scheduler({ store, heartbeatMs: 200 })
-        .attach();
+      schedulers.attach('main', store);
+      const timing = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 200 }).attach();
       scheduler.mount({ jobs: [RecordsLockedScheduler] });
       await scheduler.start();
       // The other pod runs the job: it holds the lock.
@@ -402,11 +404,10 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
     test('[scheduler-t296] a lost lock aborts the run with RunLeaseLostError; it ends failed', async () => {
       locks.$testReset();
       const clock = fakeLockClock(Date.parse('2026-11-07T05:00:00Z'));
-      locks.use(memoryLockStore({ clock }));
+      locks.attachMemory('main', { clock });
       const store = await create();
-      const timing = ManualSchedulerProvider.create()
-        .scheduler({ store, heartbeatMs: 100 })
-        .attach();
+      schedulers.attach('main', store);
+      const timing = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 100 }).attach();
       scheduler.mount({ jobs: [RecordsLockedScheduler] });
       await scheduler.start();
       gate();
@@ -426,9 +427,8 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
 
     test('[scheduler-t297] the lock is renewed every beat while the run runs and freed at its end', async () => {
       const store = await create();
-      const timing = ManualSchedulerProvider.create()
-        .scheduler({ store, heartbeatMs: 50 })
-        .attach();
+      schedulers.attach('main', store);
+      const timing = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 50 }).attach();
       scheduler.mount({ jobs: [RecordsLockedScheduler] });
       await scheduler.start();
       const open = gate();
@@ -451,24 +451,26 @@ export function sharedStoreScenarios(name: string, create: () => Promise<Schedul
     test('[scheduler-t298] a job that cannot overlap without a lock store is a developer error at start', async () => {
       locks.$testReset();
       const store = await create();
-      ManualSchedulerProvider.create().scheduler({ store }).attach();
+      schedulers.attach('main', store);
+      ManualSchedulerProvider.create().attach();
       scheduler.mount({ jobs: [RecordsLockedScheduler, RecordsOverlapScheduler] });
       const error = await testTool.rejectionOf(() => scheduler.start());
       testMatch.like(error, {
         code: 'leyyo.scheduler.overlap-without-lock-store',
         params: {
           jobs: ['RecordsLockedScheduler'],
-          fix: testMatch.text(/recordsLockStore\(.*cacheLockStore\(/s),
+          fix: testMatch.text(/LockRecords.*LockCache/s),
         },
       });
       schedulerTesting.reset();
       // Jobs that may overlap need no lock, and neither does the store in memory.
-      ManualSchedulerProvider.create().scheduler({ store }).attach();
+      schedulers.attach('main', store);
+      ManualSchedulerProvider.create().attach();
       scheduler.mount({ jobs: [RecordsOverlapScheduler] });
       await scheduler.start();
       await scheduler.drain();
       schedulerTesting.reset();
-      ManualSchedulerProvider.create().scheduler({}).attach();
+      ManualSchedulerProvider.create().attach();
       scheduler.mount({ jobs: [RecordsLockedScheduler] });
       await scheduler.start();
       assert.equal(locks.isConfigured, false);

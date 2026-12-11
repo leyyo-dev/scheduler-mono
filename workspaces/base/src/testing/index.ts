@@ -7,6 +7,7 @@ import {
 } from '../provider.ts';
 import type { RunRecord } from '../run.ts';
 import { scheduler, type TriggerOptions } from '../scheduler.ts';
+import { schedulers } from '../schedulers.ts';
 
 /** Runs jobs in tests, at once, without waiting for their pattern. */
 class SchedulerTesting {
@@ -15,9 +16,10 @@ class SchedulerTesting {
     return scheduler.trigger(job, options).finished;
   }
 
-  /** Forgets the jobs, the runs and the timing provider, so a test starts again. */
+  /** Forgets the jobs, the runs, the stores and the timing provider, so a test starts again. */
   reset(): void {
     scheduler.$testReset();
+    schedulers.$testReset();
     provider.$testClear('scheduler');
   }
 }

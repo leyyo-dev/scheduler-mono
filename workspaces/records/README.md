@@ -46,18 +46,22 @@ npm install @leyyo/scheduler @leyyo/scheduler-records @leyyo/record @leyyo/lock 
 ```
 
 ```ts
-import { locks } from '@leyyo/lock';
-import { recordsLockStore } from '@leyyo/lock-records';
+import { LockRecords } from '@leyyo/lock-records';
 import { CronerProvider } from '@leyyo/scheduler-croner';
-import { recordsSchedulerStore } from '@leyyo/scheduler-records';
+import { SchedulerRecords } from '@leyyo/scheduler-records';
 
-CronerProvider.create()
-  .scheduler({ store: recordsSchedulerStore({ store: 'main' }) }) // the record store, by name
-  .attach();
-// The jobs that cannot overlap hold a lock of @leyyo/lock; cacheLockStore of @leyyo/lock-cache
+SchedulerRecords.create().configure({ store: 'main' }).attach(); // the record store, by name
+CronerProvider.create().attach();
+// The jobs that cannot overlap hold a lock of @leyyo/lock; LockCache of @leyyo/lock-cache
 // (Redis) serves too.
-locks.use(recordsLockStore({ store: 'main' }));
+LockRecords.create().configure({ store: 'main' }).attach();
 ```
+
+`SchedulerRecords.create(name?)` names the store in `schedulers` (`main` by default, the one the
+scheduler reads); `configure({ store, clockRefreshMs?, shouldCreateCollections? })` once
+(`leyyo.scheduler.records.configured` on a second call), then `attach()`
+(`leyyo.scheduler.records.not-configured` without it, `leyyo.scheduler.name-taken` for a name
+attached before).
 
 The store keeps no overlap itself (`hasOverlapCheck: false`, lock-2, 2026-12-02): a run of a job
 that cannot overlap (every job without `canOverlap: true`) holds the lock
@@ -135,7 +139,7 @@ The two collections and their indexes are the schema step `records.scheduler.{st
   failing at the first run. The scheduler does not try such an opening again: a developer error
   (a mistake of the setup) fails the start at once, while other failures are tried again as
   `openRetry` says.
-- `recordsSchedulerStore({ shouldCreateCollections: true })` runs `store.applySchema()` (`ensure()`
+- `configure({ store, shouldCreateCollections: true })` runs `store.applySchema()` (`ensure()`
   of each collection) at every `open`, before the check, in any environment.
 
 Pods that start together may all create them: on PostgreSQL the second `CREATE TABLE IF NOT EXISTS`

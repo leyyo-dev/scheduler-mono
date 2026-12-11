@@ -16,7 +16,8 @@ import { SqlMysql } from '@leyyo/sql-mysql';
 import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
-import { recordsSchedulerStore, type RecordsSchedulerStore } from '@leyyo/scheduler-records';
+import type { RecordsSchedulerStore } from '@leyyo/scheduler-records';
+import { recordsSchedulerStore } from '../src/records-scheduler-store.ts';
 import { schemaRaceTest, sharedStoreScenarios } from './scenarios.ts';
 
 // The records store on real servers, each when its keys are set (the keys of the drivers'

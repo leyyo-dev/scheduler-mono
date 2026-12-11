@@ -46,7 +46,7 @@ export class NodeCronSetup extends SchedulerSetup<NodeCronProvider, NodeCronSetu
 
 /**
  * Times the jobs of `@leyyo/scheduler` in the process with node-cron:
- * `NodeCronProvider.create().nodeCron({ ... }).scheduler({ store }).attach()`. Patterns
+ * `NodeCronProvider.create().nodeCron({ ... }).scheduler({ maxConcurrency: 4 }).attach()`. Patterns
  * may have seconds (6 fields). `native` is node-cron itself; `tasks` holds the task of each job.
  */
 export class NodeCronProvider extends SchedulerProvider<NodeCron> {

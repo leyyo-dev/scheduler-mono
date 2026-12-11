@@ -19,7 +19,7 @@ import {
 /** The namespace of the collections: the tables are `{prefix}scheduler_runs` and `_controls`. */
 export const SCHEDULER_RECORDS_NAMESPACE = 'scheduler';
 
-/** Options of `recordsSchedulerStore`. */
+/** Options of the records store of the scheduler (`SchedulerRecords.configure`). */
 export interface RecordsSchedulerStoreOptions {
   /** The record store the records live in, by name; `main` when left out. */
   readonly store?: string;
@@ -430,10 +430,10 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
 }
 
 /**
- * A new store of the scheduler on the system records of a record store:
- * `CronerProvider.create().scheduler({ store: recordsSchedulerStore({ store: 'main' }) })`. The
- * schema step `records.scheduler.{store}` of `@leyyo/core` makes its collections (`leyyo run
- * core.schema`); in development and test the start does.
+ * A new store of the scheduler on the system records of a record store; the setup
+ * `SchedulerRecords` makes it, tests make it straight. The schema step `records.scheduler.{store}`
+ * of `@leyyo/core` makes its collections (`leyyo run core.schema`); in development and test the
+ * start does.
  * @throws {DeveloperError} `leyyo.record.invalid-name` for a configured table prefix that
  * makes a name too long (at the first use).
  */

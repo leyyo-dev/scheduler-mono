@@ -31,6 +31,7 @@ import {
   SchedulerHost,
   SCHEDULER_COMMAND_CHANNELS,
   scheduler,
+  schedulers,
   SkipReasonItems,
   type SchedulerContext,
 } from '@leyyo/scheduler';
@@ -214,7 +215,8 @@ describe('limits and the lifecycle', () => {
     });
     const startPod = async (): Promise<void> => {
       schedulerTesting.reset();
-      ManualSchedulerProvider.create().scheduler({ store }).attach();
+      schedulers.attach('main', store);
+      ManualSchedulerProvider.create().attach();
       scheduler.mount({ jobs: [WarmScheduler] });
       await scheduler.start();
       await testTool.settle(20);
@@ -302,7 +304,8 @@ describe('limits and the lifecycle', () => {
 
   test('[scheduler-t88] a timed out run keeps its place and its running record until its job returns', async () => {
     const store = memorySchedulerStore();
-    ManualSchedulerProvider.create().scheduler({ maxConcurrency: 1, store }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ maxConcurrency: 1 }).attach();
     lateRuns = 0;
     const first = scheduler.trigger(StubbornScheduler);
     await testTool.settle(60);

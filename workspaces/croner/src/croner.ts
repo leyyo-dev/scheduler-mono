@@ -30,7 +30,7 @@ export class CronerSetup extends SchedulerSetup<CronerProvider, CronerSetupOptio
 
 /**
  * Times the jobs of `@leyyo/scheduler` in the process with croner:
- * `CronerProvider.create().croner({ ... }).scheduler({ store }).attach()`. Patterns
+ * `CronerProvider.create().croner({ ... }).scheduler({ maxConcurrency: 4 }).attach()`. Patterns
  * may have seconds (6 fields). `native` holds the croner job of each job, by the job's identity.
  */
 export class CronerProvider extends SchedulerProvider<ReadonlyMap<string, Cron>> {

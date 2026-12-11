@@ -8,6 +8,7 @@ import {
   memorySchedulerStore,
   Scheduler,
   scheduler,
+  schedulers,
   type SchedulerContext,
 } from '@leyyo/scheduler';
 import { schedulerTesting } from '@leyyo/scheduler/testing';
@@ -48,9 +49,8 @@ afterEach(() => {
 
 describe('a tick without a matcher', () => {
   test('[scheduler-t254] runs the jobs whose pattern is the cron that fired; without it the tick is refused', async () => {
-    K8sCronJobProvider.create()
-      .scheduler({ store: memorySchedulerStore(), heartbeatMs: 1_000 })
-      .attach();
+    schedulers.attachMemory();
+    K8sCronJobProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [InvoiceScheduler] });
     await assert.rejects(
       scheduler.runTick(new Date('2026-11-27T00:00:00Z')),
@@ -170,7 +170,8 @@ describe('the one job mode', () => {
   test('[scheduler-t199] a store that cannot be reached fails the task, so the time is not lost silently', async () => {
     const store = memorySchedulerStore();
     store.claim = () => Promise.reject(new BadRequestError('down'));
-    K8sCronJobProvider.create().scheduler({ store }).attach();
+    schedulers.attach('main', store);
+    K8sCronJobProvider.create().attach();
     await assert.rejects(
       runJobTask.run(['InvoiceScheduler', '2026-11-13T00:00:00Z']),
       RunFailedError,

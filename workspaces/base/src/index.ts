@@ -55,6 +55,7 @@ export { schedulerMetrics, type SchedulerMetrics } from './metrics.ts';
 export { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
 export { plugs, type PlugFactory, type PlugKind, type PlugRef } from './plug.ts';
 export { SchedulerConfig } from './config/scheduler.config.ts';
+export { SchedulerMemoryConfig } from './config/scheduler-memory.config.ts';
 export {
   DEFAULT_SCHEDULER_OPEN_RETRY,
   SchedulerProvider,
@@ -86,6 +87,13 @@ export {
   type TriggeredRun,
   type TriggerOptions,
 } from './scheduler.ts';
+export {
+  SCHEDULER_DEFAULT_NAME,
+  schedulers,
+  type SchedulerAttachOptions,
+  type SchedulerMemoryOptions,
+  type Schedulers,
+} from './schedulers.ts';
 export { SkipReasonItems, type SkipReason } from './skip-reason.ts';
 export {
   DEFAULT_MAX_RUNS_PER_JOB,

@@ -8,7 +8,6 @@ import {
   compileHandler,
   config,
   container as globalContainer,
-  deployment,
   DeveloperError,
   developerWarnings,
   HookSet,
@@ -86,7 +85,8 @@ import { runIds } from './run-ids.ts';
 import type { RunStatus } from './run-status.ts';
 import type { RunTrigger } from './run-trigger.ts';
 import type { SkipReason } from './skip-reason.ts';
-import { memorySchedulerStore, type ClaimOutcome, type SchedulerStore } from './store.ts';
+import { schedulers } from './schedulers.ts';
+import type { ClaimOutcome, SchedulerStore } from './store.ts';
 
 /** Options of a manual run: `scheduler.trigger(InvoiceScheduler, { payload })`. */
 export interface TriggerOptions {
@@ -665,6 +665,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
   private readonly _preloads = new Map<string, StopWork>();
   private readonly _active = new Set<ActiveRun>();
   private readonly _closing = new Set<Promise<void>>();
+  /**
+   * The lock releases still going (`_release`): the drain waits for them, so the shutdown hooks
+   * that close the lock's store (a records store) come after them (scheduler-327).
+   */
+  private readonly _releasing = new Set<Promise<void>>();
   /** The run whose job is running in the current async context. */
   private readonly _ownRun = new AsyncLocalStorage<ActiveRun>();
   private readonly _hooks = new HookSet<SchedulerHook>('scheduler', '@leyyo/scheduler');
@@ -1008,7 +1013,11 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   drain(): Promise<void> {
-    if (this._ownRun.getStore() !== undefined) {
+    const own = this._ownRun.getStore();
+    // Only a run still going counts: an async context kept from a run that ended (a listener or
+    // a timer a job created, e.g. a signal handler a driver registers on its first use) must not
+    // turn a SIGTERM's drain into one that nobody waits for (scheduler-327).
+    if (own !== undefined && !own.isClosed && this._active.has(own)) {
       // Begun by a running job: it would wait for itself until shutdownWaitMs. The drain goes on
       // without the caller; it ends once the job returns, and a failure is logged.
       this._drain().catch((e: unknown) => {
@@ -1087,6 +1096,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
         ? undefined
         : this._waitPurge(this._purging, settings.closeTimeoutMs),
     ]);
+    // The locks of the runs freed in the background (runs that did not start) and those still on
+    // their way: each `_release` is bounded by `closeTimeoutMs` once the drain began, so the drain
+    // ends before the shutdown hooks close the lock's store, never after (scheduler-327).
+    await Promise.all([...this._releasing]);
     this._emit('drained', () => ({
       service: systemInfo.serviceName ?? '',
       pod: systemInfo.instance,
@@ -1373,6 +1386,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._clearPreloads();
     this._active.clear();
     this._closing.clear();
+    this._releasing.clear();
     this._settings = undefined;
     this._slots = undefined;
     this._opened = undefined;
@@ -1814,7 +1828,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
       const given = timing?.options;
       const loaded = config.isLoaded ? config.get(SchedulerConfig) : new SchedulerConfig();
       this._settings = {
-        store: timing?.store ?? memorySchedulerStore({ maxRunsPerJob: loaded.maxRunsPerJob }),
+        // The store `main` of `schedulers`; a memory one when none is attached.
+        store: schedulers.get(),
         extensions: timing?.extensions ?? [],
         maxConcurrency: given?.maxConcurrency ?? loaded.maxConcurrency,
         shutdownWaitMs: given?.shutdownWaitMs ?? loaded.shutdownWaitMs,
@@ -1911,19 +1926,6 @@ class SchedulerEngineImpl implements SchedulerEngine {
         store: settings.store.name,
         extensions: settings.extensions.map((e) => e.name),
       });
-      const environment = deployment.environment;
-      if (
-        settings.store.name === 'memory' &&
-        environment !== 'development' &&
-        environment !== 'test'
-      ) {
-        // scheduler-315: every pod keeps its own runs, so every pod runs every job.
-        log.warn('the scheduler runs on the memory store outside development and test', {
-          environment,
-          hint: 'A memory store is not shared by the pods and is lost on a restart: every pod runs every job (the nightly job once per pod), and the history and the locks of a run are gone with the pod.',
-          fix: 'Attach a durable store: .scheduler({ store }) of the provider, e.g. the records store of @leyyo/scheduler-records.',
-        });
-      }
     })();
     this._opened = opening;
     opening.catch(() => {
@@ -2053,20 +2055,29 @@ class SchedulerEngineImpl implements SchedulerEngine {
     }
     const settings = this._getSettings();
     const signal = this._openAbort.signal;
-    const opening = retryTool.run(() => Promise.resolve().then(() => settings.store.open()), {
-      ...settings.openRetry,
-      // A mistake of the setup (a missing collection, a store not attached) never heals by waiting.
-      isRetryable: (e) => !(e instanceof DeveloperError),
-      // After a drain began: one try, without waits (an aborted signal would throw its reason).
-      ...(signal.aborted ? { times: 0 } : { signal }),
-      onRetry: ({ attempt, error, delayMs }) => {
-        log.warn('the scheduler store did not open; trying again', error, {
-          store: settings.store.name,
-          attempt,
-          delayMs,
-        });
+    const opening = retryTool.run(
+      () =>
+        Promise.resolve().then(() => {
+          // A memory store: a developer warning in development and test, refused elsewhere
+          // without a reason (scheduler-315: every pod would run every job).
+          schedulers.open();
+          return settings.store.open();
+        }),
+      {
+        ...settings.openRetry,
+        // A mistake of the setup (a missing collection, a store not attached) never heals by waiting.
+        isRetryable: (e) => !(e instanceof DeveloperError),
+        // After a drain began: one try, without waits (an aborted signal would throw its reason).
+        ...(signal.aborted ? { times: 0 } : { signal }),
+        onRetry: ({ attempt, error, delayMs }) => {
+          log.warn('the scheduler store did not open; trying again', error, {
+            store: settings.store.name,
+            attempt,
+            delayMs,
+          });
+        },
       },
-    });
+    );
     this._storeOpened = opening;
     opening.catch(() => {
       if (this._storeOpened === opening) {
@@ -2628,7 +2639,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
           jobs: jobs.map((j) => j.id),
           store: store.name,
           hint: 'A run whose pod died is taken over by another pod, which sees it only in a store the pods share; the store in memory dies with its pod.',
-          fix: 'Plug in a shared store (recordsSchedulerStore of @leyyo/scheduler-records) in the setup of the scheduler, or leave delivery out for at most once.',
+          fix: "Attach a shared store in the setup: SchedulerRecords.create().configure({ store: 'main' }).attach() of @leyyo/scheduler-records; or leave delivery out for at most once.",
         },
       );
     }
@@ -2656,7 +2667,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         jobs: jobs.map((j) => j.id),
         store: store.name,
         hint: `The store ${store.name} keeps no overlap itself: a run of a job that cannot overlap holds the lock scheduler:running:<job> of @leyyo/lock, in the lock store the application attaches.`,
-        fix: "Attach one in the setup, before the scheduler starts: import { locks } from '@leyyo/lock'; then locks.use(recordsLockStore({ store: 'main' })) of @leyyo/lock-records (a record store, the one of the scheduler's records does), or locks.use(cacheLockStore('main')) of @leyyo/lock-cache (Redis). Or let the jobs overlap: @Scheduler({ canOverlap: true }).",
+        fix: "Attach one in the setup, before the scheduler starts: import { locks } from '@leyyo/lock'; then LockRecords.create().configure({ store: 'main' }).attach() of @leyyo/lock-records (a record store, the one of the scheduler's records does), or LockCache.create().configure({ cache: 'main' }).attach() of @leyyo/lock-cache (Redis). Or let the jobs overlap: @Scheduler({ canOverlap: true }).",
       },
     );
   }
@@ -2684,7 +2695,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
           jobs: ids,
           store: store.name,
           hint: 'A missed time is one of the pattern after the newest planned run of the job; only a store the pods share, and that keeps it (lastScheduled), knows it after a restart.',
-          fix: 'Plug in a shared store (recordsSchedulerStore of @leyyo/scheduler-records) in the setup of the scheduler, or leave misfirePolicy out to skip missed times.',
+          fix: "Attach a shared store in the setup: SchedulerRecords.create().configure({ store: 'main' }).attach() of @leyyo/scheduler-records; or leave misfirePolicy out to skip missed times.",
         },
       );
     }
@@ -3218,15 +3229,21 @@ class SchedulerEngineImpl implements SchedulerEngine {
     this._finished(run.record);
   }
 
-  /** Persists the outcome and runs the bounded cleanup steps for this run. */
+  /**
+   * Persists the outcome and runs the bounded cleanup steps for this run. The lock of the run is
+   * freed first, next to the final write and not after it (scheduler-327): the job has returned,
+   * so the lock keeps nothing apart any more, and a final write that is tried again for half a
+   * minute must not keep it held until the shutdown closes its store (then it stays held for its
+   * lease, and every pod skips the job's times as `overlap`). The overlap of the next run is the
+   * lock's alone on such a store (`hasOverlapCheck: false`), so a record still `running` for the
+   * milliseconds of its write lets nothing run twice.
+   */
   private async _finishRecording(run: ActiveRun): Promise<void> {
+    const releasing = run.lease === undefined ? undefined : this._release(run.lease);
     await this._writeFinal(run);
     clearInterval(run.heartbeat);
     delete run.heartbeat;
-    await Promise.all([
-      run.lease === undefined ? undefined : this._release(run.lease),
-      this._purge(),
-    ]);
+    await Promise.all([releasing, this._purge()]);
   }
 
   /** The type and size of a result, for the log: never its values. */
@@ -3321,7 +3338,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
    * The lock `scheduler:running:<job>` of a run of a job that cannot overlap, or `undefined` when
    * another run of the job holds it. Its lease lasts three beats, as a heartbeat counts a run as
    * stuck after three; a takeover waits one beat for the lock of the dead run to run out.
-   * @throws {DeveloperError} `leyyo.lock.no-store` of `@leyyo/lock` when no lock store is attached.
+   * @throws {DeveloperError} `leyyo.lock.memory-refused` of `@leyyo/lock` when no lock store is
+   * attached outside `development` and `test` (a memory `main` is refused there without a reason).
    */
   private async _lockOf(job: MountedJob, isTakeover: boolean): Promise<Lease | undefined> {
     const heartbeatMs = this._getSettings().heartbeatMs;
@@ -3371,6 +3389,19 @@ class SchedulerEngineImpl implements SchedulerEngine {
    * then on it is bounded by `closeTimeoutMs` (a lock left behind runs out by its lease).
    */
   private async _release(lease: Lease): Promise<void> {
+    const releasing = this._releaseWithin(lease).finally(() => {
+      this._releasing.delete(releasing);
+    });
+    this._releasing.add(releasing);
+    await releasing;
+  }
+
+  /**
+   * The release of `_release`. The call to the lock store is counted as pending work of core
+   * (`backgroundWork.defer`) also when the bound of the drain gave up on it, so the stop waits
+   * for it (within its share of the stop) before the shutdown hooks close the store.
+   */
+  private async _releaseWithin(lease: Lease): Promise<void> {
     const releasing = Promise.resolve()
       .then(() => locks.release(lease))
       .catch((e: unknown) => {
@@ -3378,6 +3409,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
           lock: lease.key,
         });
       });
+    backgroundWork.defer(releasing);
     const { closeTimeoutMs } = this._getSettings();
     if (await this._outlastsDrain(releasing, closeTimeoutMs)) {
       log.warn('a close step timed out', {

@@ -29,33 +29,38 @@ Stability: stable — follows semantic versioning from 1.0.
 The scheduler base of the Leyyo platform for Node.js. A job is a class with `@Scheduler` that
 extends `BaseScheduler`; a timing provider (`@leyyo/scheduler-croner`, `@leyyo/scheduler-node-cron`)
 says when it is due. Each run is claimed in the store, runs in its own `cron` context, is recorded
-and sent to the hooks. Without a plugged-in store the runs are kept in memory: that store is for
-one pod and for tests. Each pod keeps its own runs and loses them on restart, and it keeps at most
-`SCHEDULER_MAX_RUNS_PER_JOB` runs per job (100; `memorySchedulerStore({ maxRunsPerJob })` when
-given in code), dropping the oldest ended ones first, never a running one (scheduler-t261). Services with more
-pods plug in a shared store (`@leyyo/scheduler-records`, on any record store). Outside
-`development` and `test` the memory store is warned about once at the start (`the scheduler runs on
-the memory store outside development and test`, scheduler-t347): there every pod would run every job.
+and sent to the hooks. The scheduler reads the store `main` of `schedulers`; a setup of a store
+package attaches it (`SchedulerRecords.create().configure({ store: 'main' }).attach()` of
+`@leyyo/scheduler-records`, on any record store), which services with more pods need. Without one
+the runs are kept in memory (`schedulers.attachMemory()` makes it by hand): that store is for one
+pod and for tests. Each pod keeps its own runs and loses them on restart, and it keeps at most
+`SCHEDULER_MAX_RUNS_PER_JOB` runs per job (100; `schedulers.attachMemory('main', { maxRunsPerJob })`
+when given in code), dropping the oldest ended ones first, never a running one (scheduler-t261).
+The memory store is a developer warning in `development` and `test` (`leyyo.scheduler.memory`) and
+refused at the start elsewhere (`leyyo.scheduler.memory-refused`, scheduler-t347), since there every
+pod would run every job, unless a reason is given:
+`schedulers.attachMemory('main', { memory: { reason: 'a single pod' } })` or
+`SCHEDULER_MEMORY_REASON`.
 
 A job does not overlap unless it says `canOverlap: true`. The memory store keeps that itself; on
 a store that does not (`hasOverlapCheck: false` of `SchedulerStore`, `@leyyo/scheduler-records`),
 a run of such a job holds the lock `scheduler:running:<job>` of `@leyyo/lock` (lock-2,
 2026-12-02): taken right after the claim of the run's id, renewed every beat (a lease of three
-beats), freed once the run's record is final. A run that does not get it is recorded `skipped`
+beats), freed as soon as the job returns, next to the write of the run's final record (not after
+it, so a stop never closes the lock's store before the lock is freed; the drain waits for the
+release). A run that does not get it is recorded `skipped`
 (`overlap`); a run whose lock is lost (a renewal found another holder, or the lease ran out) gets
 its `ctx.signal` aborted with `RunLeaseLostError` and ends `failed`. So the application attaches
 a lock store, once, in its setup:
 
 ```ts
-import { locks } from '@leyyo/lock';
-import { recordsLockStore } from '@leyyo/lock-records';
+import { LockRecords } from '@leyyo/lock-records';
 
-locks.use(recordsLockStore({ store: 'main' })); // or cacheLockStore('main') of @leyyo/lock-cache
+LockRecords.create().configure({ store: 'main' }).attach(); // or LockCache of @leyyo/lock-cache
 ```
 
 Without one, a job that cannot overlap on such a store fails the start
-(`leyyo.scheduler.overlap-without-lock-store`, the fix names `recordsLockStore` and
-`cacheLockStore`). A store written outside Leyyo that leaves `hasOverlapCheck` out keeps the
+(`leyyo.scheduler.overlap-without-lock-store`, the fix names `LockRecords` and `LockCache`). A store written outside Leyyo that leaves `hasOverlapCheck` out keeps the
 overlap in its `claim`, as before, and needs no lock store.
 
 ```ts

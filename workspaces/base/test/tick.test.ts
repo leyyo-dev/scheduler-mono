@@ -15,6 +15,7 @@ import {
   memorySchedulerStore,
   Scheduler,
   scheduler,
+  schedulers,
   SchedulerHost,
   type RunRecord,
   type SchedulerContext,
@@ -94,7 +95,8 @@ const hourly = (pattern: string, timezone: string, at: Date): boolean => {
 };
 
 const attach = (store: SchedulerStore = podStore()): ManualSchedulerProvider => {
-  const timing = ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+  schedulers.attach('main', store);
+  const timing = ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
   timing.matcher = hourly;
   return timing;
 };
@@ -205,7 +207,7 @@ describe('a tick of a platform cron', () => {
       release: () => Promise.resolve(true),
       holder: () => Promise.resolve(undefined),
     };
-    locks.use(lockStore);
+    locks.attach('main', lockStore);
     attach(store);
     scheduler.mount({ jobs: [NightlyScheduler] });
     let mono = performance.now();
@@ -268,17 +270,20 @@ describe('a tick of a platform cron', () => {
   test('[scheduler-t304] a tick opens the store only, never the extensions', async () => {
     const events: string[] = [];
     const store = podStore();
+    schedulers.attach(
+      'main',
+      new Proxy(store, {
+        get: (target, key: keyof SchedulerStore) =>
+          key === 'open'
+            ? () => {
+                events.push('store');
+                return target.open();
+              }
+            : (Reflect.get(target, key) as unknown),
+      }),
+    );
     const timing = ManualSchedulerProvider.create()
       .scheduler({
-        store: new Proxy(store, {
-          get: (target, key: keyof SchedulerStore) =>
-            key === 'open'
-              ? () => {
-                  events.push('store');
-                  return target.open();
-                }
-              : (Reflect.get(target, key) as unknown),
-        }),
         heartbeatMs: 1_000,
         extensions: [
           {
@@ -386,6 +391,60 @@ describe('a tick of a platform cron', () => {
     testMatch.same(reads.filter((j) => j === 'TakeoverScheduler').length, 2);
     testMatch.same(ran, ['Takeover:takeover']);
   });
+
+  test('[scheduler-t351] the lock of a run is freed while its final record is still being written', async () => {
+    // A store without an overlap check, whose final write hangs: a stop at that moment closes it.
+    let finish: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const events: string[] = [];
+    const base = podStore();
+    const store = new Proxy(base, {
+      get: (target, key: keyof SchedulerStore) => {
+        if (key === 'hasOverlapCheck') {
+          return false;
+        }
+        if (key === 'update') {
+          return async (record: RunRecord) => {
+            if (record.status === 'success') {
+              events.push('final-write');
+              await held;
+            }
+            return target.update(record);
+          };
+        }
+        return Reflect.get(target, key) as unknown;
+      },
+    });
+    const lockStore: LockStore = {
+      name: 'test',
+      open: () => Promise.resolve(),
+      acquire: () => Promise.resolve(1),
+      renew: () => Promise.resolve(true),
+      release: () => {
+        events.push('release');
+        return Promise.resolve(true);
+      },
+      holder: () => Promise.resolve(undefined),
+    };
+    locks.attach('main', lockStore);
+    onTestFinished(() => {
+      locks.$testReset();
+    });
+    attach(store);
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    const ticking = scheduler.runTick(AT_3_UTC);
+    await testTool.settle(50);
+    // Freed while the final write still hangs, not after it.
+    testMatch.same([...events].sort(), ['final-write', 'release']);
+    finish();
+    const result = await ticking;
+    testMatch.same(
+      result.records.map((record) => record.status),
+      ['success'],
+    );
+  });
 });
 
 let sequence = 0;
@@ -489,7 +548,8 @@ describe('the scheduled entry point and the background work', () => {
             }
           : (Reflect.get(target, key) as unknown),
     });
-    ManualSchedulerProvider.create().scheduler({ store: slow, heartbeatMs: 30 }).attach();
+    schedulers.attach('main', slow);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 30 }).attach();
     scheduler.mount({ jobs: [TakeoverScheduler] });
     await scheduler.start();
     await testTool.until(() => lists > 0);
@@ -520,7 +580,8 @@ describe('the scheduled entry point and the background work', () => {
             }
           : (Reflect.get(target, key) as unknown),
     });
-    ManualSchedulerProvider.create().scheduler({ store: slow, heartbeatMs: 30 }).attach();
+    schedulers.attach('main', slow);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 30 }).attach();
     let finish: () => void = () => undefined;
     const busy = new Promise<void>((resolve) => {
       finish = resolve;

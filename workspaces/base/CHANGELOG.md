@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.62 (2026-12-11)
+
+scheduler: stores on the store convention
+
 ## 2.0.61 (2026-12-10)
 
 scheduler: warn about the memory store outside development and test (scheduler-315)

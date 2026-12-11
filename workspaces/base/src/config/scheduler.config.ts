@@ -60,7 +60,7 @@ export class SchedulerConfig {
   /**
    * `SCHEDULER_MAX_RUNS_PER_JOB`: the most runs the default memory store keeps per job, besides
    * the age (30 days); 100. The oldest ended runs go first, never a running one. Also applies while
-   * a hook keeps the history. A store given in code (`.scheduler({ store })`) takes its own.
+   * a hook keeps the history. A store attached to `schedulers` takes its own.
    */
   @Field('leyyo.core.Integer')
   maxRunsPerJob = 100;

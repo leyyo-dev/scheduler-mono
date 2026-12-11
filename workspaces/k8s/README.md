@@ -44,11 +44,10 @@ store and exits. Heavy jobs leave the API pods; overlap and missed times are lar
 
 ```ts
 import { K8sCronJobProvider } from '@leyyo/scheduler-k8s';
-import { recordsSchedulerStore } from '@leyyo/scheduler-records';
+import { SchedulerRecords } from '@leyyo/scheduler-records';
 
-K8sCronJobProvider.create()
-  .scheduler({ store: recordsSchedulerStore({ store: 'main' }) })
-  .attach();
+SchedulerRecords.create().configure({ store: 'main' }).attach(); // the runs, on the record store main
+K8sCronJobProvider.create().attach();
 ```
 
 - The provider times nothing; the API pods still take manual triggers and the remote control.

@@ -36,9 +36,10 @@ export interface RunPage {
 }
 
 /**
- * Where the runs and the controls of the jobs are kept. Without a plugged-in store the scheduler
- * keeps them in memory (`memorySchedulerStore()`); a shared store (`@leyyo/scheduler-records`) gives
- * one run per scheduled time across pods and a shared history.
+ * Where the runs and the controls of the jobs are kept. The scheduler reads the store `main` of
+ * `schedulers`; without one it keeps them in memory (`schedulers.attachMemory()`). A shared store
+ * (`SchedulerRecords` of `@leyyo/scheduler-records`) gives one run per scheduled time across pods
+ * and a shared history.
  */
 export interface SchedulerStore {
   /** For logs: `memory`, `sql:billing`. */
@@ -53,7 +54,7 @@ export interface SchedulerStore {
    * Whether `claim` keeps a job that cannot overlap from running twice itself (`canOverlap` of
    * `ClaimOptions`); a store that leaves it out does, as the contract always asked. `false`: the
    * scheduler holds the lock `scheduler:running:<job>` of `@leyyo/lock` for such a run instead
-   * (the lock store the application attaches, `locks.use(...)`), and passes `canOverlap: true`.
+   * (the lock store the application attaches, `locks.attach(...)` or a setup such as `LockRecords`), and passes `canOverlap: true`.
    * `true` for the memory store; `false` for `@leyyo/scheduler-records`.
    */
   readonly hasOverlapCheck?: boolean;
@@ -361,7 +362,7 @@ export function memorySchedulerStore(options: MemorySchedulerStoreOptions = {}):
         option: 'maxRunsPerJob',
         value: maxRunsPerJob,
         hint: 'maxRunsPerJob is the count of runs the memory store keeps per job; zero, negative and fractional values have no meaning.',
-        fix: 'memorySchedulerStore({ maxRunsPerJob: 100 }), or leave it out for the default.',
+        fix: "schedulers.attachMemory('main', { maxRunsPerJob: 100 }), or leave it out for the default.",
       },
     );
   }

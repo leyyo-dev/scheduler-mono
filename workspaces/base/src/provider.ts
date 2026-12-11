@@ -1,16 +1,15 @@
 import { DeveloperError, provider, Provider, ProviderSetup } from '@leyyo/core';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
 import type { SchedulerExtension } from './extension.ts';
-import type { SchedulerStore } from './store.ts';
 
 /**
- * Leyyo options of every timing provider (`.scheduler(...)`). `maxConcurrency`, `shutdownWaitMs`,
+ * Leyyo options of every timing provider (`.scheduler(...)`). The store of the runs is not one of
+ * them: it is attached to `schedulers` (`SchedulerRecords.create().configure({ store: 'main' })
+ * .attach()` of `@leyyo/scheduler-records`; in memory when none is). `maxConcurrency`, `shutdownWaitMs`,
  * `closeTimeoutMs`, `openTimeoutMs` and `heartbeatMs` given here win over `SchedulerConfig` (`SCHEDULER_*`); left
  * out, the scheduler takes them from there.
  */
 export interface SchedulerOptions {
-  /** Where runs and controls are kept; in memory by default (one process, lost on restart). */
-  readonly store?: SchedulerStore;
   /** What works with the scheduler from outside: commands from a broker, HTTP endpoints. */
   readonly extensions?: readonly SchedulerExtension[];
   /** The most runs of the process at once; a due run waits for a place. No limit by default. */
@@ -98,7 +97,6 @@ const isPositiveInteger = (value: number | undefined, max: number): boolean =>
  */
 export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
   readonly area = 'scheduler';
-  readonly store: SchedulerStore | undefined;
   readonly extensions: readonly SchedulerExtension[];
   readonly maxConcurrency: number | undefined;
   readonly shutdownWaitMs: number;
@@ -160,7 +158,6 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
       );
     }
     this.options = options;
-    this.store = options.store;
     this.extensions = options.extensions ?? [];
     this.maxConcurrency = options.maxConcurrency;
     this.shutdownWaitMs = options.shutdownWaitMs ?? 30_000;

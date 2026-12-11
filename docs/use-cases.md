@@ -16,7 +16,7 @@ to the team. The usual ways out are a hand-written lock, or moving the job to a 
 job (`@nestjs/bullmq`), which runs once per time but turns a scheduled method into a queue, a
 producer and a processor.
 
-**What Leyyo offers.** A job stays a class with `@Scheduler`. Plugging in a store makes each
+**What Leyyo offers.** A job stays a class with `@Scheduler`. Attaching a store makes each
 scheduled time run once, whichever pod sees it first:
 
 ```ts
@@ -25,9 +25,8 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
   override async run(ctx: SchedulerContext): Promise<{ sent: number }> { ... }
 }
 
-CronerProvider.create()
-  .scheduler({ store: recordsSchedulerStore({ store: 'billing' }) }) // a record store, by name
-  .attach();
+SchedulerRecords.create().configure({ store: 'billing' }).attach(); // a record store, by name
+CronerProvider.create().attach();
 ```
 
 **What it brings.**
@@ -333,9 +332,8 @@ image with `LEYYO_TASK=scheduler.run-job` and the job's FQN; the application sta
 serving, runs the job through `scheduler.runDue(job, scheduledAt)`, records it and exits:
 
 ```ts
-K8sCronJobProvider.create()
-  .scheduler({ store: recordsSchedulerStore({ store: 'main' }) })
-  .attach();
+SchedulerRecords.create().configure({ store: 'main' }).attach();
+K8sCronJobProvider.create().attach();
 ```
 
 **What it brings.**

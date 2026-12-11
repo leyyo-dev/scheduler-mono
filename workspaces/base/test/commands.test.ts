@@ -1,7 +1,7 @@
 import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { generateKeyPairSync } from 'node:crypto';
-import { config, hubSigning, logger, systemInfo } from '@leyyo/core';
+import { config, developerWarnings, hubSigning, logger, systemInfo } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseScheduler,
@@ -13,6 +13,7 @@ import {
   RunNotFoundError,
   Scheduler,
   scheduler,
+  schedulers,
   SCHEDULER_COMMAND_CHANNELS,
   SCHEDULER_TARGETED_CHANNELS,
   type JobControlChanged,
@@ -423,7 +424,8 @@ describe('commands from a transport', () => {
     unstate();
     const lines = logger.$testCapture();
     try {
-      config.load({ sources: [testTool.source({}, 'env')] });
+      // The memory store of the scheduler needs a reason outside development and test.
+      config.load({ sources: [testTool.source({ SCHEDULER_MEMORY_REASON: 'a test' }, 'env')] });
       const transport = new FakeTransport();
       scheduler.hook(transport);
       await start();
@@ -451,7 +453,9 @@ describe('commands from a transport', () => {
   test('[scheduler-t283] in production an extension that takes commands is named at start; staging and a local run take commands again', async () => {
     const lines = logger.$testCapture();
     const startWith = async (values: Record<string, string>): Promise<boolean> => {
-      config.load({ sources: [testTool.source(values, 'env')] });
+      config.load({
+        sources: [testTool.source({ ...values, SCHEDULER_MEMORY_REASON: 'a test' }, 'env')],
+      });
       ManualSchedulerProvider.create()
         .scheduler({
           heartbeatMs: 1_000,
@@ -473,7 +477,11 @@ describe('commands from a transport', () => {
       assert.equal(await startWith({ DEPLOY_ENV: 'production' }), false);
       assert.equal(lines.filter((l) => l.message === REFUSED_AT_START).length, 1);
       // An extension that takes no commands (the HTTP routes check their callers) says nothing.
-      config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' }, 'env')] });
+      config.load({
+        sources: [
+          testTool.source({ DEPLOY_ENV: 'production', SCHEDULER_MEMORY_REASON: 'a test' }, 'env'),
+        ],
+      });
       ManualSchedulerProvider.create()
         .scheduler({ extensions: [{ name: 'routes', open: () => Promise.resolve() }] })
         .attach();
@@ -586,7 +594,8 @@ describe('timed changes', () => {
     };
     const changed: JobControlChanged[] = [];
     scheduler.hook({ controlChanged: (e) => void changed.push(e) });
-    ManualSchedulerProvider.create().scheduler({ store, heartbeatMs: 1_000 }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
     scheduler.mount({ jobs: [NightlyScheduler] });
     await scheduler.start();
     await scheduler.commands.schedule('NightlyScheduler', {
@@ -668,33 +677,71 @@ describe('the remote switch and the code', () => {
 });
 
 describe('memory store outside development and test', () => {
-  test('[scheduler-t347] the memory store is warned about at the start outside development and test', async () => {
-    const lines = logger.$testCapture();
-    const WARNING = 'the scheduler runs on the memory store outside development and test';
-    const startIn = async (environment: string): Promise<void> => {
-      config.load({ sources: [testTool.source({ DEPLOY_ENV: environment }, 'env')] });
-      ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
-      scheduler.mount({ jobs: [NightlyScheduler] });
-      await scheduler.start();
-      schedulerTesting.reset();
-      config.$testReset();
+  test('[scheduler-t347] the memory store is a developer warning in development and test, refused elsewhere without a reason', async () => {
+    const startIn = async (
+      environment: string,
+      env: Record<string, string> = {},
+      reason?: string,
+    ): Promise<void> => {
+      config.load({ sources: [testTool.source({ DEPLOY_ENV: environment, ...env }, 'env')] });
+      try {
+        schedulers.attachMemory('main', reason === undefined ? {} : { memory: { reason } });
+        ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+        scheduler.mount({ jobs: [NightlyScheduler] });
+        await scheduler.start();
+      } finally {
+        schedulerTesting.reset();
+        config.$testReset();
+      }
     };
+    const warned = vi.spyOn(developerWarnings, 'warn');
     try {
       await startIn('development');
       await startIn('test');
-      assert.equal(lines.filter((l) => l.message === WARNING).length, 0);
-      await startIn('staging');
-      await startIn('production');
       testMatch.same(
-        lines.filter((l) => l.message === WARNING).map((l) => [l.level, l.fields?.['environment']]),
+        warned.mock.calls.map((c) => c[0]).filter((k) => k.startsWith('leyyo.scheduler.memory')),
+        ['leyyo.scheduler.memory', 'leyyo.scheduler.memory'],
+      );
+      for (const environment of ['staging', 'production']) {
+        await assert.rejects(
+          startIn(environment),
+          testMatch.error({ code: 'leyyo.scheduler.memory-refused' }),
+        );
+      }
+      warned.mockClear();
+      await startIn('production', {}, 'a single pod');
+      await startIn('staging', { SCHEDULER_MEMORY_REASON: 'a preview deploy' });
+      testMatch.same(
+        warned.mock.calls.map((c) => [c[0], c[2]?.['reason']]),
         [
-          ['warn', 'staging'],
-          ['warn', 'production'],
+          ['leyyo.scheduler.memory.exception', 'a single pod'],
+          ['leyyo.scheduler.memory.exception', 'a preview deploy'],
         ],
       );
     } finally {
-      logger.$testReset();
+      warned.mockRestore();
       config.$testReset();
     }
+  });
+
+  test('[scheduler-t350] schedulers keep their stores by name: main by default, a memory main when none, a taken name refused', () => {
+    const memory = schedulers.get();
+    assert.equal(memory.name, 'memory');
+    assert.equal(schedulers.get(), memory);
+    testMatch.same(schedulers.names, ['main']);
+    assert.throws(
+      () => schedulers.attachMemory(),
+      testMatch.error({ code: 'leyyo.scheduler.name-taken' }),
+    );
+    assert.throws(
+      () => schedulers.get('audit'),
+      testMatch.error({ code: 'leyyo.scheduler.unknown-store' }),
+    );
+    assert.throws(
+      () => schedulers.attachMemory('Audit'),
+      testMatch.error({ code: 'leyyo.scheduler.invalid-name' }),
+    );
+    const audit = schedulers.attach('audit', memorySchedulerStore());
+    assert.equal(schedulers.find('audit'), audit);
   });
 });

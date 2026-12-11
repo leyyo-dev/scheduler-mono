@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.24 (2026-12-11)
+
+scheduler: stores on the store convention
+
 ## 2.0.23 (2026-12-10)
 
 Scheduler: bounded cleanup and final writes, awaited node-cron tasks, a monotonic start window

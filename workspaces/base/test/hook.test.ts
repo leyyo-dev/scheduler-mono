@@ -7,6 +7,7 @@ import {
   memorySchedulerStore,
   Scheduler,
   scheduler,
+  schedulers,
   type JobControlChanged,
   type RunRecord,
   type SchedulerAnnounced,
@@ -184,7 +185,8 @@ describe('events', () => {
       purged++;
       return Promise.resolve(0);
     };
-    ManualSchedulerProvider.create().scheduler({ store }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().attach();
     scheduler.hook({}, { keepsHistory: true });
     await schedulerTesting.run(HourlyScheduler);
     assert.equal(purged, 0);
@@ -197,7 +199,8 @@ describe('events', () => {
       befores.push(before.getTime());
       return Promise.resolve(0);
     };
-    ManualSchedulerProvider.create().scheduler({ store }).attach();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().attach();
     const startedAt = Date.now();
     await schedulerTesting.run(HourlyScheduler);
     await schedulerTesting.run(HourlyScheduler);

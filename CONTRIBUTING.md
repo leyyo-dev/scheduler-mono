@@ -16,7 +16,7 @@ planned. The developer tools (version, commit, publish, banner) come from the gl
   dependency.
 - `@leyyo/lock` (leyyo/lock-mono, from the registry) is a peer dependency of `@leyyo/scheduler`
   (lock-2, 2026-12-02): a job that cannot overlap holds `scheduler:running:<job>` on a store
-  without an overlap check of its own; the tests take `memoryLockStore` of `@leyyo/lock-testing`.
+  without an overlap check of its own; the tests attach a memory lock store (`locks.attachMemory()`).
 - The timing is the `scheduler` area of providers (`prv`); the library of a provider is installed
   by that provider only and re-exported from it (croner from `@leyyo/scheduler-croner`).
 - A plug builds on the base package of its kind, never on a driver: `@leyyo/entity`,

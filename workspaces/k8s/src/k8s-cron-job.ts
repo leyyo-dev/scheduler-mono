@@ -52,7 +52,8 @@ const PART = /^(\*|\?|[0-9A-Za-z]+(?:-[0-9A-Za-z]+)?)(?:\/([0-9]+))?$/;
  * five fields or a descriptor (`@daily`), no seconds.
  *
  * ```ts
- * K8sCronJobProvider.create().scheduler({ store: recordsSchedulerStore({ store: 'main' }) }).attach();
+ * SchedulerRecords.create().configure({ store: 'main' }).attach(); // the shared store of the runs
+ * K8sCronJobProvider.create().attach();
  * ```
  */
 export class K8sCronJobProvider extends SchedulerProvider<undefined> {

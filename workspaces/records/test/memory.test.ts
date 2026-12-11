@@ -1,16 +1,17 @@
-import { beforeAll, beforeEach, describe, test, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { recordStores, type RecordStore } from '@leyyo/record';
 import { MemoryRecordStore } from '@leyyo/record/testing';
-import type { RunRecord } from '@leyyo/scheduler';
+import { schedulers, type RunRecord } from '@leyyo/scheduler';
 import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
 import {
-  recordsSchedulerStore,
+  SchedulerRecords,
   type RecordsSchedulerStore,
   type RecordsSchedulerStoreOptions,
 } from '@leyyo/scheduler-records';
+import { recordsSchedulerStore } from '../src/records-scheduler-store.ts';
 import { schemaRaceTest, sharedStoreScenarios } from './scenarios.ts';
 
 let count = 0;
@@ -253,6 +254,36 @@ describe('the records scheduler store, closing a dead run', () => {
       status: 'running',
       heartbeatAt: new Date('2026-11-07T03:00:10.000Z'),
     });
+  });
+});
+
+describe('SchedulerRecords', () => {
+  test('[scheduler-t348] attaches the records store as main of schedulers, once per name', async () => {
+    onTestFinished(() => {
+      schedulers.$testReset();
+    });
+    const entity = await memoryRecordStore();
+    const store = SchedulerRecords.create().configure({ store: entity.name }).attach();
+    assert.equal(schedulers.get(), store);
+    assert.equal(store.name, `records:${entity.name}`);
+    assert.equal(store.isShared, true);
+    assert.throws(
+      () => SchedulerRecords.create().configure({ store: entity.name }).attach(),
+      testMatch.error({ code: 'leyyo.scheduler.name-taken' }),
+    );
+  });
+
+  test('[scheduler-t349] configure twice and attach without configure are developer errors', () => {
+    assert.throws(
+      () =>
+        SchedulerRecords.create('twice').configure({ store: 'main' }).configure({ store: 'main' }),
+      testMatch.error({ code: 'leyyo.scheduler.records.configured' }),
+    );
+    assert.throws(
+      () => SchedulerRecords.create('none').attach(),
+      testMatch.error({ code: 'leyyo.scheduler.records.not-configured' }),
+    );
+    assert.equal(schedulers.find('none'), undefined);
   });
 });
 

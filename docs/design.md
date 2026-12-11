@@ -66,10 +66,11 @@ The timing is a provider (`prv`): it says when a job is due, nothing more.
   `noOverlap`, `timezone`) are overridden and warned about at start (`prv.2.6`).
 
 ```ts
+// The store of the runs is attached on its own (scheduler-331, docs/stores.md of leyyo/common-mono):
+SchedulerRecords.create().configure({ store: 'billing' }).attach();
 CronerProvider.create()
   .croner({ ... }) // croner's own options
   .scheduler({
-    store: recordsSchedulerStore({ store: 'billing' }),
     maxConcurrency: 4,
     shutdownWaitMs: 30_000,
     closeTimeoutMs: 10_000, // each command channel and extension at a drain
@@ -117,7 +118,7 @@ brokerSchedulerCommands(events); // the object `.attach()` returned, as it is
   connections by kebab-case name, and leyyo/sql-mono decided on no token per name (its design,
   11.1). The scheduler reads the pools; broker-mono changes nothing.
 - The records store (section 6.1.5) is the exception: it takes the record store by name only
-  (`recordsSchedulerStore({ store: 'main' })`), as the record layer defines its collections once
+  (`SchedulerRecords.create().configure({ store: 'main' })`), as the record layer defines its collections once
   on a store of `recordStores`; no token, object or function.
 - A token is read from the DI container; its FQN is its identity.
 - Every form is resolved at start (`@OnReady`), never at the first run, so the order of setup does
@@ -573,6 +574,20 @@ record store (section 6.1.5) and the memory store in the base (tests, single pro
 `@leyyo/scheduler-sql` and `@leyyo/scheduler-document` were the first two (sections 6.1.1 and
 6.1.3); they went on 2026-12-02.
 
+**Attaching it (scheduler-331, 2026-12-11)**, as every area with a store of its own does
+(`docs/stores.md` of leyyo/common-mono, the model `@leyyo/outbox`): `schedulers` keeps the stores
+by name and the scheduler reads `main` (`schedulers.get()`); other names are kept but unused, since
+the scheduler is one per process. A store package has a setup,
+`SchedulerRecords.create(name?).configure({ store }).attach()`, which calls
+`schedulers.attach(name, store)` (`leyyo.scheduler.records.configured`, `.not-configured`,
+`leyyo.scheduler.name-taken`). The store left the options of the timing providers
+(`.scheduler({ store })` is gone, no deprecation): the timing and the store are two choices.
+Without an attached `main` the scheduler makes a memory one (`schedulers.attachMemory()`), checked
+when the scheduler opens: a developer warning in `development` and `test`
+(`leyyo.scheduler.memory`), refused elsewhere (`leyyo.scheduler.memory-refused`, scheduler-t347)
+unless a reason is given (`attachMemory('main', { memory: { reason } })`,
+`SCHEDULER_MEMORY_REASON`). Until 2026-12-11 it was only a log warning (scheduler-315).
+
 ### 6.1 One run per scheduled time
 
 - The run id of a scheduled run is derived from the job and its scheduled time (a UUID v5 of
@@ -649,8 +664,8 @@ start, with the trigger `misfire`.
 
 ### 6.1.5 The records store (entity-681, built 2026-12-02)
 
-`@leyyo/scheduler-records`, `recordsSchedulerStore({ store, clockRefreshMs?,
-shouldCreateCollections? })`: the store on the system record layer of leyyo/entity-mono
+`@leyyo/scheduler-records`, `SchedulerRecords.create(name?).configure({ store, clockRefreshMs?,
+shouldCreateCollections? }).attach()` (`schedulers.attach(name, store)`; scheduler-331): the store on the system record layer of leyyo/entity-mono
 (`@leyyo/record`, its design 12.2), so the scheduler runs on every database the entity
 stores run on (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore,
 DynamoDB) with no SQL or document code of its own. Its README maps each method of the contract.
@@ -690,11 +705,12 @@ DynamoDB) with no SQL or document code of its own. Its README maps each method o
       without heartbeats; the run ends `failed` (scheduler-t296). A lock store that cannot be
       reached when the lock is taken skips the run as `store-down`.
     - `@leyyo/lock` is a peer of `@leyyo/scheduler`. A job that cannot overlap on such a store
-      without a lock store attached (`locks.use(...)`) fails the start with
-      `leyyo.scheduler.overlap-without-lock-store`, whose fix names `recordsLockStore` of
-      `@leyyo/lock-records` and `cacheLockStore` of `@leyyo/lock-cache` (scheduler-t298); a run
-      started without a start (`runTick`, `runDue`) is skipped as `store-down` with the lock's own
-      `leyyo.lock.no-store`.
+      without a lock store attached (`locks.isConfigured` false) fails the start with
+      `leyyo.scheduler.overlap-without-lock-store`, whose fix names `LockRecords` of
+      `@leyyo/lock-records` and `LockCache` of `@leyyo/lock-cache` (scheduler-t298); a run
+      started without a start (`runTick`, `runDue`) takes the lock store `locks` gives then (a
+      memory one where the lock's own rules allow it) or is skipped as `store-down` with the lock's
+      own error.
     - The contract of `SchedulerStore.claim` stays: `hasOverlapCheck` is optional, and a store
       written outside Leyyo that leaves it out keeps the overlap in its claim as before and needs
       no lock store; the memory store says `true`. The shared store suite skips its overlap tests
@@ -777,15 +793,15 @@ Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with 
   at most once a day per process).
 - The memory store's cap (scheduler-259, 2026-11-27): a job every ten minutes held 4,320 records
   in a pod before the 30-day purge, so the memory store also keeps at most `maxRunsPerJob` runs
-  per job (`memorySchedulerStore({ maxRunsPerJob })`; the default store takes
+  per job (`schedulers.attachMemory('main', { maxRunsPerJob })`; the default store takes
   `SCHEDULER_MAX_RUNS_PER_JOB`, 100). When a run is claimed or ends and its job has more, the
   oldest ended runs (by `startedAt`, then the order they were added) are dropped; a `running` run
   never is, so a job with more runs going at once keeps them until they end. `history()` pages
   over what is kept: `total` is the count kept, newest first. The cap applies also while a hook
   keeps the history (`keepsHistory` only turns off the age purge): it protects the pod's memory,
   and the receiver got every run already. The memory store is for one pod and for tests; the
-  shared stores have no cap and keep the age purge only. A store given in code
-  (`.scheduler({ store })`) takes its own options, not the setting.
+  shared stores have no cap and keep the age purge only. A store attached to `schedulers` takes
+  its own options, not the setting.
 
 ### 6.3 The control
 
@@ -938,7 +954,8 @@ broker it reaches every pod but is still lost on restart. Durable control needs 
 - `@leyyo/scheduler/testing`: `schedulerTesting.run(InvoiceScheduler, { payload })` runs a job at
   once and gives back its result, errors and progress, without waiting for its pattern.
 - The shared suite every provider passes (`prv.4.2`).
-- The memory store, so tests need no database.
+- The memory store (`schedulers.attachMemory()`, or made by itself), so tests need no database;
+  `schedulerTesting.reset()` forgets the attached stores too.
 
 ## 10. CLI
 
