@@ -1,7 +1,7 @@
 # leyyo/scheduler-mono design
 
-Status: draft, 2026-11-06. Decisions taken so far in conversation with the user; no code yet. Open
-questions are listed at the end. The later phases are in `todo.md`.
+Status: built; every package of this design exists (designed 2026-11-06). Open questions are listed
+at the end. The later phases are in `docs/todo.md` of leyyo/common-mono.
 
 ## 1. Goal and scope
 
