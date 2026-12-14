@@ -104,7 +104,7 @@ describe('node-cron with the scheduler', () => {
     });
     const lifecycle = testTool.lifecycle([SchedulerHost, TickScheduler]);
     try {
-      await assert.rejects(lifecycle.start(), /ready hook SchedulerHost.start failed/);
+      await assert.rejects(lifecycle.start(), /serve hook SchedulerHost.start failed/);
       assert.deepEqual(destroyed, new Set(['TickScheduler', 'extra']));
       assert.equal(timing.tasks.size, 0);
     } finally {

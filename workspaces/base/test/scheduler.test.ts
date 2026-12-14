@@ -9,6 +9,7 @@ import {
   Fqn,
   Injectable,
   logger,
+  OnServe,
   OnVerify,
   Overridable,
   Overrider,
@@ -1765,27 +1766,51 @@ describe('jobs of the application', () => {
     const timing = ManualSchedulerProvider.create()
       .scheduler({ extensions: [{ name: 'probe', open, close }] })
       .attach();
+    let didServe = false;
+
+    // A serve hook after the scheduler's fails: the scheduler started and is rolled back.
+    @Injectable()
+    class Refused {
+      @OnServe({ after: [SchedulerHost] })
+      check(): void {
+        assert.equal(timing.isStarted, true);
+        assert.equal(open.mock.calls.length, 1);
+        didServe = true;
+        throw new Error('injected serve failure');
+      }
+    }
+
+    const lifecycle = testTool.lifecycle([SchedulerHost, CountScheduler, Refused]);
+    await assert.rejects(lifecycle.start());
+    assert.equal(didServe, true);
+    assert.equal(timing.isStarted, false);
+    assert.equal(close.mock.calls.length, 1);
+    assert.equal(consume.mock.calls.length, Object.keys(SCHEDULER_COMMAND_CHANNELS).length);
+    assert.equal(unsubscribe.mock.calls.length, consume.mock.calls.length);
+    assert.ok(!scheduledRounds.names.includes('leyyo.scheduler'));
+  });
+
+  test('[scheduler-t353] a start that fails its checks never starts timing: the scheduler starts in @OnServe', async () => {
+    const open = vi.fn(() => Promise.resolve());
+    const timing = ManualSchedulerProvider.create()
+      .scheduler({ extensions: [{ name: 'probe', open, close: () => Promise.resolve() }] })
+      .attach();
     let didVerify = false;
 
     @Injectable()
     class Refused {
       @OnVerify()
       check(): void {
-        assert.equal(timing.isStarted, true);
-        assert.equal(open.mock.calls.length, 1);
+        assert.equal(timing.isStarted, false);
         didVerify = true;
         throw new Error('injected verify failure');
       }
     }
 
-    const lifecycle = testTool.lifecycle([SchedulerHost, CountScheduler, Refused]);
-    await assert.rejects(lifecycle.start());
+    await assert.rejects(testTool.lifecycle([SchedulerHost, CountScheduler, Refused]).start());
     assert.equal(didVerify, true);
     assert.equal(timing.isStarted, false);
-    assert.equal(close.mock.calls.length, 1);
-    assert.equal(consume.mock.calls.length, Object.keys(SCHEDULER_COMMAND_CHANNELS).length);
-    assert.equal(unsubscribe.mock.calls.length, consume.mock.calls.length);
-    assert.ok(!scheduledRounds.names.includes('leyyo.scheduler'));
+    assert.equal(open.mock.calls.length, 0);
   });
 
   test('[scheduler-t278] the lifecycle mounts only the jobs of its application, from its container', async () => {

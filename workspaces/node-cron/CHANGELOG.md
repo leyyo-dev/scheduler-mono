@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.25 (2026-12-14)
+
+Start the scheduler in @OnServe, after the checks of the start (common-1774)
+
 ## 2.0.24 (2026-12-11)
 
 scheduler: stores on the store convention

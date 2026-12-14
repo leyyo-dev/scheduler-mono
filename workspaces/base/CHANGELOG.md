@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.67 (2026-12-14)
+
+Start the scheduler in @OnServe, after the checks of the start (common-1774)
+
 ## 2.0.66 (2026-12-11)
 
 use backgroundWork's { isPending } instead of deferring the run by hand (common-1567)

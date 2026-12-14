@@ -6,7 +6,7 @@ import {
   isolated,
   OnBootstrap,
   OnDrain,
-  OnReady,
+  OnServe,
   OnShutdown,
   scheduledRounds,
   ServiceUnavailableError,
@@ -62,7 +62,7 @@ export class SchedulerHost {
    * imported, so without a job and without a timing provider (`scheduler.isConfigured`) it starts
    * nothing and tells no drain need. In the worker of an isolated job it does nothing.
    */
-  @OnReady()
+  @OnServe()
   async start(call?: SchedulerHookCall): Promise<void> {
     if (isolated.isWorker) {
       // The worker of an isolated job runs that one run; the scheduler is the main thread's.
