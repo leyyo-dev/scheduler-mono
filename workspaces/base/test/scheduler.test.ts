@@ -2,6 +2,7 @@ import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   asl,
+  callLanguage,
   BadRequestError,
   config,
   ConfigLoadError,
@@ -50,6 +51,14 @@ class CountScheduler extends BaseScheduler<{ counted: number }, { upTo?: number 
       ctx.setProgress({ current: index + 1, total: upTo, key: `item-${String(index)}` });
     }
     return Promise.resolve({ counted: upTo });
+  }
+}
+
+/** Answers the language of its run. */
+@Scheduler()
+class LanguageScheduler extends BaseScheduler<{ language: string | undefined }> {
+  override run(): Promise<{ language: string | undefined }> {
+    return Promise.resolve({ language: callLanguage.given });
   }
 }
 
@@ -177,6 +186,16 @@ describe('a manual run', () => {
     });
     const record = await run.finished;
     assert.equal(record.correlationId, 'call-7');
+  });
+
+  test('[scheduler-t362] takes the language of the call it is triggered in (scheduler-317)', async () => {
+    const run = asl.run('http', () => {
+      callLanguage.set('tr');
+      return scheduler.trigger(LanguageScheduler);
+    });
+    testMatch.same((await run.finished).result, { language: 'tr' });
+    const alone = await scheduler.trigger(LanguageScheduler).finished;
+    testMatch.same(alone.result, { language: undefined });
   });
 
   test('[scheduler-t105] gives the run id at once', async () => {

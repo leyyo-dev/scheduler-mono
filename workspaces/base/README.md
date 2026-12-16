@@ -174,7 +174,12 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 A run's correlation id is its run id, except for a trigger from a call: `trigger(Job)` and the
 `trigger-job` command (`scheduler.commands.trigger`, also over HTTP) keep the correlation id of the
 call that asked for it, so the call and the run's log lines share it; `trigger(Job, { correlationId })`
-takes the id given. The caller and the language of the call do not go along: a run has neither.
+takes the id given. The rest of the call's context goes along too: the fields marked `propagate`
+(the language and locale, the caller's fields, the trace) are written as for a call to another
+service (`propagation.toHeaders`) and read into the run as a trusted inbound call, so
+`callLanguage` of the job is the caller's (scheduler-t362). They are kept in memory for the run,
+never in its record; a timed run, one taken over from a dead pod and one triggered outside a call
+have none.
 
 A due timed change (`schedule(...)`) is claimed in the store (`claimChange`), so of the pods that
 read it one writes it back and the hooks hear `applied` once; the others take the same result.

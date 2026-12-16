@@ -20,6 +20,7 @@ import {
   lazyRecords,
   logger,
   nameOf,
+  propagation,
   provider,
   registry,
   resolveForward,
@@ -103,6 +104,12 @@ export interface TriggerOptions {
 interface RunOptions extends TriggerOptions {
   /** The run of a dead pod this run takes over (`delivery: 'at-least-once'`). */
   readonly takeover?: RunRecord;
+  /**
+   * The context of the call that triggered the run, as the headers of an outgoing call
+   * (`propagation.toHeaders`: the language, the caller, the trace): read into the run as a trusted
+   * inbound call (scheduler-317). Kept in memory only, never in the run's record.
+   */
+  readonly carried?: Readonly<Record<string, string>>;
   /** Opens the store only, not the extensions (`runDue`). */
   readonly isStoreOnly?: boolean;
   /**
@@ -1138,7 +1145,17 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const runId = runIds.manual();
     // The call that triggers it goes on in the run: they share the correlation id (scheduler-317).
     const correlationId = options.correlationId ?? asl.correlationId;
-    const given = correlationId === undefined ? options : { ...options, correlationId };
+    // So do its language and its caller: the fields marked `propagate`, as a call to another
+    // service would carry them.
+    const carried: Record<string, string> = {};
+    if (asl.isActive) {
+      propagation.toHeaders(carried);
+    }
+    const given: RunOptions = {
+      ...options,
+      ...(correlationId === undefined ? {} : { correlationId }),
+      ...(Object.keys(carried).length === 0 ? {} : { carried }),
+    };
     const finished = this._run(job, 'manual', new Date(), runId, given).then((record) => {
       if (record !== undefined) {
         return record;
@@ -2534,7 +2551,15 @@ class SchedulerEngineImpl implements SchedulerEngine {
       return this._notStarted(base, lease);
     }
     this._emit('started', () => base);
-    return this._execute(job, loaded, base, previous, options.isStoreOnly === true, lease);
+    return this._execute(
+      job,
+      loaded,
+      base,
+      previous,
+      options.isStoreOnly === true,
+      lease,
+      options.carried,
+    );
   }
 
   /**
@@ -2945,6 +2970,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     previous: PreviousRun | undefined,
     shouldCloseAtEnding: boolean,
     lease?: Lease,
+    carried?: Readonly<Record<string, string>>,
   ): Promise<RunRecord> {
     const settings = this._getSettings();
     const controller = new AbortController();
@@ -3019,6 +3045,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const setup = (): void => {
       if (asl.isActive) {
         asl.setCorrelationId(base.correlationId);
+        if (carried !== undefined) {
+          // The triggering call is of this process: trusted (scheduler-317).
+          propagation.fromInbound(carried, { trusted: true });
+        }
         // The call fields of the run (`ctx.9`), all or none.
         cronCall.setAll({
           job: base.job,

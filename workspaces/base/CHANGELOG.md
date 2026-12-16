@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.72 (2026-12-16)
+
+A triggered run takes the propagated context of its call (scheduler-317)
+
 ## 2.0.71 (2026-12-16)
 
 trigger(Job) keeps the correlation id of the call it runs in (scheduler-317)
