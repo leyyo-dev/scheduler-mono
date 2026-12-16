@@ -31,6 +31,8 @@ export interface IsolatedRunData {
   readonly payload: unknown;
   readonly isDryRun: boolean;
   readonly previous: PreviousRun | undefined;
+  /** The fence token of the run's lock; none for a job whose runs may overlap. */
+  readonly fence: number | undefined;
   readonly onError: ErrorMode;
   readonly correlationId: string;
   /**
@@ -73,6 +75,7 @@ class WorkerRunContext implements SchedulerContext<unknown> {
   readonly signal: AbortSignal;
   readonly errors: BaseError[] = [];
   readonly previous: PreviousRun | undefined;
+  readonly fence: number | undefined;
   private readonly _onError: ErrorMode;
 
   constructor(data: IsolatedRunData, signal: AbortSignal) {
@@ -84,6 +87,7 @@ class WorkerRunContext implements SchedulerContext<unknown> {
     this.payload = data.payload;
     this.isDryRun = data.isDryRun;
     this.previous = data.previous;
+    this.fence = data.fence;
     this.signal = signal;
     this._onError = data.onError;
   }

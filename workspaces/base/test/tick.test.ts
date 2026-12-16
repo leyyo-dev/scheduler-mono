@@ -34,6 +34,17 @@ class NightlyScheduler extends BaseScheduler {
   }
 }
 
+/** Keeps the fence token of each of its runs. */
+const fences: (number | undefined)[] = [];
+
+@Scheduler({ pattern: '0 3 * * *' })
+class FencedScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
+    fences.push(ctx.fence);
+    return Promise.resolve({ ok: true });
+  }
+}
+
 @Scheduler({ pattern: '0 3 * * *', timezone: 'Europe/Istanbul' })
 class IstanbulScheduler extends BaseScheduler {
   override run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
@@ -444,6 +455,38 @@ describe('a tick of a platform cron', () => {
       result.records.map((record) => record.status),
       ['success'],
     );
+  });
+
+  test('[scheduler-t363] a job gets the fence token of its lock, a higher one each run; none without a lock', async () => {
+    const store = new Proxy(podStore(), {
+      get: (target, key: keyof SchedulerStore) =>
+        key === 'hasOverlapCheck' ? false : (Reflect.get(target, key) as unknown),
+    });
+    let fence = 6;
+    const lockStore: LockStore = {
+      name: 'test',
+      open: () => Promise.resolve(),
+      acquire: () => Promise.resolve(++fence),
+      renew: () => Promise.resolve(true),
+      release: () => Promise.resolve(true),
+      holder: () => Promise.resolve(undefined),
+    };
+    locks.attach('main', lockStore);
+    onTestFinished(() => {
+      locks.$testReset();
+      fences.length = 0;
+    });
+    attach(store);
+    scheduler.mount({ jobs: [FencedScheduler] });
+    await scheduler.runTick(AT_3_UTC);
+    await scheduler.runTick(new Date(AT_3_UTC.getTime() + 86_400_000));
+    testMatch.same(fences, [7, 8]);
+    // A store with an overlap check of its own takes no lock: no fence.
+    schedulerTesting.reset();
+    attach();
+    scheduler.mount({ jobs: [FencedScheduler] });
+    await scheduler.runTick(AT_3_UTC);
+    testMatch.same(fences, [7, 8, undefined]);
   });
 });
 

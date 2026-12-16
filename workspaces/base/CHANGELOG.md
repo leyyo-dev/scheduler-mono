@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.73 (2026-12-16)
+
+A job gets the fence token of its lock as ctx.fence (scheduler-17)
+
 ## 2.0.72 (2026-12-16)
 
 A triggered run takes the propagated context of its call (scheduler-317)

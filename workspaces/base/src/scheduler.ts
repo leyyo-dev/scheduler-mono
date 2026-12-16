@@ -377,6 +377,7 @@ class RunContext implements SchedulerContext<unknown> {
   readonly refs: (string | undefined)[] = [];
   progress: SchedulerProgress | undefined;
   readonly previous: PreviousRun | undefined;
+  readonly fence: number | undefined;
   private readonly _onError: 'stop' | 'continue';
 
   constructor(
@@ -384,7 +385,9 @@ class RunContext implements SchedulerContext<unknown> {
     signal: AbortSignal,
     onError: 'stop' | 'continue',
     previous: PreviousRun | undefined,
+    fence: number | undefined,
   ) {
+    this.fence = fence;
     this.job = record.job;
     this.runId = record.runId;
     this.trigger = record.trigger;
@@ -2974,7 +2977,13 @@ class SchedulerEngineImpl implements SchedulerEngine {
   ): Promise<RunRecord> {
     const settings = this._getSettings();
     const controller = new AbortController();
-    const ctx = new RunContext(base, controller.signal, job.options.onError ?? 'stop', previous);
+    const ctx = new RunContext(
+      base,
+      controller.signal,
+      job.options.onError ?? 'stop',
+      previous,
+      lease?.fence,
+    );
     let resolveDone: (record: RunRecord) => void = () => undefined;
     const run: ActiveRun = {
       record: base,
@@ -3151,6 +3160,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       payload: base.payload,
       isDryRun: base.isDryRun,
       previous,
+      fence: ctx.fence,
       onError: job.options.onError ?? 'stop',
       correlationId: base.correlationId,
       hash: lazyRecords.find(job.id)?.hash,

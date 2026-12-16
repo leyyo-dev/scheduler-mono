@@ -78,6 +78,14 @@ import { LockRecords } from '@leyyo/lock-records';
 LockRecords.create().configure({ store: 'main' }).attach(); // or LockCache of @leyyo/lock-cache
 ```
 
+The run gets the lock's fence token as `ctx.fence` (`Lease.fence` of `@leyyo/lock`): a number
+above the fence of every earlier run of the job (scheduler-t363). The abort above reaches a run
+only when its process notices the loss; a process paused past its lease (a long GC, a frozen
+container) may still write when it wakes. A job that writes elsewhere therefore carries the fence
+in its writes, and the resource refuses a lower one than it already took
+(`UPDATE ... SET fence = :fence WHERE fence <= :fence`). `ctx.fence` is `undefined` where no lock
+is taken: a job with `canOverlap: true`, and the memory store.
+
 Without one, a job that cannot overlap on such a store fails the start
 (`leyyo.scheduler.overlap-without-lock-store`, the fix names `LockRecords` and `LockCache`). A store written outside Leyyo that leaves `hasOverlapCheck` out keeps the
 overlap in its `claim`, as before, and needs no lock store.
@@ -365,7 +373,7 @@ export class ReportScheduler extends BaseScheduler<{ rows: number }> {
   correlation id, `job`, `runId`, `attempt`, `scheduledAt` of `cronCall`) and calls the worker
   through `isolated.entry(record.fqn, record.url)`. In the worker `run(ctx)` sees the same context
   and a `SchedulerContext` with the run's `job`, `runId`, `trigger`, `scheduledAt`, `startedAt`,
-  `payload`, `isDryRun`, `previous` and `signal`. `ctx.setProgress` and `ctx.addError` reach the
+  `payload`, `isDryRun`, `previous`, `fence` and `signal`. `ctx.setProgress` and `ctx.addError` reach the
   run on the main thread as notices (`isolated.notify`), an added error revived as its class;
   `onError` works as for any job, and the result is recorded as it is. The worker's log lines are
   written by the main thread, in the run's context. Triggers, dry runs and payloads work as for any

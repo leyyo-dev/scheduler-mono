@@ -110,6 +110,14 @@ export interface SchedulerContext<P = undefined> {
    * `key` as it decides. `undefined` when the newest run finished, or without `canResume`.
    */
   readonly previous: PreviousRun | undefined;
+  /**
+   * The fence token of the run's lock (`Lease.fence` of `@leyyo/lock`): a number above the fence of
+   * every earlier run of the job. A job that writes elsewhere carries it in its writes, and the
+   * resource refuses a lower fence than one it already took, so a run that was paused past its
+   * lease and replaced cannot write over the newer run. `undefined` for a job whose runs may
+   * overlap: it takes no lock.
+   */
+  readonly fence: number | undefined;
   /** Where the run is; cheap enough to call on every step. */
   setProgress(progress: SchedulerProgress): void;
   /**
