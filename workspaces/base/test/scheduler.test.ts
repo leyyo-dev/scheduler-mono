@@ -371,6 +371,41 @@ describe('notifiers and clearing', () => {
     assert.equal((await scheduler.clear('stuck-1')).status, 'abandoned');
     await assert.rejects(scheduler.clear('stuck-1'), RunNotStuckError);
   });
+
+  test('[scheduler-t355] a heartbeat that lands between the read and the write of clear wins (scheduler-326)', async () => {
+    const store = memorySchedulerStore();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    const stuck: RunRecord = {
+      job: 'CountScheduler',
+      runId: 'late-beat',
+      trigger: 'schedule',
+      scheduledAt: new Date('2026-11-01T00:00:00Z'),
+      startedAt: new Date('2026-11-01T00:00:00Z'),
+      heartbeatAt: new Date('2026-11-01T00:00:01Z'),
+      pod: 'slow',
+      status: 'running',
+      errorCount: 0,
+      correlationId: 'late-beat',
+      isDryRun: false,
+      timezone: 'UTC',
+    };
+    await store.update(stuck);
+    const read = store.findRun.bind(store);
+    let reads = 0;
+    vi.spyOn(store, 'findRun').mockImplementation(async (runId) => {
+      const found = await read(runId);
+      reads++;
+      if (reads === 1) {
+        // The pod beats right after clear read the run.
+        await store.update({ ...stuck, heartbeatAt: new Date() });
+      }
+      return found;
+    });
+    await assert.rejects(scheduler.clear('late-beat'), RunNotStuckError);
+    vi.restoreAllMocks();
+    assert.equal((await store.findRun('late-beat'))?.status, 'running');
+  });
 });
 
 describe('checks at start', () => {

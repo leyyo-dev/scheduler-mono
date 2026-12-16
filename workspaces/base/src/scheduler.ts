@@ -1326,7 +1326,18 @@ class SchedulerEngineImpl implements SchedulerEngine {
       finishedAt: now,
       durationMs: now.getTime() - record.startedAt.getTime(),
     };
-    await settings.store.update(cleared);
+    // Closed only while it is still the run read: a heartbeat or an end that lands meanwhile wins
+    // (scheduler-326), as for the takeover of a dead pod's run.
+    const store = settings.store;
+    const lastBeat = record.heartbeatAt ?? record.startedAt;
+    const isClosed =
+      store.abandon === undefined
+        ? await this._abandonByUpdate(store, cleared, lastBeat)
+        : await store.abandon(cleared);
+    if (!isClosed) {
+      const current = await store.findRun(runId);
+      throw new RunNotStuckError({ runId, status: current?.status ?? record.status });
+    }
     this._finished(cleared);
     log.info('run cleared', { job: record.job, runId });
     return cleared;

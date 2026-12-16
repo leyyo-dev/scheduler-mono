@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.69 (2026-12-16)
+
+clear(runId) closes a run through the store's abandon (scheduler-326)
+
 ## 2.0.68 (2026-12-16)
 
 The result of a job may be an interface (scheduler-312)
