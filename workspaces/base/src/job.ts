@@ -236,10 +236,11 @@ export const Scheduler = schedulerDef.factory((options?: JobOptions) =>
 );
 
 /**
- * Base of every job: `R` is what `run` returns, `P` the payload of a manual trigger. A job is
+ * Base of every job: `R` is what `run` returns, any object type (an interface too, which
+ * `SchedulerResult`'s index signature would refuse), `P` the payload of a manual trigger. A job is
  * known by its class's FQN.
  */
-export class BaseScheduler<R extends SchedulerResult = SchedulerResult, P = undefined> {
+export class BaseScheduler<R extends object = SchedulerResult, P = undefined> {
   /**
    * The job's work; every job writes it.
    * @throws {DeveloperError} `leyyo.scheduler.run-not-written` when the job does not.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.68 (2026-12-16)
+
+The result of a job may be an interface (scheduler-312)
+
 ## 2.0.67 (2026-12-14)
 
 Start the scheduler in @OnServe, after the checks of the start (common-1774)
