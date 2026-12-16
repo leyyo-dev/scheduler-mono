@@ -171,10 +171,10 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 | `commands`                                                    | the same as `SchedulerCommands`: jobs by id, ISO times                                                           |
 | `hook(hookOrTransport, options?)`                             | attaches a hook (below)                                                                                          |
 
-A run's correlation id is its run id, except for a trigger from a call: the `trigger-job` command
-(`scheduler.commands.trigger`, also over HTTP) keeps the correlation id of the call that asked for
-it, so the call and the run's log lines share it; `trigger(Job, { correlationId })` does the same
-with the id given.
+A run's correlation id is its run id, except for a trigger from a call: `trigger(Job)` and the
+`trigger-job` command (`scheduler.commands.trigger`, also over HTTP) keep the correlation id of the
+call that asked for it, so the call and the run's log lines share it; `trigger(Job, { correlationId })`
+takes the id given. The caller and the language of the call do not go along: a run has neither.
 
 A due timed change (`schedule(...)`) is claimed in the store (`claimChange`), so of the pods that
 read it one writes it back and the hooks hear `applied` once; the others take the same result.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.71 (2026-12-16)
+
+trigger(Job) keeps the correlation id of the call it runs in (scheduler-317)
+
 ## 2.0.70 (2026-12-16)
 
 Tests of the isolated job paths: dry run, cancel, termination, LEYYO_LAZY=off, a lost error (scheduler-272)

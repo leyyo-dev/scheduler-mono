@@ -567,7 +567,8 @@ export interface SchedulerEngine {
    */
   readonly drainBudgetMs: number;
   /**
-   * Runs a job now, with a new run id; the record comes when it ends.
+   * Runs a job now, with a new run id; the record comes when it ends. Its correlation id is the one
+   * given, else that of the call it is triggered in (`asl.correlationId`), else its run id.
    * @throws {JobNotFoundError} for a class or an id that is no job.
    * @throws {DryRunRefusedError} for a dry run of a job without `canDryRun`.
    * @throws {ServiceUnavailableError} while the application drains.
@@ -1135,7 +1136,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
       throw new ServiceUnavailableError('The application is shutting down', { job: job.id });
     }
     const runId = runIds.manual();
-    const finished = this._run(job, 'manual', new Date(), runId, options).then((record) => {
+    // The call that triggers it goes on in the run: they share the correlation id (scheduler-317).
+    const correlationId = options.correlationId ?? asl.correlationId;
+    const given = correlationId === undefined ? options : { ...options, correlationId };
+    const finished = this._run(job, 'manual', new Date(), runId, given).then((record) => {
       if (record !== undefined) {
         return record;
       }

@@ -1,6 +1,7 @@
 import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
+  asl,
   BadRequestError,
   config,
   ConfigLoadError,
@@ -168,6 +169,14 @@ describe('a manual run', () => {
   test('[scheduler-t104] takes the correlation id of the call that triggered it', async () => {
     const record = await schedulerTesting.run(CountScheduler, { correlationId: 'panel-click-1' });
     assert.equal(record.correlationId, 'panel-click-1');
+  });
+
+  test('[scheduler-t361] takes the correlation id of the call it is triggered in (scheduler-317)', async () => {
+    const run = asl.run('http', () => scheduler.trigger(CountScheduler), {
+      correlationId: 'call-7',
+    });
+    const record = await run.finished;
+    assert.equal(record.correlationId, 'call-7');
   });
 
   test('[scheduler-t105] gives the run id at once', async () => {
