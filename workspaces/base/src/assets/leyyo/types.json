@@ -11,9 +11,7 @@
   },
   "types": {
     "leyyo.scheduler.AllJobsCommand": {
-      "extends": [
-        "leyyo.scheduler.SchedulerCommandTarget"
-      ],
+      "extends": ["leyyo.scheduler.SchedulerCommandTarget"],
       "fields": {
         "reason": {
           "type": "string | undefined"
@@ -24,9 +22,7 @@
       }
     },
     "leyyo.scheduler.CancelRunCommand": {
-      "extends": [
-        "leyyo.scheduler.SchedulerCommandTarget"
-      ],
+      "extends": ["leyyo.scheduler.SchedulerCommandTarget"],
       "fields": {
         "runId": {
           "type": "string"
@@ -69,9 +65,7 @@
       }
     },
     "leyyo.scheduler.ClearRunCommand": {
-      "extends": [
-        "leyyo.scheduler.SchedulerCommandTarget"
-      ],
+      "extends": ["leyyo.scheduler.SchedulerCommandTarget"],
       "fields": {
         "runId": {
           "type": "string"
@@ -422,9 +416,7 @@
       }
     },
     "leyyo.scheduler.PauseJobCommand": {
-      "extends": [
-        "leyyo.scheduler.SchedulerCommandTarget"
-      ],
+      "extends": ["leyyo.scheduler.SchedulerCommandTarget"],
       "fields": {
         "job": {
           "type": "string"
@@ -460,9 +452,7 @@
       }
     },
     "leyyo.scheduler.PlugKind": {
-      "params": [
-        "T"
-      ],
+      "params": ["T"],
       "fields": {
         "kind": {
           "type": "string"
@@ -473,9 +463,7 @@
       "alias": "Pick<leyyo.scheduler.RunRecord, 'runId' | 'status' | 'startedAt' | 'progress'>"
     },
     "leyyo.scheduler.ResumeJobCommand": {
-      "extends": [
-        "leyyo.scheduler.SchedulerCommandTarget"
-      ],
+      "extends": ["leyyo.scheduler.SchedulerCommandTarget"],
       "fields": {
         "job": {
           "type": "string"
@@ -605,9 +593,7 @@
       }
     },
     "leyyo.scheduler.ScheduleChangeCommand": {
-      "extends": [
-        "leyyo.scheduler.SchedulerCommandTarget"
-      ],
+      "extends": ["leyyo.scheduler.SchedulerCommandTarget"],
       "fields": {
         "job": {
           "type": "string"
@@ -685,9 +671,7 @@
       }
     },
     "leyyo.scheduler.SchedulerContext": {
-      "params": [
-        "P"
-      ],
+      "params": ["P"],
       "fields": {
         "job": {
           "type": "string"
@@ -858,9 +842,7 @@
       }
     },
     "leyyo.scheduler.SwitchJobCommand": {
-      "extends": [
-        "leyyo.scheduler.SchedulerCommandTarget"
-      ],
+      "extends": ["leyyo.scheduler.SchedulerCommandTarget"],
       "fields": {
         "job": {
           "type": "string"
@@ -897,9 +879,7 @@
       }
     },
     "leyyo.scheduler.TriggerJobCommand": {
-      "extends": [
-        "leyyo.scheduler.SchedulerCommandTarget"
-      ],
+      "extends": ["leyyo.scheduler.SchedulerCommandTarget"],
       "fields": {
         "job": {
           "type": "string"
@@ -932,9 +912,7 @@
       }
     },
     "leyyo.scheduler.UnscheduleChangeCommand": {
-      "extends": [
-        "leyyo.scheduler.SchedulerCommandTarget"
-      ],
+      "extends": ["leyyo.scheduler.SchedulerCommandTarget"],
       "fields": {
         "job": {
           "type": "string"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.70 (2026-12-16)
+
+Tests of the isolated job paths: dry run, cancel, termination, LEYYO_LAZY=off, a lost error (scheduler-272)
+
 ## 2.0.69 (2026-12-16)
 
 clear(runId) closes a run through the store's abandon (scheduler-326)

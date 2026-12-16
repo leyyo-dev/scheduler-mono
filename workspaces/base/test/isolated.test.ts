@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, test } from 'vitest';
+import { afterEach, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   catalog,
@@ -102,6 +102,7 @@ describe('a job of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
       runId: scheduled.runId,
       scheduledAt: NIGHT.toISOString(),
       payloadMode: 'scheduled',
+      isDryRun: false,
     });
     // The worker's lines are written here, in the run's context.
     const built = lines.find((l) => l.message === 'report built');
@@ -169,5 +170,76 @@ describe('a job of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
     testMatch.like(wrong, { status: 'failed', error: { name: 'DeveloperError' } });
     const logged = lines.find((l) => l.message === 'isolated run failed in its worker');
     assert.equal(logged?.error?.code, 'leyyo.core.isolated.wrong-module');
+  });
+
+  test('[scheduler-t356] a dry run reaches the worker as a dry run (scheduler-272)', async () => {
+    register({ data: { ...DATA, canDryRun: true } });
+    ManualSchedulerProvider.create().attach();
+    scheduler.mount({ jobs: [] });
+    await scheduler.start();
+    const dry = await scheduler.trigger(FQN, { isDryRun: true }).finished;
+    testMatch.like(dry, { status: 'partial', isDryRun: true });
+    testMatch.like(dry.result, { isWorker: true, isDryRun: true });
+    await testTool.until(() => isolated.running === 0, { timeoutMs: 15_000 });
+  });
+
+  test('[scheduler-t357] a cancel aborts the worker, whose job sees its signal (scheduler-272)', async () => {
+    register();
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [] });
+    await scheduler.start();
+    const lines = logger.$testCapture();
+    const triggered = scheduler.trigger(FQN, { payload: { mode: 'hang' } });
+    await testTool.until(
+      async () => (await scheduler.history(FQN)).items[0]?.progress?.current === 1,
+      { timeoutMs: 15_000 },
+    );
+    await scheduler.cancel(triggered.runId, { reason: 'test' });
+    testMatch.like(await triggered.finished, { status: 'cancelled' });
+    await testTool.until(() => lines.some((l) => l.message === 'hang aborted'), {
+      timeoutMs: 10_000,
+    });
+    await testTool.until(() => isolated.running === 0, { timeoutMs: 15_000 });
+  });
+
+  test('[scheduler-t358] a worker whose job ignores the cancel is terminated after one heartbeat (scheduler-272)', async () => {
+    register();
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [] });
+    await scheduler.start();
+    const triggered = scheduler.trigger(FQN, { payload: { mode: 'stubborn' } });
+    await testTool.until(
+      async () => (await scheduler.history(FQN)).items[0]?.progress?.current === 1,
+      { timeoutMs: 15_000 },
+    );
+    assert.equal(isolated.running, 1);
+    const cancelledAt = Date.now();
+    await scheduler.cancel(triggered.runId);
+    testMatch.like(await triggered.finished, { status: 'cancelled' });
+    await testTool.until(() => isolated.running === 0, { timeoutMs: 15_000 });
+    // Terminated after the grace of one heartbeat, not when the job returned (it never does).
+    assert.ok(Date.now() - cancelledAt >= 900);
+  });
+
+  test('[scheduler-t360] a failed answer whose error never came back fails the run with isolated-error-lost (scheduler-272)', async () => {
+    register();
+    ManualSchedulerProvider.create().attach();
+    scheduler.mount({ jobs: [] });
+    await scheduler.start();
+    const entry = vi.spyOn(isolated, 'entry').mockReturnValue({
+      run: () => Promise.resolve({ ok: false, added: 3 }),
+    } as unknown as ReturnType<typeof isolated.entry>);
+    try {
+      const lost = await scheduler.trigger(FQN).finished;
+      testMatch.like(lost, {
+        status: 'failed',
+        error: {
+          name: 'DeveloperError',
+          message: 'The error that ended an isolated run did not reach the main thread',
+        },
+      });
+    } finally {
+      entry.mockRestore();
+    }
   });
 });

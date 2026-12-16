@@ -21,6 +21,7 @@ export interface IsolatedReportResult extends Record<string, unknown> {
   readonly runId: string;
   readonly scheduledAt: string;
   readonly payloadMode: string;
+  readonly isDryRun: boolean;
 }
 
 /** A job the tests run in isolated workers: its payload says how the run goes. */
@@ -39,6 +40,14 @@ export class IsolatedReportScheduler extends BaseScheduler<
     ctx.setProgress({ current: 1, total: 2, key: 'a' });
     if (mode === 'fail') {
       throw new ServiceUnavailableError('The report store is down', { store: 'reports' });
+    }
+    if (mode === 'stubborn') {
+      // Ignores its signal; a timer keeps the worker alive until it is terminated.
+      await new Promise<void>(() => {
+        setInterval(() => {
+          log.debug('still working');
+        }, 1_000);
+      });
     }
     if (mode === 'hang') {
       await new Promise<void>((resolve) => {
@@ -59,6 +68,7 @@ export class IsolatedReportScheduler extends BaseScheduler<
       runId: cronCall.runId ?? '',
       scheduledAt: cronCall.scheduledAt ?? '',
       payloadMode: mode,
+      isDryRun: ctx.isDryRun,
     };
   }
 }
