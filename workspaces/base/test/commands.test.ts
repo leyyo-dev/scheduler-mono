@@ -724,6 +724,66 @@ describe('memory store outside development and test', () => {
     }
   });
 
+  test('[scheduler-t376] an empty reason of the option never hides the variable: the memory store runs and is logged once with the reason of the variable', async () => {
+    onTestFinished(() => {
+      schedulerTesting.reset();
+      config.$testReset();
+    });
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+    });
+    config.load({
+      sources: [
+        testTool.source(
+          { DEPLOY_ENV: 'production', SCHEDULER_MEMORY_REASON: 'a preview deploy' },
+          'env',
+        ),
+      ],
+    });
+    schedulers.attachMemory('main', { memory: { reason: ' ' } });
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    await scheduler.start();
+    assert.deepEqual(
+      warned.mock.calls
+        .filter((c) => c[0] === 'leyyo.scheduler.memory.exception')
+        .map((c) => c[2]?.['reason']),
+      ['a preview deploy'],
+    );
+  });
+
+  test('[scheduler-t377] a scheduler never started checks its memory store at its first use: a run by hand is refused without a reason and nothing kept, logged once with one', async () => {
+    onTestFinished(() => {
+      schedulerTesting.reset();
+      config.$testReset();
+    });
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+    });
+    const logged = (): unknown[] =>
+      warned.mock.calls
+        .filter((c) => c[0] === 'leyyo.scheduler.memory.exception')
+        .map((c) => c[2]?.['reason']);
+    const refused = testMatch.error({ code: 'leyyo.scheduler.memory-refused' });
+    config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' }, 'env')] });
+    // No SchedulerHost, no scheduler.start(): the first use opens the store, and the open checks.
+    const bare = schedulers.attachMemory();
+    await assert.rejects(schedulerTesting.run(NightlyScheduler), refused);
+    await assert.rejects(scheduler.state(NightlyScheduler), refused);
+    const kept = await bare.listRuns('NightlyScheduler', { limit: 10, offset: 0 });
+    assert.deepEqual(kept.items, [], 'nothing is kept');
+    assert.deepEqual(logged(), []);
+
+    schedulerTesting.reset();
+    schedulers.attachMemory('main', { memory: { reason: 'one pod' } });
+    assert.equal((await schedulerTesting.run(NightlyScheduler)).status, 'success');
+    assert.equal((await schedulerTesting.run(NightlyScheduler)).status, 'success');
+    assert.equal((await scheduler.history(NightlyScheduler)).items.length, 2);
+    assert.deepEqual(logged(), ['one pod']);
+  });
+
   test('[scheduler-t352] without a loaded config the memory reason is read from the config sources as they are, and its absence is the refusal', () => {
     vi.stubEnv('DEPLOY_ENV', 'production');
     onTestFinished(() => {

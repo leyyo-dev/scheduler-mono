@@ -586,7 +586,15 @@ Without an attached `main` the scheduler makes a memory one (`schedulers.attachM
 when the scheduler opens: a developer warning in `development` and `test`
 (`leyyo.scheduler.memory`), refused elsewhere (`leyyo.scheduler.memory-refused`, scheduler-t347)
 unless a reason is given (`attachMemory('main', { memory: { reason } })`,
-`SCHEDULER_MEMORY_REASON`). Until 2026-12-11 it was only a log warning (scheduler-315).
+`SCHEDULER_MEMORY_REASON`). Until 2026-12-11 it was only a log warning (scheduler-315). The check
+is in the open of the store, and the scheduler opens its store at its first use, whatever that is
+(the start, a tick, a run by hand, `state`, `history`, a change), once: a process that never starts
+the scheduler (no `SchedulerHost`) is checked at that first use, refused before anything is kept
+(looked at on 2026-12-23 for the gap the user closed in the other areas; none here, scheduler-t377
+holds it). Without a loaded config the reason is read from the config sources as they are
+(scheduler-t352), so the check never waits for the config stage. Since 2026-12-23 an empty option
+no longer hides the variable (before, `memory: { reason: '' }` was refused although
+`SCHEDULER_MEMORY_REASON` was set; scheduler-t376).
 
 ### 6.1 One run per scheduled time
 
