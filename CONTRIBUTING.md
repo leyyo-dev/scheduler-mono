@@ -82,6 +82,11 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `DOCUMENT_COUCHBASE_*`, with `couchbase://127.0.0.1:41210?network=external`; the values of the
   `ly-*` containers in the leyyo catalog). The broker plug runs on the memory broker of
   `@leyyo/broker/testing`.
+- A run against the real servers is recorded in `docs/real-runs.json`: every suite gated on a
+  server's keys says what it runs against (`vitestKit.useRealRun(...)` of `@leyyo/test/vitest`,
+  first in its `describe`). Record with a full run, the server keys set and `LEYYO_REAL_RUNS=1`
+  (`LEYYO_REAL_RUNS=1 npm test`), never with a filter (`-t`, one file): the line counts the tests
+  that ran. Without the switch nothing is written.
 
 ## Before committing
 

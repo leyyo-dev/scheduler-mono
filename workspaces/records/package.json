@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/scheduler-records",
-  "version": "2.0.18",
+  "version": "2.0.19",
   "description": "The store of the Leyyo scheduler on the system records of @leyyo/record: one run per scheduled time, the run history and the controls in two collections of any record store",
   "keywords": [
     "leyyo",
