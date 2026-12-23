@@ -11,8 +11,11 @@ import {
   type RecordsSchedulerStore,
   type RecordsSchedulerStoreOptions,
 } from '@leyyo/scheduler-records';
-import { recordsSchedulerStore } from '../src/records-scheduler-store.ts';
+import { recordsStoreOf } from './records-store.ts';
 import { schemaRaceTest, sharedStoreScenarios } from './scenarios.ts';
+
+// Tests of internal modules (`../src/...`) run on the sources only; see CONTRIBUTING.md.
+const IS_DIST = process.env['LEYYO_TEST_MODE'] === 'dist';
 
 let count = 0;
 
@@ -31,7 +34,7 @@ async function memoryStore(
   clock?: () => number,
 ): Promise<{ readonly store: RecordsSchedulerStore; readonly entity: RecordStore }> {
   const entity = await memoryRecordStore(clock);
-  const store = recordsSchedulerStore({ store: entity.name, ...options });
+  const store = recordsStoreOf({ store: entity.name, ...options });
   await store.applySchema();
   await store.open();
   return { store, entity };
@@ -70,7 +73,7 @@ schemaRaceTest('memory', async () => {
   const name = (await memoryRecordStore()).name;
   return Promise.allSettled(
     [1, 2].map((): Promise<void> =>
-      recordsSchedulerStore({ store: name, shouldCreateCollections: true }).open(),
+      recordsStoreOf({ store: name, shouldCreateCollections: true }).open(),
     ),
   );
 });
@@ -79,7 +82,11 @@ describe('the records scheduler store', () => {
   test('[scheduler-t284] keeps two collections in the namespace scheduler, plans them with their indexes and is shared', async () => {
     const { store, entity } = await memoryStore();
     assert.equal(store.name, `records:${entity.name}`);
-    assert.equal(recordsSchedulerStore().name, 'records:main');
+    if (!IS_DIST) {
+      // The factory is internal: its default record store is checked on the sources only.
+      const { recordsSchedulerStore } = await import('../src/records-scheduler-store.ts');
+      assert.equal(recordsSchedulerStore().name, 'records:main');
+    }
     assert.equal(store.isShared, true);
     testMatch.same(
       [store.runs.table, store.controls.table],
@@ -93,7 +100,7 @@ describe('the records scheduler store', () => {
     ]);
     // The schema step may run again, and shouldCreateCollections runs it at open.
     await store.applySchema();
-    const created = recordsSchedulerStore({
+    const created = recordsStoreOf({
       store: (await memoryRecordStore()).name,
       shouldCreateCollections: true,
     });
@@ -103,7 +110,7 @@ describe('the records scheduler store', () => {
 
   test('[scheduler-t285] opening it without the record store, or on a store without a clock or expiry, is a developer error', async () => {
     assert.equal(
-      await testTool.rejectionCodeOf(recordsSchedulerStore({ store: 'missing' }).open()),
+      await testTool.rejectionCodeOf(recordsStoreOf({ store: 'missing' }).open()),
       'leyyo.record.store.not-found',
     );
     for (const capabilities of [
@@ -114,7 +121,7 @@ describe('the records scheduler store', () => {
       // A store that lacks one, as ClickHouse lacks both.
       Object.defineProperty(entity, 'recordCapabilities', { get: () => capabilities });
       assert.equal(
-        await testTool.rejectionCodeOf(recordsSchedulerStore({ store: entity.name }).open()),
+        await testTool.rejectionCodeOf(recordsStoreOf({ store: entity.name }).open()),
         'leyyo.record.store.no-capability',
       );
     }

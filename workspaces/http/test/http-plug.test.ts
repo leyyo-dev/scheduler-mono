@@ -30,7 +30,12 @@ import {
   type SchedulerHttpCall,
   type SchedulerRunEvent,
 } from '@leyyo/scheduler-http';
-import { schedulerRunFeed } from '../src/run-feed.ts';
+import type { SchedulerRunFeed } from '../src/run-feed.ts';
+
+// The run feed is internal: its tests run on the sources only (see CONTRIBUTING.md). Under `dist`
+// a static import would register the package's classes a second time beside the built copy.
+const IS_DIST = process.env['LEYYO_TEST_MODE'] === 'dist';
+let schedulerRunFeed: SchedulerRunFeed;
 
 @Scheduler({ canDryRun: true, description: 'Sends the invoices' })
 class InvoiceScheduler extends BaseScheduler<
@@ -70,6 +75,9 @@ const post = (path: string, body?: unknown): Promise<Response> =>
     body: JSON.stringify(body ?? {}),
   });
 beforeAll(async () => {
+  if (!IS_DIST) {
+    ({ schedulerRunFeed } = await import('../src/run-feed.ts'));
+  }
   AxiosProvider.create().client({ timeoutMs: 5_000 }).attach();
   const server = NodeHttpProvider.create()
     .http({ port: 0, host: '127.0.0.1', contextPath: 'billing' })
@@ -326,16 +334,19 @@ describe('callers and streams', () => {
     await post('/jobs/ReportScheduler/resume');
   });
 
-  test('[scheduler-t184] a stream broken off while it waits for an event ends at once', async () => {
-    const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
-    const next = events.next();
-    assert.equal(await Promise.race([next, pending(30)]), 'pending');
-    const ended = await Promise.race([events.return?.(undefined), pending(200)]);
-    testMatch.same(ended, { done: true, value: undefined });
-    testMatch.same(await next, { done: true, value: undefined });
-  });
+  test.skipIf(IS_DIST)(
+    '[scheduler-t184] a stream broken off while it waits for an event ends at once',
+    async () => {
+      const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
+      const next = events.next();
+      assert.equal(await Promise.race([next, pending(30)]), 'pending');
+      const ended = await Promise.race([events.return?.(undefined), pending(200)]);
+      testMatch.same(ended, { done: true, value: undefined });
+      testMatch.same(await next, { done: true, value: undefined });
+    },
+  );
 
-  test('[scheduler-t185] a client that falls too far behind is ended', async () => {
+  test.skipIf(IS_DIST)('[scheduler-t185] a client that falls too far behind is ended', async () => {
     schedulerRunFeed.configure({ eventPollMs: 5, maxQueuedEvents: 1 });
     try {
       const events = schedulerRunFeed.events(undefined, 'ReportScheduler');
@@ -354,7 +365,7 @@ describe('callers and streams', () => {
     }
   });
 
-  test('[scheduler-t214] a poll that comes while one runs is skipped', async () => {
+  test.skipIf(IS_DIST)('[scheduler-t214] a poll that comes while one runs is skipped', async () => {
     let reads = 0;
     let open = 0;
     let mostOpen = 0;
@@ -387,41 +398,47 @@ describe('callers and streams', () => {
     }
   });
 
-  test('[scheduler-t215] a stream over maxEventStreams is refused with 503 and Retry-After', async () => {
-    schedulerRunFeed.configure({ eventPollMs: 20, maxEventStreams: 1 });
-    // The HTTP streams of the tests above stay open on the server until its next keep-alive
-    // write finds their clients gone; the drain's close ends them.
-    schedulerRunFeed.close();
-    const held = schedulerRunFeed.events(undefined, 'NoSuchJob');
-    try {
-      assert.throws(
-        () => schedulerRunFeed.events(),
-        (e: unknown) => e instanceof EventStreamLimitError,
-      );
-      const refused = await call('/events', { headers: { accept: 'text/event-stream' } });
-      assert.equal(refused.status, 503);
-      assert.equal(refused.headers.get('retry-after'), '5');
-      testMatch.like(await refused.json(), {
-        name: 'leyyo.scheduler.http.EventStreamLimitError',
-        params: { maxEventStreams: 1, retryAfterSeconds: 5 },
-      });
-      await held.return?.(undefined);
-      // A place is free again.
-      const again = schedulerRunFeed.events(undefined, 'NoSuchJob');
-      await again.return?.(undefined);
-    } finally {
-      await held.return?.(undefined);
-      schedulerRunFeed.configure({ eventPollMs: 20 });
-    }
-  });
+  test.skipIf(IS_DIST)(
+    '[scheduler-t215] a stream over maxEventStreams is refused with 503 and Retry-After',
+    async () => {
+      schedulerRunFeed.configure({ eventPollMs: 20, maxEventStreams: 1 });
+      // The HTTP streams of the tests above stay open on the server until its next keep-alive
+      // write finds their clients gone; the drain's close ends them.
+      schedulerRunFeed.close();
+      const held = schedulerRunFeed.events(undefined, 'NoSuchJob');
+      try {
+        assert.throws(
+          () => schedulerRunFeed.events(),
+          (e: unknown) => e instanceof EventStreamLimitError,
+        );
+        const refused = await call('/events', { headers: { accept: 'text/event-stream' } });
+        assert.equal(refused.status, 503);
+        assert.equal(refused.headers.get('retry-after'), '5');
+        testMatch.like(await refused.json(), {
+          name: 'leyyo.scheduler.http.EventStreamLimitError',
+          params: { maxEventStreams: 1, retryAfterSeconds: 5 },
+        });
+        await held.return?.(undefined);
+        // A place is free again.
+        const again = schedulerRunFeed.events(undefined, 'NoSuchJob');
+        await again.return?.(undefined);
+      } finally {
+        await held.return?.(undefined);
+        schedulerRunFeed.configure({ eventPollMs: 20 });
+      }
+    },
+  );
 
-  test('[scheduler-t186] closing the feed (the drain) ends every stream', async () => {
-    const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
-    const next = events.next();
-    await testTool.settle(10);
-    schedulerRunFeed.close();
-    testMatch.same(await Promise.race([next, pending(200)]), { done: true, value: undefined });
-  });
+  test.skipIf(IS_DIST)(
+    '[scheduler-t186] closing the feed (the drain) ends every stream',
+    async () => {
+      const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
+      const next = events.next();
+      await testTool.settle(10);
+      schedulerRunFeed.close();
+      testMatch.same(await Promise.race([next, pending(200)]), { done: true, value: undefined });
+    },
+  );
 });
 
 describe('authorization', () => {

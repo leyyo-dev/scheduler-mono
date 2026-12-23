@@ -70,6 +70,16 @@ standard TC39 decorators, `@leyyo/core` imported first.
   where it has no form (`same`, `like`, `error`, `anyOf`, `text`, `someOf`). Never Vitest's
   `expect`; ESLint asks for `test` and for an assertion in every test.
 - Test runs are quiet: console output shows only for failing tests.
+- `npm run test:dist` runs the tests on the built packages (after `npm run build`);
+  `LEYYO_TEST_MODE` is `dist` then, `source` otherwise (`vitest.shared.ts`). What a package exports
+  is imported by its name, never from `../src/...`; a test reaches an internal through the public
+  API where it can (the records store through `SchedulerRecords`, `recordsStoreOf` of
+  `workspaces/records/test/records-store.ts`). A test that needs an internal module itself (the run
+  feed of `@leyyo/scheduler-http`) is a test of the sources only: it is skipped under `dist`
+  (`test.skipIf(IS_DIST)` / `describe.skipIf(IS_DIST)`) and loads the module with
+  `await import(...)` in a `beforeAll` or in the test, never with a static import, which would
+  register the package's classes a second time beside the built copy (`FQN "…" is already used`)
+  (2026-12-23).
 - The shared test helpers come from the registry: `guardSuite` of `@leyyo/test/vitest` is every
   package's `guard.test.ts`; `testTool` of `@leyyo/core/testing` gives the config sources, the
   rejection reader, `settle(ms)` and the server keys (`envOf`). The base keeps its own

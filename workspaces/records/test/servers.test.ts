@@ -17,7 +17,7 @@ import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
 import type { RecordsSchedulerStore } from '@leyyo/scheduler-records';
-import { recordsSchedulerStore } from '../src/records-scheduler-store.ts';
+import { recordsStoreOf } from './records-store.ts';
 import { schemaRaceTest, sharedStoreScenarios } from './scenarios.ts';
 import { vitestKit } from '@leyyo/test/vitest';
 
@@ -66,7 +66,7 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
     const name = target.store.name;
     schemaRace = await Promise.allSettled(
       [1, 2].map((): Promise<void> =>
-        recordsSchedulerStore({ store: name, shouldCreateCollections: true }).open(),
+        recordsStoreOf({ store: name, shouldCreateCollections: true }).open(),
       ),
     );
   }, SERVER_MS);
@@ -81,7 +81,7 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
   }, SERVER_MS);
 
   const opened = async (): Promise<RecordsSchedulerStore> => {
-    const store = recordsSchedulerStore({ store: target?.store.name ?? '' });
+    const store = recordsStoreOf({ store: target?.store.name ?? '' });
     await store.open();
     await empty(store);
     return store;
