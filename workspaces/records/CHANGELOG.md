@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.21 (2026-12-24)
+
+the lock takes the record packages that try a lost creation race again (scheduler-375)
+
 ## 2.0.20 (2026-12-23)
 
 tests: the suite passes against the built packages (test:dist); internals read from the source only

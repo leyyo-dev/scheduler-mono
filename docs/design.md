@@ -747,7 +747,10 @@ DynamoDB) with no SQL or document code of its own. Its README maps each method o
   itself since entity-711 (`ensure()` up to three times, a deadlocked insert reads again, a
   deadlocked update or remove writes again), so the store has no retry of its own for them; its
   CAS loops still read again on any `ConflictError` (scheduler-t293 checks the race on every
-  server).
+  server). On SQL Server an `ensure()` could still lose the race, now and then in a full run: a
+  table, index or column that the other pod made at the same moment is tried again per statement
+  since `@leyyo/record-sql` 0.1.14 with `@leyyo/record-mssql` 0.1.9 and `@leyyo/record-postgres`
+  0.1.11, the versions the tests ask for (2026-12-24).
 - **One store by name.** The record store is given by name; the layer defines its collections
   once, so no token, object or per-tenant function (section 3.1).
 - **The old stores.** `@leyyo/scheduler-sql` and `@leyyo/scheduler-document` (2.0.0 to 2.0.20 each)
