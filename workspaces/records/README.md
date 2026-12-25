@@ -117,7 +117,7 @@ record now, and the purge removes it once its last heartbeat is older than the p
 - **Outside the caller's transaction.** The runs and the controls are read and written on a connection of their own
   (`shouldJoinTransaction: false` of `@leyyo/record`), also inside `@Transactional`: a rollback
   around a claim or a control change undoes neither
-  (scheduler-t397, scheduler-t398). The connection pool therefore needs more connections than transactions open
+  (scheduler-t406, scheduler-t407). The connection pool therefore needs more connections than transactions open
   at once. On SQLite, with its one connection, they stay in the transaction. It needs
   `@leyyo/record-sql` 0.1.15 or later beside the driver; with an older one they still join the
   transaction, without an error.

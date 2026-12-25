@@ -101,7 +101,7 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
   });
 
   test.runIf(SQL_SERVERS.includes(name))(
-    `[scheduler-t397] records on ${name}: a rollback of the caller's transaction keeps the run and the control written in it`,
+    `[scheduler-t406] records on ${name}: a rollback of the caller's transaction keeps the run and the control written in it`,
     async () => {
       const database = target?.database;
       assert.ok(database !== undefined);

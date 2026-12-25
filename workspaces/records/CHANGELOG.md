@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.23 (2026-12-25)
+
+tests: ids used twice get their own (search-t490, search-t491, scheduler-t406, scheduler-t407)
+
 ## 2.0.22 (2026-12-25)
 
 scheduler: a schedule runs once with several instances and after failures; record state outside the caller's transaction

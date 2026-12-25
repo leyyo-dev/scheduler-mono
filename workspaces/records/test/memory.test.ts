@@ -236,7 +236,7 @@ describe('the records scheduler store', () => {
     testMatch.same(await store.findControl('test.RecordsJob'), { stopped: { at: new Date(0) } });
   });
 
-  test('[scheduler-t398] a write of a run and of a control runs outside the transaction of the caller', async () => {
+  test('[scheduler-t407] a write of a run and of a control runs outside the transaction of the caller', async () => {
     const { store, entity } = await memoryStore();
     const outside = vi.spyOn(entity, 'outsideTransaction');
     assert.equal(await store.claim(record({ runId: 'outside' }), stale(30_000)), 'claimed');
