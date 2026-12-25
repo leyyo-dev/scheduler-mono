@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.24 (2026-12-25)
+
+raise the ranges of packages whose newer names are imported
+
 ## 2.0.23 (2026-12-25)
 
 scheduler: a schedule runs once with several instances and after failures; record state outside the caller's transaction
