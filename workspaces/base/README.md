@@ -140,9 +140,16 @@ after the next run of the job ended. With `canResume` the next run goes on from 
   another pod; the old record becomes `taken-over`, the new run has the trigger `takeover`. Only
   for a job that may run twice, and only with a store the pods share (`@leyyo/scheduler-records`);
   with the store in memory it is a developer error at start.
-  Only a dead pod's run is taken over: one a shutdown cut short (a deploy, a scale down) ends
-  `interrupted` and is not run again before the job's next time; `canResume` lets that run go on
-  from its progress. Give such a job a `shutdownWaitMs` it can end in.
+  A run a shutdown cut short (a deploy, a scale down) is run again too: it ends `interrupted` with
+  `shouldRunAgain`, and 3 beats after its end another pod runs its work, with the trigger
+  `takeover`, its scheduled time and its payload (scheduler-t398, scheduler-t399). Its own record
+  stays `interrupted`; with `canResume` the new run goes on from its progress. The wait is for a job
+  that ignores its signal and works on until its process exits.
+  **Behaviour change (2026-12-25):** before, a cut run waited for the job's next time, so a nightly
+  job cut by a deploy was done a day late. A job that watches its signal and had just finished all
+  its work is `interrupted` too, so it may run twice: that is what at least once means. Runs cut
+  before this version carry no mark and are left alone (scheduler-t400).
+  The takeover of a dry run is a dry run (scheduler-t397); before 2026-12-25 it ran for real.
   A takeover that does not run the job (it is paused, disabled or stopped, or another run of it
   is going) records itself `skipped` and closes the dead run as `abandoned`, with why in its
   `skipReason` (2026-11-26); before, the dead run stayed `running` for good, as its takeover id

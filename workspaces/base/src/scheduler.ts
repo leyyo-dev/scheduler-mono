@@ -103,7 +103,7 @@ export interface TriggerOptions {
 
 /** What a run is started with inside the engine: a trigger's options, and the run it takes over. */
 interface RunOptions extends TriggerOptions {
-  /** The run of a dead pod this run takes over (`delivery: 'at-least-once'`). */
+  /** The run of a dead pod, or a cut one, this run does again (`delivery: 'at-least-once'`). */
   readonly takeover?: RunRecord;
   /**
    * The context of the call that triggered the run, as the headers of an outgoing call
@@ -2448,7 +2448,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         const skipped = this._skipped(base, reason);
         await this._write(skipped);
         this._finished(skipped);
-        if (options.takeover !== undefined) {
+        if (options.takeover?.status === 'running') {
           await this._abandonTakenOver(options.takeover, reason);
         }
         return skipped;
@@ -2509,7 +2509,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     if (outcome === 'taken') {
       this._slots?.give();
       log.debug('run taken by another pod', { job: job.id, runId });
-      if (options.takeover !== undefined) {
+      if (options.takeover?.status === 'running') {
         await this._closeTakenOver(options.takeover, runId);
       }
       return undefined;
@@ -2519,7 +2519,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       const skipped = this._skipped(base, 'overlap');
       log.info('run skipped, the previous one is still going', { job: job.id, runId });
       this._finished(skipped);
-      if (options.takeover !== undefined) {
+      if (options.takeover?.status === 'running') {
         await this._abandonTakenOver(options.takeover, 'overlap');
       }
       return skipped;
@@ -2527,7 +2527,15 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const takeover = options.takeover;
     // The takeover id is claimed now: the dead run ends here before anything else, so a drain
     // that stops the new run never leaves it `running` with its takeover id taken.
-    if (takeover !== undefined) {
+    if (takeover?.status === 'interrupted') {
+      // It ended already and its record says how; only its work is done again.
+      log.warn('run cut short by a shutdown runs again', {
+        job: job.id,
+        runId,
+        cutRunId: takeover.runId,
+        pod: takeover.pod,
+      });
+    } else if (takeover !== undefined) {
       // This pod won the takeover (the claim of its id is atomic): the dead run ends here.
       const takenOver: RunRecord = {
         ...takeover,
@@ -2566,7 +2574,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const previous =
       job.options.canResume === true
         ? takeover !== undefined
-          ? this._previousOf({ ...takeover, status: 'taken-over' })
+          ? this._previousOf(
+              takeover.status === 'interrupted' ? takeover : { ...takeover, status: 'taken-over' },
+            )
           : await this._findPrevious(job.id, runId)
         : undefined;
     if (this._startWindowClosed(options.deadlineAt)) {
@@ -2661,6 +2671,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       status: 'interrupted',
       finishedAt: now,
       durationMs: now.getTime() - base.startedAt.getTime(),
+      ...this._againOf(base.job, 'interrupted'),
     };
     log.info('run did not start', {
       job: base.job,
@@ -2670,6 +2681,13 @@ class SchedulerEngineImpl implements SchedulerEngine {
     await this._write(record);
     this._finished(record);
     return record;
+  }
+
+  /** The mark of a cut run whose job is at least once: another pod does its work (`_takeOver`). */
+  private _againOf(job: string, status: RunStatus): { shouldRunAgain?: true } {
+    return status === 'interrupted' && this._jobs.get(job)?.options.delivery === 'at-least-once'
+      ? { shouldRunAgain: true }
+      : {};
   }
 
   /** The previous run as `ctx.previous` gives it. */
@@ -2852,7 +2870,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
    * Looks for the runs of dead pods: a `running` record whose heartbeat is older than 3 beats (its
    * lease ran out) and that is not a run of this process. For each job with `delivery:
    * 'at-least-once'`, on every beat, it is claimed under a takeover id (the same on every pod, so
-   * one wins) and run again. For the other jobs (`at-most-once`, the default), once per lease
+   * one wins) and run again; so is an `interrupted` run marked `shouldRunAgain`, a lease after its
+   * end, since a job that ignored its signal may work until its process exits. For the other jobs (`at-most-once`, the default), once per lease
    * (3 beats), it is closed `abandoned` (`_abandonDead`), so it never stays `running` for good.
    * Gives the runs it started (detached already): a tick waits for them.
    */
@@ -2889,12 +2908,16 @@ class SchedulerEngineImpl implements SchedulerEngine {
         continue;
       }
       for (const old of runs) {
-        const isDead =
-          old.status === 'running' &&
-          (old.heartbeatAt ?? old.startedAt) < staleBefore &&
-          !mine.has(old.runId) &&
-          !this._takingOver.has(old.runId);
-        if (!isDead) {
+        const isDead = old.status === 'running' && (old.heartbeatAt ?? old.startedAt) < staleBefore;
+        // Its record stays `interrupted`, so the run that did it again is looked for: it is newer,
+        // and the newest runs are read here. The claim of its id decides when it is not found.
+        const isCut =
+          isTakenOver &&
+          old.status === 'interrupted' &&
+          old.shouldRunAgain === true &&
+          (old.finishedAt ?? old.startedAt) < staleBefore &&
+          !runs.some((r) => r.runId === runIds.takeover(old.runId));
+        if ((!isDead && !isCut) || mine.has(old.runId) || this._takingOver.has(old.runId)) {
           continue;
         }
         if (this._startWindowClosed(deadlineAt)) {
@@ -2912,6 +2935,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         const running = this._run(job, 'takeover', old.scheduledAt, runIds.takeover(old.runId), {
           takeover: old,
           deadlineAt,
+          isDryRun: old.isDryRun,
           ...(old.payload === undefined ? {} : { payload: old.payload }),
         }).finally(() => {
           this._takingOver.delete(old.runId);
@@ -3349,6 +3373,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
       ...(end.result === undefined ? {} : { result: end.result }),
       ...(end.error === undefined ? {} : { error: end.error }),
       ...(progress === undefined ? {} : { progress }),
+      ...this._againOf(run.record.job, end.status),
     };
     const closing = this._finishRecording(run).finally(() => {
       this._closing.delete(closing);

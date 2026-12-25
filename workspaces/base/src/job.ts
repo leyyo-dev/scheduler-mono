@@ -52,8 +52,8 @@ export interface JobOptions {
   /** The job honours `ctx.isDryRun`; a dry run of a job without it is refused. */
   readonly canDryRun?: boolean;
   /**
-   * `at-least-once`: a run whose pod died (its heartbeat stopped for 3 beats) is taken over by
-   * another pod. Only for a job that may run twice, and only with a shared store; `at-most-once`
+   * `at-least-once`: a run whose pod died (its heartbeat stopped for 3 beats), or that a shutdown
+   * cut short (`interrupted`, 3 beats after its end), is run again by another pod. Only for a job that may run twice, and only with a shared store; `at-most-once`
    * by default (the user, 2026-11-13).
    */
   readonly delivery?: Delivery;

@@ -1,5 +1,6 @@
 import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
+import { once } from 'node:events';
 import {
   asl,
   callLanguage,
@@ -531,6 +532,40 @@ class KeylessScheduler extends BaseScheduler {
   }
 }
 
+const dryRuns: boolean[] = [];
+
+@Scheduler({ pattern: '0 4 * * *', delivery: 'at-least-once', canDryRun: true })
+class DryTakeoverScheduler extends BaseScheduler {
+  override run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
+    dryRuns.push(ctx.isDryRun);
+    return Promise.resolve({ ok: true });
+  }
+}
+
+const cuts: { trigger: string; payload: unknown; previous: unknown }[] = [];
+let shouldEnd = false;
+
+/** Works until its signal is aborted, unless `shouldEnd`. */
+@Scheduler({ pattern: '0 4 * * *', delivery: 'at-least-once', canResume: true })
+class CutScheduler extends BaseScheduler<{ ok: boolean }, unknown> {
+  override async run(ctx: SchedulerContext<unknown>): Promise<{ ok: boolean }> {
+    cuts.push({ trigger: ctx.trigger, payload: ctx.payload, previous: ctx.previous });
+    ctx.setProgress({ current: 1, key: 'INV-1' });
+    if (!shouldEnd) {
+      await once(ctx.signal, 'abort');
+    }
+    return { ok: true };
+  }
+}
+
+@Scheduler()
+class CutOnceScheduler extends BaseScheduler<{ ok: boolean }> {
+  override async run(ctx: SchedulerContext): Promise<{ ok: boolean }> {
+    await once(ctx.signal, 'abort');
+    return { ok: true };
+  }
+}
+
 /** A store in memory the tests take as shared by the pods. */
 const sharedStore = (): SchedulerStore => {
   const memory = memorySchedulerStore();
@@ -577,6 +612,9 @@ const deadRun = (job: string, runId: string): RunRecord => ({
 describe('at least once and resuming', () => {
   afterEach(() => {
     seen.length = 0;
+    dryRuns.length = 0;
+    cuts.length = 0;
+    shouldEnd = false;
     shouldFail = false;
   });
 
@@ -677,6 +715,136 @@ describe('at least once and resuming', () => {
       [['skipped', 'disabled']],
     );
     testMatch.same(seen, []);
+  });
+
+  test('[scheduler-t397] the takeover of a dead dry run is a dry run too', async () => {
+    const store = sharedStore();
+    await store.update({ ...deadRun('DryTakeoverScheduler', 'dead-dry'), isDryRun: true });
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [DryTakeoverScheduler] });
+    await scheduler.start();
+    await testTool.until(() => dryRuns.length > 0);
+    // Not for real: the run it takes over changed nothing either.
+    assert.deepEqual(dryRuns, [true]);
+    const { items } = await scheduler.history(DryTakeoverScheduler);
+    assert.equal(items.find((r) => r.trigger === 'takeover')?.isDryRun, true);
+  });
+
+  test('[scheduler-t398] an at-least-once run a shutdown cut short runs again on another pod, once, and goes on from its progress', async () => {
+    const store = sharedStore();
+    const startPod = async (): Promise<void> => {
+      schedulerTesting.reset();
+      schedulers.attach('main', store);
+      ManualSchedulerProvider.create()
+        .scheduler({ heartbeatMs: 20, shutdownWaitMs: 1_000 })
+        .attach();
+      scheduler.mount({ jobs: [CutScheduler] });
+      await scheduler.start();
+    };
+    await startPod();
+    const run = scheduler.trigger(CutScheduler, { payload: { day: '2026-12-25' } });
+    await testTool.until(() => cuts.length === 1);
+    await scheduler.drain();
+    const cut = await run.finished;
+    assert.equal(cut.status, 'interrupted');
+    shouldEnd = true;
+    await startPod();
+    await testTool.until(() => cuts.length === 2);
+    await testTool.settle(150);
+    testMatch.same(cuts, [
+      { trigger: 'manual', payload: { day: '2026-12-25' }, previous: undefined },
+      {
+        trigger: 'takeover',
+        payload: { day: '2026-12-25' },
+        previous: {
+          runId: cut.runId,
+          status: 'interrupted',
+          startedAt: cut.startedAt,
+          progress: { current: 1, key: 'INV-1' },
+        },
+      },
+    ]);
+    const { items } = await scheduler.history(CutScheduler);
+    // The history keeps how the first run ended.
+    assert.deepEqual(items.map((r) => `${r.trigger} ${r.status}`).sort(), [
+      'manual interrupted',
+      'takeover success',
+    ]);
+  });
+
+  test('[scheduler-t399] a cut run waits a lease before it runs again: its pod may still be working', async () => {
+    const store = sharedStore();
+    const endedAt = new Date();
+    await store.update({
+      ...deadRun('CutScheduler', 'cut-now'),
+      status: 'interrupted',
+      startedAt: endedAt,
+      heartbeatAt: endedAt,
+      finishedAt: endedAt,
+      shouldRunAgain: true,
+    });
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 100 }).attach();
+    scheduler.mount({ jobs: [CutScheduler] });
+    shouldEnd = true;
+    await scheduler.start();
+    await testTool.until(() => cuts.length === 1);
+    assert.ok(Date.now() - endedAt.getTime() >= 300);
+  });
+
+  test('[scheduler-t400] a cut run without the mark is left alone: at most once, or of a version before', async () => {
+    const store = sharedStore();
+    const finishedAt = new Date(DEAD_AT.getTime() + 5_000);
+    await store.update({
+      ...deadRun('CutScheduler', 'cut-before'),
+      status: 'interrupted',
+      finishedAt,
+    });
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20, shutdownWaitMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [CutScheduler, CutOnceScheduler] });
+    await scheduler.start();
+    const running = scheduler.trigger(CutOnceScheduler);
+    await testTool.settle(150);
+    await scheduler.drain();
+    const record = await running.finished;
+    assert.equal(record.status, 'interrupted');
+    assert.equal(record.shouldRunAgain, undefined);
+    assert.deepEqual(cuts, []);
+  });
+
+  test('[scheduler-t401] a cut run of a paused job is asked for once: its takeover is recorded skipped', async () => {
+    const memory = sharedStore();
+    let claims = 0;
+    const store: SchedulerStore = {
+      ...memory,
+      claim: (record, options) => {
+        claims++;
+        return memory.claim(record, options);
+      },
+    };
+    await store.update({
+      ...deadRun('CutScheduler', 'cut-paused'),
+      status: 'interrupted',
+      finishedAt: new Date(DEAD_AT.getTime() + 5_000),
+      shouldRunAgain: true,
+    });
+    await store.setControl('CutScheduler', {
+      pause: { at: DEAD_AT, reason: 'a release' },
+    });
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [CutScheduler] });
+    await scheduler.start();
+    await testTool.settle(200);
+    const { items } = await scheduler.history(CutScheduler);
+    assert.deepEqual(items.map((r) => `${r.trigger} ${r.status}`).sort(), [
+      'schedule interrupted',
+      'takeover skipped',
+    ]);
+    assert.equal(claims, 0);
+    assert.deepEqual(cuts, []);
   });
 
   test('[scheduler-t223] the control is written by compare-and-set when the store has it', async () => {

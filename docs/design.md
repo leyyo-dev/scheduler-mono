@@ -650,9 +650,12 @@ with the DDL in its README. The records store (section 6.1.5) replaced it.
   time and payload). A winner whose claim got no answer, or that died right after it, writes
   nothing: a pod that finds the takeover id taken by a claim older than 3 beats closes the old
   record itself, by the compare-and-set of `abandon` (scheduler-t393).
-- Only a dead pod's run: one a drain cut short is recorded `interrupted` and is not taken over
-  (scheduler-mono-base-2, written down 2026-12-25). ⚠ Whether another pod should run it at once is
-  open for the user.
+- A run a drain cut short is run again too (scheduler-mono-base-2, 2026-12-25). A store never
+  changes an ended record, so the run is recorded `interrupted` with `shouldRunAgain: true` and stays
+  so; the run that does it again is known by its takeover id among the newest runs, and by the claim of
+  that id when it is not among them. The mark, and not the status alone, decides: the runs cut before
+  this version, some of them weeks old, must not all start after an upgrade. It waits 3 beats
+  from the end, as for a dead pod, since a job that ignores its signal works on until the process exits.
 - A run is stamped (`startedAt`, `heartbeatAt`) when it has its place, not when it begins to wait
   (scheduler-mono-base-1, 2026-12-25): a run that waited 3 beats was born stale, so the overlap check
   let a second one in and another pod's look closed or took over a run that was going. When the claim,

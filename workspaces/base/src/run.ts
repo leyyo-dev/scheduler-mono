@@ -62,6 +62,12 @@ export interface RunRecord {
   readonly triggeredBy?: string;
   /** Who cancelled the run (`cancel(runId, { by })`); its status is then `cancelled`. */
   readonly cancelledBy?: string;
+  /**
+   * Set on an `interrupted` run of a job with `delivery: 'at-least-once'`: a pod runs its work
+   * again, as a run with the trigger `takeover` (scheduler-t398). The record itself stays as it
+   * ended.
+   */
+  readonly shouldRunAgain?: boolean;
 }
 
 /**
