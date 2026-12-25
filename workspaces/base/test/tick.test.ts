@@ -488,6 +488,48 @@ describe('a tick of a platform cron', () => {
     await scheduler.runTick(AT_3_UTC);
     testMatch.same(fences, [7, 8, undefined]);
   });
+
+  test('[scheduler-t408] a drain that begins as a run ends waits until its lock is freed, before the lock store closes', async () => {
+    const store = new Proxy(podStore(), {
+      get: (target, key: keyof SchedulerStore) =>
+        key === 'hasOverlapCheck' ? false : (Reflect.get(target, key) as unknown),
+    });
+    const entered = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    const events: string[] = [];
+    const lockStore: LockStore = {
+      name: 'test',
+      open: () => Promise.resolve(),
+      acquire: () => Promise.resolve(1),
+      renew: () => Promise.resolve(true),
+      release: async () => {
+        entered.resolve(undefined);
+        await gate.promise;
+        events.push('freed');
+        return true;
+      },
+      holder: () => Promise.resolve(undefined),
+    };
+    locks.attach('main', lockStore);
+    onTestFinished(() => {
+      locks.$testReset();
+    });
+    attach(store);
+    scheduler.mount({ jobs: [NightlyScheduler] });
+    const run = scheduler.trigger(NightlyScheduler);
+    // The job has returned and its lock is on its way back: the moment of the SIGTERM.
+    await entered.promise;
+    // The shutdown hooks, which close the lock store, come after the drain.
+    const draining = scheduler.drain().then(() => {
+      events.push('drained');
+    });
+    await testTool.settle(50);
+    testMatch.same(events, []);
+    gate.resolve(undefined);
+    await draining;
+    testMatch.same(events, ['freed', 'drained']);
+    assert.equal((await run.finished).status, 'success');
+  });
 });
 
 let sequence = 0;

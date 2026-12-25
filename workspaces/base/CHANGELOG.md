@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.78 (2026-12-25)
+
+test: a drain that begins as a run ends waits until its lock is freed (scheduler-t408)
+
 ## 2.0.77 (2026-12-25)
 
 ctx.markDone: a shutdown after it leaves the run its end and it never runs again; SCHEDULER_STORE_TIMEOUT_MS
