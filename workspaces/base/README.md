@@ -118,7 +118,10 @@ stopped early. Its result and its added errors are kept in the record, and with 
 run finds it in `ctx.previous`. A job that never looks at `ctx.signal` cannot have stopped because of
 it, so one that ends within `shutdownWaitMs` keeps its `success` or `partial` (scheduler-t380,
 scheduler-t381). A job that watches its signal and had just finished all its work is recorded
-`interrupted` too: the scheduler cannot tell the two apart.
+`interrupted` too: the scheduler cannot tell the two apart, unless the job says so. `ctx.markDone()`,
+called once every write of the run is confirmed, says that its work is done: a shutdown after it leaves
+the run `success` (`partial` with added errors, `failed` when it throws), and an at-least-once job is
+not run again for it (2026-12-25, scheduler-t402; in an isolated job too, without its result, scheduler-t404).
 
 **Behaviour change (2026-12-24):** before, such a run was recorded `success` (or `partial`), and the
 rest of its work showed nowhere. A one job pod (`@leyyo/scheduler-k8s`) now fails for it, as for
@@ -147,7 +150,7 @@ after the next run of the job ended. With `canResume` the next run goes on from 
   that ignores its signal and works on until its process exits.
   **Behaviour change (2026-12-25):** before, a cut run waited for the job's next time, so a nightly
   job cut by a deploy was done a day late. A job that watches its signal and had just finished all
-  its work is `interrupted` too, so it may run twice: that is what at least once means. Runs cut
+  its work is `interrupted` too, so it may run twice, unless it called `ctx.markDone()`. Runs cut
   before this version carry no mark and are left alone (scheduler-t400).
   The takeover of a dry run is a dry run (scheduler-t397); before 2026-12-25 it ran for real.
   A takeover that does not run the job (it is paused, disabled or stopped, or another run of it
@@ -395,7 +398,7 @@ export class ReportScheduler extends BaseScheduler<{ rows: number }> {
   correlation id, `job`, `runId`, `attempt`, `scheduledAt` of `cronCall`) and calls the worker
   through `isolated.entry(record.fqn, record.url)`. In the worker `run(ctx)` sees the same context
   and a `SchedulerContext` with the run's `job`, `runId`, `trigger`, `scheduledAt`, `startedAt`,
-  `payload`, `isDryRun`, `previous`, `fence` and `signal`. `ctx.setProgress` and `ctx.addError` reach the
+  `payload`, `isDryRun`, `previous`, `fence` and `signal`. `ctx.setProgress`, `ctx.markDone` and `ctx.addError` reach the
   run on the main thread as notices (`isolated.notify`), an added error revived as its class;
   `onError` works as for any job, and the result is recorded as it is. The worker's log lines are
   written by the main thread, in the run's context. Triggers, dry runs and payloads work as for any
@@ -510,7 +513,7 @@ ran, and a job without `canOverlap` could run twice at once.
 
 ## When the store does not answer
 
-The reads and the claim before a run and the looks for dead runs end after 15 seconds. A claim
+The reads and the claim before a run and the looks for dead runs end after 15 seconds (`SCHEDULER_STORE_TIMEOUT_MS`, scheduler-t403). A claim
 without an answer skips the run as `store-down` and frees its place (scheduler-t387); a look for dead
 runs is made again at the next beat (scheduler-t386). A claim that still lands after its time leaves
 a `running` record without a run; it is closed or taken over as a dead run is. When it was the claim
@@ -535,6 +538,7 @@ anew.
 | `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | how long a drain waits for each command channel, extension, lock release     |
 | `SCHEDULER_OPEN_TIMEOUT_MS`  | `30000` | how long the start waits for each command channel, extension; `0`: no limit  |
 | `SCHEDULER_HEARTBEAT_MS`     | `10000` | how often a running run writes its heartbeat                                 |
+| `SCHEDULER_STORE_TIMEOUT_MS` | `15000` | how long the store is waited for before a run and in the looks for dead runs |
 | `SCHEDULER_MAX_RUNS_PER_JOB` | `100`   | the most runs the memory store keeps per job; the oldest ended ones go first |
 
 ## Hooks

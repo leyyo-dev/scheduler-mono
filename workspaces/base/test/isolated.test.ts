@@ -183,6 +183,29 @@ describe('a job of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
     await testTool.until(() => isolated.running === 0, { timeoutMs: 15_000 });
   });
 
+  test('[scheduler-t404] a drain that cuts an isolated run ends it interrupted, unless it said its work is done', async () => {
+    for (const [mode, status] of [
+      ['hang', 'interrupted'],
+      ['done', 'success'],
+    ] as const) {
+      schedulerTesting.reset();
+      register();
+      ManualSchedulerProvider.create()
+        .scheduler({ heartbeatMs: 1_000, shutdownWaitMs: 10_000 })
+        .attach();
+      scheduler.mount({ jobs: [] });
+      await scheduler.start();
+      const triggered = scheduler.trigger(FQN, { payload: { mode } });
+      await testTool.until(
+        async () => (await scheduler.history(FQN)).items[0]?.progress?.current === 1,
+        { timeoutMs: 15_000 },
+      );
+      await scheduler.drain();
+      assert.equal((await triggered.finished).status, status, mode);
+      await testTool.until(() => isolated.running === 0, { timeoutMs: 15_000 });
+    }
+  });
+
   test('[scheduler-t357] a cancel aborts the worker, whose job sees its signal (scheduler-272)', async () => {
     register();
     ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();

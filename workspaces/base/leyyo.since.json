@@ -56,6 +56,7 @@
   "leyyo.scheduler.SchedulerConfig.maxRunsPerJob": "2.0.0",
   "leyyo.scheduler.SchedulerConfig.openTimeoutMs": "2.0.0",
   "leyyo.scheduler.SchedulerConfig.shutdownWaitMs": "2.0.0",
+  "leyyo.scheduler.SchedulerConfig.storeTimeoutMs": "2.0.0",
   "leyyo.scheduler.SchedulerMemoryConfig": "2.0.0",
   "leyyo.scheduler.SchedulerMemoryConfig.reason": "2.0.0",
   "leyyo.scheduler.SkipReason": "2.0.0",

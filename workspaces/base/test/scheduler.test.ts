@@ -20,6 +20,7 @@ import {
   ServiceUnavailableError,
   type AnyClass,
   type HookTransport,
+  ConflictError,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
@@ -773,6 +774,62 @@ describe('at least once and resuming', () => {
     ]);
   });
 
+  test('[scheduler-t402] a run that said its work is done keeps its end when a shutdown cuts it, and never runs again', async () => {
+    const store = sharedStore();
+    const seen: string[] = [];
+    @Scheduler({ delivery: 'at-least-once', onError: 'continue' })
+    @Fqn('velo.sales.DoneScheduler')
+    class DoneScheduler extends BaseScheduler<{ ok: boolean }, { how: string }> {
+      override async run(ctx: SchedulerContext<{ how: string }>): Promise<{ ok: boolean }> {
+        const how = ctx.payload?.how ?? '';
+        seen.push(`${ctx.trigger} ${how}`);
+        if (how === 'partial') {
+          ctx.addError(new ConflictError('one item'));
+        }
+        ctx.markDone();
+        await new Promise<void>((resolve) => {
+          if (how !== 'hangs') {
+            ctx.signal.addEventListener('abort', () => {
+              resolve();
+            });
+          }
+        });
+        if (how === 'throws') {
+          throw new ConflictError('the clean-up was cut');
+        }
+        return { ok: true };
+      }
+    }
+    const statuses: string[] = [];
+    for (const how of ['returns', 'partial', 'throws', 'hangs']) {
+      schedulerTesting.reset();
+      schedulers.attach('main', store);
+      ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20, shutdownWaitMs: 60 }).attach();
+      scheduler.mount({ jobs: [DoneScheduler] });
+      await scheduler.start();
+      const run = scheduler.trigger(DoneScheduler, { payload: { how } });
+      await testTool.until(() => seen.some((s) => s.endsWith(how)));
+      await scheduler.drain();
+      // The job that hangs never ends; its record does.
+      const ended = (await store.listRuns('velo.sales.DoneScheduler', { limit: 9, offset: 0 }))
+        .items;
+      statuses.push(`${how} ${ended.find((r) => r.runId === run.runId)?.status ?? ''}`);
+    }
+    schedulerTesting.reset();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 20 }).attach();
+    scheduler.mount({ jobs: [DoneScheduler] });
+    await scheduler.start();
+    await testTool.settle(150);
+    testMatch.same(statuses, [
+      'returns success',
+      'partial partial',
+      'throws failed',
+      'hangs success',
+    ]);
+    assert.ok(!seen.some((s) => s.startsWith('takeover')), seen.join());
+  });
+
   test('[scheduler-t399] a cut run waits a lease before it runs again: its pod may still be working', async () => {
     const store = sharedStore();
     const endedAt = new Date();
@@ -1033,6 +1090,20 @@ describe('at least once and resuming', () => {
       skipReason: 'store-down',
     });
     testMatch.like(await Promise.race([second, pending]), { status: 'success' });
+  });
+
+  test('[scheduler-t403] storeTimeoutMs sets how long a call to the store is waited for', async () => {
+    const store = memorySchedulerStore();
+    store.claim = () => new Promise(() => undefined);
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ storeTimeoutMs: 30 }).attach();
+    scheduler.mount({ jobs: [OnceScheduler] });
+    const run = await Promise.race([
+      scheduler.trigger(OnceScheduler).finished,
+      testTool.settle(1_500).then(() => undefined),
+    ]);
+    testMatch.like(run, { status: 'skipped', skipReason: 'store-down' });
+    assert.throws(() => ManualSchedulerProvider.create().scheduler({ storeTimeoutMs: 0 }).attach());
   });
 
   test('[scheduler-t322] canResume: the run after a dead run closed abandoned goes on from its progress', async () => {

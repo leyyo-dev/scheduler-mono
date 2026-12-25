@@ -6,7 +6,7 @@ import type { SchedulerExtension } from './extension.ts';
  * Leyyo options of every timing provider (`.scheduler(...)`). The store of the runs is not one of
  * them: it is attached to `schedulers` (`SchedulerRecords.create().configure({ store: 'main' })
  * .attach()` of `@leyyo/scheduler-records`; in memory when none is). `maxConcurrency`, `shutdownWaitMs`,
- * `closeTimeoutMs`, `openTimeoutMs` and `heartbeatMs` given here win over `SchedulerConfig` (`SCHEDULER_*`); left
+ * `closeTimeoutMs`, `openTimeoutMs`, `heartbeatMs` and `storeTimeoutMs` given here win over `SchedulerConfig` (`SCHEDULER_*`); left
  * out, the scheduler takes them from there.
  */
 export interface SchedulerOptions {
@@ -35,6 +35,12 @@ export interface SchedulerOptions {
    * 2 147 483 647 (a Node.js timer).
    */
   readonly heartbeatMs?: number;
+  /**
+   * How long the reads and the claim before a run, and the looks for dead runs, wait for the store;
+   * 15 000 by default, at most 2 147 483 647 (a Node.js timer). Longer for a store that is slow by
+   * nature; a claim without an answer skips the run (`store-down`).
+   */
+  readonly storeTimeoutMs?: number;
   /**
    * How opening the store is tried again when it fails (a database down for a moment at start),
    * through `retryTool` of `@leyyo/util-retry`: `DEFAULT_SCHEDULER_OPEN_RETRY` by default (5 tries
@@ -104,6 +110,7 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
   /** How long the start waits for each command channel and extension; `0`: no limit. */
   readonly openTimeoutMs: number;
   readonly heartbeatMs: number;
+  readonly storeTimeoutMs: number;
   readonly openRetry: RetryOptions;
   /**
    * The options as the setup gave them, without defaults: what is left out here the scheduler
@@ -124,6 +131,7 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
       'shutdownWaitMs',
       'closeTimeoutMs',
       'heartbeatMs',
+      'storeTimeoutMs',
     ] as const) {
       const max = option === 'maxConcurrency' ? Number.MAX_SAFE_INTEGER : MAX_TIMER_MS;
       if (!isPositiveInteger(options[option], max)) {
@@ -164,6 +172,7 @@ export abstract class SchedulerProvider<N = unknown> extends Provider<N> {
     this.closeTimeoutMs = options.closeTimeoutMs ?? 10_000;
     this.openTimeoutMs = openTimeoutMs ?? 30_000;
     this.heartbeatMs = options.heartbeatMs ?? 10_000;
+    this.storeTimeoutMs = options.storeTimeoutMs ?? 15_000;
     this.openRetry = options.openRetry ?? DEFAULT_SCHEDULER_OPEN_RETRY;
     retryTool.check(this.openRetry);
   }

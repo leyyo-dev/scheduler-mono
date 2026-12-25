@@ -26,7 +26,7 @@ const isNonNegativeInteger = (value: unknown, max: number): boolean =>
     ['maxConcurrency', 'maxRunsPerJob'].every((field) =>
       isPositiveInteger(values[field], Number.MAX_SAFE_INTEGER),
     ) &&
-    ['shutdownWaitMs', 'closeTimeoutMs', 'heartbeatMs'].every((field) =>
+    ['shutdownWaitMs', 'closeTimeoutMs', 'heartbeatMs', 'storeTimeoutMs'].every((field) =>
       isPositiveInteger(values[field], MAX_TIMER_MS),
     ) &&
     isNonNegativeInteger(values['openTimeoutMs'], MAX_TIMER_MS),
@@ -57,6 +57,12 @@ export class SchedulerConfig {
   /** `SCHEDULER_HEARTBEAT_MS`: how often a running run writes its heartbeat and progress; 10 000. */
   @Field('leyyo.core.Integer')
   heartbeatMs = 10_000;
+  /**
+   * `SCHEDULER_STORE_TIMEOUT_MS`: how long the reads and the claim before a run, and the looks for
+   * dead runs, wait for the store; 15 000. A claim without an answer skips the run (`store-down`).
+   */
+  @Field('leyyo.core.Integer')
+  storeTimeoutMs = 15_000;
   /**
    * `SCHEDULER_MAX_RUNS_PER_JOB`: the most runs the default memory store keeps per job, besides
    * the age (30 days); 100. The oldest ended runs go first, never a running one. Also applies while

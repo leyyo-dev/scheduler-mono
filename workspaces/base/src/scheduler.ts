@@ -14,6 +14,7 @@ import {
   hubSigning,
   isHookTransport,
   isolated,
+  IsolatedAbortedError,
   IsolatedTimeoutError,
   IsolatedWorkerError,
   lazyHost,
@@ -119,9 +120,6 @@ interface RunOptions extends TriggerOptions {
    */
   readonly deadlineAt?: number | undefined;
 }
-
-/** How long a run or the look for dead runs waits for one answer of the store. */
-const STORE_TIMEOUT_MS = 15_000;
 
 /** The statuses of a run that did not finish its work; `canResume` goes on from them. */
 const UNFINISHED: ReadonlySet<RunStatus> = new Set([
@@ -261,6 +259,7 @@ interface Settings {
   readonly closeTimeoutMs: number;
   readonly openTimeoutMs: number;
   readonly heartbeatMs: number;
+  readonly storeTimeoutMs: number;
   readonly openRetry: RetryOptions;
 }
 
@@ -383,6 +382,8 @@ class RunContext implements SchedulerContext<unknown> {
   readonly fence: number | undefined;
   /** Whether the job took its signal: only then can it have stopped early because of it. */
   hasReadSignal = false;
+  /** Whether the job said its work is done: a shutdown after it cuts nothing. */
+  isDone = false;
   private readonly _signal: AbortSignal;
   private readonly _onError: 'stop' | 'continue';
 
@@ -413,6 +414,10 @@ class RunContext implements SchedulerContext<unknown> {
 
   setProgress(progress: SchedulerProgress): void {
     this.progress = progress;
+  }
+
+  markDone(): void {
+    this.isDone = true;
   }
 
   addError(e: unknown, extra: { readonly ref?: string } = {}): void {
@@ -1112,7 +1117,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     await Promise.all([
       ...this._closing,
       ...[...this._active].map((run) =>
-        this._close(run, run.ending ?? { status: 'interrupted' }, run.ctx),
+        this._close(run, run.ending ?? { status: this._cutStatusOf(run.ctx) }, run.ctx),
       ),
       this._purging === undefined
         ? undefined
@@ -1882,6 +1887,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         closeTimeoutMs: given?.closeTimeoutMs ?? loaded.closeTimeoutMs,
         openTimeoutMs: given?.openTimeoutMs ?? loaded.openTimeoutMs,
         heartbeatMs: given?.heartbeatMs ?? loaded.heartbeatMs,
+        storeTimeoutMs: given?.storeTimeoutMs ?? loaded.storeTimeoutMs,
         openRetry: timing?.openRetry ?? DEFAULT_SCHEDULER_OPEN_RETRY,
       };
       this._slots = new Slots(this._settings.maxConcurrency);
@@ -2683,6 +2689,14 @@ class SchedulerEngineImpl implements SchedulerEngine {
     return record;
   }
 
+  /** How a run ends that a drain does not wait for any longer. */
+  private _cutStatusOf(ctx: RunContext): RunStatus {
+    if (!ctx.isDone) {
+      return 'interrupted';
+    }
+    return ctx.errors.length === 0 ? 'success' : 'partial';
+  }
+
   /** The mark of a cut run whose job is at least once: another pod does its work (`_takeOver`). */
   private _againOf(job: string, status: RunStatus): { shouldRunAgain?: true } {
     return status === 'interrupted' && this._jobs.get(job)?.options.delivery === 'at-least-once'
@@ -3043,18 +3057,19 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   /**
-   * The answer of a call to the store, waited for at most `STORE_TIMEOUT_MS`: one that never comes
+   * The answer of a call to the store, waited for at most `storeTimeoutMs`: one that never comes
    * (a connection that died without a word) would end the look for dead runs for good, and hold the
    * place of a run. A claim that still gets through later leaves a run without a heartbeat, which is
    * closed or taken over as the run of a dead pod.
    * @throws {ServiceUnavailableError} When the store took longer.
    */
   private async _inTime<T>(op: string, work: Promise<T>): Promise<T> {
-    if (await timeLimits.outlasts(work, STORE_TIMEOUT_MS)) {
+    const timeoutMs = this._getSettings().storeTimeoutMs;
+    if (await timeLimits.outlasts(work, timeoutMs)) {
       throw new ServiceUnavailableError('The store of the scheduler did not answer in time', {
         store: this._getSettings().store.name,
         op,
-        timeoutMs: STORE_TIMEOUT_MS,
+        timeoutMs,
       });
     }
     return work;
@@ -3198,7 +3213,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
           return;
         }
         const first = ctx.errors[0];
-        const isCut = controller.signal.aborted && this._isDraining;
+        const isCut = controller.signal.aborted && this._isDraining && !ctx.isDone;
         if (result.ok) {
           // A job that breaks its loop on the signal returns like one that finished; what is left
           // of its work must show, so a job that watches its signal is taken as cut short.
@@ -3287,6 +3302,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
         state.isStarted = true;
       } else if (notice.type === 'progress') {
         ctx.setProgress(notice.progress);
+      } else if (notice.type === 'done') {
+        ctx.markDone();
       } else {
         ctx.errors.push(isolatedJobRunner.errorOf(notice));
         ctx.refs.push(notice.ref);
@@ -3324,6 +3341,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
       };
     } catch (e) {
       const error = BaseError.cast(e);
+      if (e instanceof IsolatedAbortedError && ctx.isDone) {
+        // The call ends at the abort, before the worker answers; its work was done by then.
+        return { ok: true, body: undefined };
+      }
       if (e instanceof IsolatedTimeoutError) {
         // The worker's deadline came before the run's own timer: the run ends `timeout` alike.
         onTimeout();

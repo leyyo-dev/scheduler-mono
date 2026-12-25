@@ -49,7 +49,10 @@ export class IsolatedReportScheduler extends BaseScheduler<
         }, 1_000);
       });
     }
-    if (mode === 'hang') {
+    if (mode === 'done') {
+      ctx.markDone();
+    }
+    if (mode === 'hang' || mode === 'done') {
       await new Promise<void>((resolve) => {
         ctx.signal.addEventListener('abort', () => {
           resolve();

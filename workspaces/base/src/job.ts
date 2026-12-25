@@ -102,7 +102,8 @@ export interface SchedulerContext<P = undefined> {
   readonly isDryRun: boolean;
   /**
    * Aborted at `timeoutMs`, at shutdown and by a cancel; long loops check it. A job that took it
-   * and returns after a shutdown aborted it ends `interrupted`, not `success`.
+   * and returns after a shutdown aborted it ends `interrupted`, not `success`, unless it called
+   * `markDone`.
    */
   readonly signal: AbortSignal;
   /** The errors added so far. */
@@ -123,6 +124,14 @@ export interface SchedulerContext<P = undefined> {
   readonly fence: number | undefined;
   /** Where the run is; cheap enough to call on every step. */
   setProgress(progress: SchedulerProgress): void;
+  /**
+   * Says that the work of the run is done, whatever is left in `run` (closing a file, a last log
+   * line). A shutdown that cuts the run after it does not make it `interrupted`: it ends `success`
+   * (`partial` with added errors, `failed` when it throws), and an at-least-once job is not run
+   * again for it. Call it once every write of the run is confirmed. It is not kept in the store: a
+   * run whose pod dies before the end of the run is recorded is still taken over.
+   */
+  markDone(): void;
   /**
    * Adds an error of one item and logs it. With `onError: 'stop'` it throws the error, which
    * ends the run `failed`; with `'continue'` the run goes on and ends `partial`.

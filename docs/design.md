@@ -95,6 +95,7 @@ a restart. Without a loaded config (a test, a script without the lifecycle) the 
 | `SCHEDULER_CLOSE_TIMEOUT_MS` | `10000` | `closeTimeoutMs`                            |
 | `SCHEDULER_OPEN_TIMEOUT_MS`  | `30000` | `openTimeoutMs`                             |
 | `SCHEDULER_HEARTBEAT_MS`     | `10000` | `heartbeatMs`                               |
+| `SCHEDULER_STORE_TIMEOUT_MS` | `15000` | `storeTimeoutMs`                            |
 | `SCHEDULER_MAX_RUNS_PER_JOB` | `100`   | `maxRunsPerJob` of the default memory store |
 
 A value that is not a positive integer (a time at most 2 147 483 647; `openTimeoutMs` may also be

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.77 (2026-12-25)
+
+ctx.markDone: a shutdown after it leaves the run its end and it never runs again; SCHEDULER_STORE_TIMEOUT_MS
+
 ## 2.0.76 (2026-12-25)
 
 an at-least-once run cut short by a shutdown runs again on another pod; the takeover of a dry run stays a dry run

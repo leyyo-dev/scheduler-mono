@@ -44,13 +44,14 @@ export interface IsolatedRunData {
 
 /**
  * What the worker of an isolated run tells the main thread while the run goes (`isolated.notify`):
- * that the job's `run` begins (a failure after it was logged in the worker), its progress, and the
- * errors it adds.
+ * that the job's `run` begins (a failure after it was logged in the worker), its progress, that its
+ * work is done (`ctx.markDone`), and the errors it adds.
  * @internal
  */
 export type IsolatedRunNotice =
   | { readonly type: 'started' }
   | { readonly type: 'progress'; readonly progress: SchedulerProgress }
+  | { readonly type: 'done' }
   | { readonly type: 'error'; readonly error: PublicError; readonly ref: string | undefined };
 
 /**
@@ -94,6 +95,10 @@ class WorkerRunContext implements SchedulerContext<unknown> {
 
   setProgress(progress: SchedulerProgress): void {
     isolated.notify({ type: 'progress', progress } satisfies IsolatedRunNotice);
+  }
+
+  markDone(): void {
+    isolated.notify({ type: 'done' } satisfies IsolatedRunNotice);
   }
 
   addError(e: unknown, extra: { readonly ref?: string } = {}): void {
