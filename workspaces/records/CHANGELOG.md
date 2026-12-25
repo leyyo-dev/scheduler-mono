@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.22 (2026-12-25)
+
+scheduler: a schedule runs once with several instances and after failures; record state outside the caller's transaction
+
 ## 2.0.21 (2026-12-24)
 
 the lock takes the record packages that try a lost creation race again (scheduler-375)

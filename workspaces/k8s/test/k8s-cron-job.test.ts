@@ -154,6 +154,18 @@ describe('the one job mode', () => {
     );
   });
 
+  test('[scheduler-t385] a pod started again within the minute of a failed run fails too; the job is not run again', async () => {
+    K8sCronJobProvider.create().attach();
+    shouldFail = true;
+    const args = ['InvoiceScheduler', '2026-11-13T00:00:00Z'];
+    await assert.rejects(runJobTask.run(args), RunFailedError);
+    shouldFail = false;
+    const again: unknown = await testTool.rejectionOf(runJobTask.run(args));
+    assert.ok(again instanceof RunFailedError);
+    testMatch.like(again.params, { job: 'InvoiceScheduler', status: 'failed' });
+    assert.equal(seen.length, 1);
+  });
+
   test('[scheduler-t198] a missing job, an unknown one and a bad time are refused', async () => {
     K8sCronJobProvider.create().attach();
     await assert.rejects(

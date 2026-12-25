@@ -235,6 +235,16 @@ describe('the records scheduler store', () => {
     assert.equal(await store.controls.get('running:test.RecordsJob'), undefined);
     testMatch.same(await store.findControl('test.RecordsJob'), { stopped: { at: new Date(0) } });
   });
+
+  test('[scheduler-t398] a write of a run and of a control runs outside the transaction of the caller', async () => {
+    const { store, entity } = await memoryStore();
+    const outside = vi.spyOn(entity, 'outsideTransaction');
+    assert.equal(await store.claim(record({ runId: 'outside' }), stale(30_000)), 'claimed');
+    assert.ok(outside.mock.calls.length > 0);
+    outside.mockClear();
+    await store.setControl('test.RecordsJob', {});
+    assert.ok(outside.mock.calls.length > 0);
+  });
 });
 
 describe('the records scheduler store, closing a dead run', () => {

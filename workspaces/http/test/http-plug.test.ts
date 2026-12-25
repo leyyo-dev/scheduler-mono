@@ -399,6 +399,33 @@ describe('callers and streams', () => {
   });
 
   test.skipIf(IS_DIST)(
+    '[scheduler-t388] a read that never answers does not end the polling',
+    async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      let reads = 0;
+      const spy = vi.spyOn(scheduler.commands, 'jobs').mockImplementation(() => {
+        reads++;
+        // The first read of the stream, then a poll that hangs.
+        return reads === 2 ? new Promise(() => undefined) : Promise.resolve([]);
+      });
+      schedulerRunFeed.close();
+      schedulerRunFeed.configure({ eventPollMs: 1_000 });
+      const events = schedulerRunFeed.events(undefined, 'NoSuchJob');
+      try {
+        const next = events.next();
+        await vi.advanceTimersByTimeAsync(20_000);
+        assert.ok(reads > 2, `reads: ${String(reads)}`);
+        await events.return?.(undefined);
+        await next;
+      } finally {
+        spy.mockRestore();
+        vi.useRealTimers();
+        schedulerRunFeed.configure({ eventPollMs: 20 });
+      }
+    },
+  );
+
+  test.skipIf(IS_DIST)(
     '[scheduler-t215] a stream over maxEventStreams is refused with 503 and Retry-After',
     async () => {
       schedulerRunFeed.configure({ eventPollMs: 20, maxEventStreams: 1 });
@@ -426,6 +453,97 @@ describe('callers and streams', () => {
         await held.return?.(undefined);
         schedulerRunFeed.configure({ eventPollMs: 20 });
       }
+    },
+  );
+
+  /** The feed on a store of one job, whose newest run the test sets. */
+  const onRun = async (
+    work: (set: (status: string, progress?: number) => void) => Promise<void>,
+  ): Promise<void> => {
+    const runId = `feed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    let last: object = { runId, job: 'FeedJob', status: 'running' };
+    const spy = vi
+      .spyOn(scheduler.commands, 'jobs')
+      .mockImplementation(() => Promise.resolve([{ job: 'FeedJob', last }] as never));
+    schedulerRunFeed.close();
+    schedulerRunFeed.configure({ eventPollMs: 100 });
+    try {
+      await work((status, progress) => {
+        last = { runId, job: 'FeedJob', status, progress };
+      });
+    } finally {
+      schedulerRunFeed.close();
+      spy.mockRestore();
+      schedulerRunFeed.configure({ eventPollMs: 20 });
+    }
+  };
+  /** Reads a stream on, collecting `type status` of its events. */
+  const collect = (events: AsyncIterable<SchedulerRunEvent>): string[] => {
+    const got: string[] = [];
+    void (async () => {
+      for await (const event of events) {
+        got.push(`${event.type} ${event.run.status}`);
+      }
+    })();
+    return got;
+  };
+
+  test.skipIf(IS_DIST)(
+    '[scheduler-t394] a client that opens takes no change from the open streams',
+    async () => {
+      await onRun(async (set) => {
+        const first = collect(schedulerRunFeed.events());
+        await testTool.settle(150);
+        set('succeeded');
+        const second = collect(schedulerRunFeed.events());
+        await testTool.settle(300);
+        testMatch.same(first, ['state running', 'finished succeeded']);
+        // It has the change as its state; it is not told twice.
+        testMatch.same(second, ['state succeeded']);
+      });
+    },
+  );
+
+  test.skipIf(IS_DIST)(
+    '[scheduler-t395] nor from a client that connects again with its Last-Event-ID',
+    async () => {
+      await onRun(async (set) => {
+        set('running', 1);
+        const held = schedulerRunFeed.events();
+        await held.next();
+        set('running', 2);
+        const { value } = (await held.next()) as { value: SchedulerRunEvent };
+        await held.return?.(undefined);
+        set('succeeded');
+        const other = schedulerRunFeed.events();
+        await other.next();
+        const again = collect(schedulerRunFeed.events(value.id));
+        await testTool.settle(300);
+        testMatch.same(again, ['finished succeeded']);
+      });
+    },
+  );
+
+  test.skipIf(IS_DIST)(
+    '[scheduler-t396] a client gets the changes after its state, a change back to it too',
+    async () => {
+      await onRun(async (set) => {
+        set('running', 1);
+        const got = collect(schedulerRunFeed.events());
+        await testTool.settle(150);
+        set('running', 2);
+        await testTool.settle(150);
+        set('running', 1);
+        await testTool.settle(150);
+        set('succeeded');
+        await testTool.settle(150);
+        testMatch.same(got, [
+          'state running',
+          'progressed running',
+          'progressed running',
+          'finished succeeded',
+        ]);
+      });
     },
   );
 

@@ -76,7 +76,7 @@ export interface SchedulerStore {
    */
   update(record: RunRecord): Promise<void>;
   /**
-   * Closes the run of a dead pod: writes `record` (ended, `abandoned`) only while the stored run is
+   * Closes the run of a dead pod: writes `record` (ended: `abandoned`, or `taken-over`) only while the stored run is
    * still `running` with the heartbeat `record` carries (its `startedAt` without one), as one
    * compare-and-set; `true` when this call wrote it. A heartbeat written since (the pod is alive
    * after all) or another pod that closed it first keeps the stored record, and the call answers

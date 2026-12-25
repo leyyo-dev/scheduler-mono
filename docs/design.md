@@ -183,7 +183,10 @@ missed times are largely Kubernetes's (`concurrencyPolicy: Forbid`, `startingDea
   (Kubernetes gives the pod no scheduled time); two Jobs of one time that start in the same minute
   are claimed once.
 - A run that ends `failed`, `timeout`, `interrupted` or `cancelled` fails the task
-  (`RunFailedError`), so the Job is marked failed; skipped, taken and finished runs end it well.
+  (`RunFailedError`), so the Job is marked failed; skipped and finished runs end it well. A time
+  already taken ends as its recorded run did (scheduler-mono-k8s-1, 2026-12-25): a pod restarted in
+  the same minute must not turn a failed run into a complete Job. It never runs the time again, at
+  most once stays.
 - `check` takes the schedule syntax of Kubernetes (five fields or a descriptor, no seconds, no
   `TZ=`); the time zone is the CronJob's `timeZone`. `jobs` lists what the CronJobs are made from.
 - `misfirePolicy: 'run-once'` is refused with it (the provider has no `lastDue`).
@@ -338,7 +341,10 @@ interface SchedulerProgress {
   destroying it. Croner tries to stop every timer, retaining any failed timer for a later stop.
 - `@OnDrain`: stops new runs, aborts `ctx.signal` of the running ones first, waits for them up to
   `shutdownWaitMs` (setup option, 30 000 by default); a run still going is recorded
-  `interrupted`. Meanwhile the timing provider, command channels and extensions stop, each within
+  `interrupted`, and so is one whose job took `ctx.signal` and returned after the abort without an
+  error, with its result kept (scheduler-mono-F46-Y1, 2026-12-24): the pattern of section 4 breaks
+  its loop and returns, which was recorded `success` and hid the rest of the work. A job that never
+  took the signal keeps its status. Meanwhile the timing provider, command channels and extensions stop, each within
   `closeTimeoutMs` (setup option, 10 000 by default); one that takes longer (a broker that does
   not answer) is logged (`extension not closed: timed out`, `a command channel not stopped: timed
 out`) and left behind, so it never keeps the runs going (2026-11-15).
@@ -641,7 +647,16 @@ with the DDL in its README. The records store (section 6.1.5) replaced it.
   is claimed under a takeover id (a UUID v5 of the dead run's id, the same on every pod), so the
   claim of the store lets one pod win, as for one run per scheduled time. The winner writes the
   old record `taken-over` and runs the job with the trigger `takeover` (the old run's scheduled
-  time and payload).
+  time and payload). A winner whose claim got no answer, or that died right after it, writes
+  nothing: a pod that finds the takeover id taken by a claim older than 3 beats closes the old
+  record itself, by the compare-and-set of `abandon` (scheduler-t393).
+- Only a dead pod's run: one a drain cut short is recorded `interrupted` and is not taken over
+  (scheduler-mono-base-2, written down 2026-12-25). ⚠ Whether another pod should run it at once is
+  open for the user.
+- A run is stamped (`startedAt`, `heartbeatAt`) when it has its place, not when it begins to wait
+  (scheduler-mono-base-1, 2026-12-25): a run that waited 3 beats was born stale, so the overlap check
+  let a second one in and another pod's look closed or took over a run that was going. When the claim,
+  the lock or the load took a beat already, the first heartbeat is written at once.
 - It needs a store the pods share (`isShared` of `SchedulerStore`; `false` for the store in
   memory, `true` for `@leyyo/scheduler-records`): the option without one is the developer error
   `leyyo.scheduler.at-least-once-without-store` at start.
@@ -776,6 +791,9 @@ Statuses: `running`, `success`, `partial`, `failed`, `timeout`, `skipped` (with 
 (cleared by hand, or its pod died and its job is not taken over, section 6.1.2), `cancelled` (section 8), `taken-over` (its pod died and another took it over,
 `delivery: 'at-least-once'`).
 
+- The reads and the claim before a run, and the looks for dead runs, end after 15 seconds
+  (2026-12-25): a claim without an answer skips the run as `store-down` and frees its place, a look
+  without one is made again at the next beat. Before, one lost connection ended the takeover for good.
 - The running pod writes `heartbeatAt` (and the progress) every few seconds. A `running` record
   whose heartbeat stopped is stuck; it can be cleared by hand to `abandoned` (the "reset" of the
   remote control).

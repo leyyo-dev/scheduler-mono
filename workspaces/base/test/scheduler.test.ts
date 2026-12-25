@@ -620,6 +620,42 @@ describe('at least once and resuming', () => {
     ]);
   });
 
+  test('[scheduler-t393] a takeover whose claim got through without an answer closes the dead run, and is taken over itself', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      logger.$testReset();
+    });
+    const memory = sharedStore();
+    const lines = logger.$testCapture();
+    let claims = 0;
+    const store: SchedulerStore = {
+      ...memory,
+      claim: async (record, options) => {
+        const outcome = await memory.claim(record, options);
+        return ++claims === 1 ? new Promise<never>(() => undefined) : outcome;
+      },
+    };
+    await store.update(deadRun('TakeoverScheduler', 'dead-7'));
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [TakeoverScheduler] });
+    await scheduler.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const { items } = await scheduler.history(TakeoverScheduler);
+    const statuses = items.map((r) => `${r.trigger} ${r.status}`).sort();
+    assert.deepEqual(statuses, ['schedule taken-over', 'takeover success', 'takeover taken-over']);
+    assert.equal(seen.length, 1);
+    // The beats after it leave the closed runs alone.
+    const claimed = claims;
+    await vi.advanceTimersByTimeAsync(30_000);
+    assert.equal(claims, claimed);
+    const closed = lines.filter((l) => l.message.startsWith('run of a dead pod taken over'));
+    assert.equal(closed.length, 2);
+  });
+
   test('[scheduler-t222] a takeover skipped for a disabled job closes the dead run as abandoned', async () => {
     const store = sharedStore();
     await store.update(deadRun('TakeoverScheduler', 'dead-3'));
@@ -759,6 +795,76 @@ describe('at least once and resuming', () => {
       seen.map((s) => s.trigger),
       ['manual'],
     );
+  });
+
+  test('[scheduler-t386] a store that never answers a look for dead runs ends only that look: the next one closes them', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const store = memorySchedulerStore();
+    await store.update(deadRun('OnceScheduler', 'dead-6'));
+    const list = store.listRuns.bind(store);
+    let looks = 0;
+    store.listRuns = (job, page) =>
+      ++looks === 1 ? new Promise(() => undefined) : list(job, page);
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000 }).attach();
+    scheduler.mount({ jobs: [OnceScheduler] });
+    await scheduler.start();
+    await vi.advanceTimersByTimeAsync(25_000);
+    assert.ok(looks > 1);
+    assert.equal((await store.findRun('dead-6'))?.status, 'abandoned');
+  });
+
+  test('[scheduler-t389] a run that waited for a place starts when it gets it: it is not dead at its birth, and the wait is not its duration', async () => {
+    const store = memorySchedulerStore();
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 50, maxConcurrency: 1 }).attach();
+    scheduler.mount({ jobs: [LongScheduler, OnceScheduler] });
+    const holder = scheduler.trigger(LongScheduler);
+    await testTool.until(async () => (await store.findRun(holder.runId)) !== undefined);
+    const waiting = scheduler.trigger(OnceScheduler);
+    // Longer than the three beats after which another pod takes a run for dead.
+    await testTool.settle(300);
+    const claimed: number[] = [];
+    const claim = store.claim.bind(store);
+    store.claim = (run, options) => {
+      claimed.push(Date.now() - (run.heartbeatAt ?? run.startedAt).getTime());
+      return claim(run, options);
+    };
+    release();
+    const record = await waiting.finished;
+    assert.equal(record.status, 'success');
+    assert.ok((claimed[0] ?? Infinity) < 100, `age of the claim: ${String(claimed[0])}`);
+    assert.ok((record.durationMs ?? Infinity) < 100);
+    await holder.finished;
+  });
+
+  test('[scheduler-t387] a claim that never answers skips its run and frees its place', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const store = memorySchedulerStore();
+    const claim = store.claim.bind(store);
+    let claims = 0;
+    store.claim = (run, options) =>
+      ++claims === 1 ? new Promise(() => undefined) : claim(run, options);
+    schedulers.attach('main', store);
+    ManualSchedulerProvider.create().scheduler({ heartbeatMs: 1_000, maxConcurrency: 1 }).attach();
+    scheduler.mount({ jobs: [OnceScheduler] });
+    const first = scheduler.trigger(OnceScheduler).finished;
+    const second = scheduler.trigger(OnceScheduler).finished;
+    await vi.advanceTimersByTimeAsync(16_000);
+    const pending = Promise.resolve('pending');
+    testMatch.like(await Promise.race([first, pending]), {
+      status: 'skipped',
+      skipReason: 'store-down',
+    });
+    testMatch.like(await Promise.race([second, pending]), { status: 'success' });
   });
 
   test('[scheduler-t322] canResume: the run after a dead run closed abandoned goes on from its progress', async () => {

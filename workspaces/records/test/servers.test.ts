@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe } from 'vitest';
+import { afterAll, beforeAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { config } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { DocumentCouchbase } from '@leyyo/document-couchbase';
@@ -15,6 +16,7 @@ import { SqlMssql } from '@leyyo/sql-mssql';
 import { SqlMysql } from '@leyyo/sql-mysql';
 import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
+import type { RunRecord } from '@leyyo/scheduler';
 import { schedulerStoreSuite } from '@leyyo/scheduler-testing';
 import type { RecordsSchedulerStore } from '@leyyo/scheduler-records';
 import { recordsStoreOf } from './records-store.ts';
@@ -26,9 +28,14 @@ import { vitestKit } from '@leyyo/test/vitest';
 // and removes it at the end; each test starts on emptied collections.
 const SERVER_MS = 240_000;
 
+/** The databases with transactions a record store joins. */
+const SQL_SERVERS = ['postgres', 'mysql', 'mssql', 'oracle'];
+
 /** The record store of a run and how to remove its place. */
 interface ServerTarget {
   readonly store: RecordStore;
+  /** The SQL database under the store; none on a document database. */
+  readonly database?: { transaction(work: () => Promise<void>): Promise<void> };
   readonly dispose: () => Promise<void>;
 }
 
@@ -92,6 +99,40 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
     schedulerStoreSuite(3, opened);
     sharedStoreScenarios(name, opened);
   });
+
+  test.runIf(SQL_SERVERS.includes(name))(
+    `[scheduler-t397] records on ${name}: a rollback of the caller's transaction keeps the run and the control written in it`,
+    async () => {
+      const database = target?.database;
+      assert.ok(database !== undefined);
+      const store = await opened();
+      const run: RunRecord = {
+        runId: 'kept',
+        job: 'test.RecordsJob',
+        trigger: 'manual',
+        scheduledAt: new Date('2026-11-07T03:00:00.000Z'),
+        startedAt: new Date('2026-11-07T03:00:00.120Z'),
+        pod: 'pod-a',
+        status: 'running',
+        errorCount: 0,
+        correlationId: 'kept',
+        isDryRun: false,
+        timezone: 'UTC',
+      };
+      const options = { canOverlap: true, staleBefore: new Date(0), staleMs: 30_000 };
+      const undone = new Error('the caller rolls back');
+      const rejection = await testTool.rejectionOf(
+        database.transaction(async () => {
+          assert.equal(await store.claim(run, options), 'claimed');
+          await store.setControl(run.job, { stopped: { reason: 'kept', at: new Date() } });
+          throw undone;
+        }),
+      );
+      assert.equal(rejection, undone);
+      assert.equal((await store.findRun('kept'))?.status, 'running');
+      assert.equal((await store.findControl(run.job))?.stopped?.reason, 'kept');
+    },
+  );
 }
 
 describe.skipIf(testTool.envOf('SQL_POSTGRES')['host'] === undefined)(
@@ -111,6 +152,7 @@ describe.skipIf(testTool.envOf('SQL_POSTGRES')['host'] === undefined)(
       await store.connect();
       return {
         store,
+        database,
         dispose: async () => {
           await database.execute(`DROP SCHEMA IF EXISTS ${place} CASCADE`);
           await database.close();
@@ -138,6 +180,7 @@ describe.skipIf(testTool.envOf('SQL_MYSQL')['host'] === undefined)(
       await store.connect();
       return {
         store,
+        database,
         dispose: async () => {
           await database.execute(`DROP DATABASE IF EXISTS ${place}`);
           await database.close();
@@ -168,6 +211,7 @@ describe.skipIf(testTool.envOf('SQL_MSSQL')['host'] === undefined)(
       await store.connect();
       return {
         store,
+        database,
         dispose: async () => {
           const { rows } = await database.execute<{ name: string }>(
             `SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('${place}')`,
@@ -203,6 +247,7 @@ describe.skipIf(testTool.envOf('SQL_ORACLE')['host'] === undefined)(
       await store.connect();
       return {
         store,
+        database,
         dispose: async () => {
           await database.execute(`DROP USER "${place}" CASCADE`);
           await database.close();

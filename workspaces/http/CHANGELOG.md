@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.29 (2026-12-25)
+
+scheduler: a schedule runs once with several instances and after failures; record state outside the caller's transaction
+
 ## 2.0.28 (2026-12-23)
 
 tests: the suite passes against the built packages (test:dist); internals read from the source only

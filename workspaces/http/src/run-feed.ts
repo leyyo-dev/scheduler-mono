@@ -1,4 +1,11 @@
-import { backgroundWork, logger, systemInfo, type StopWork } from '@leyyo/core';
+import {
+  backgroundWork,
+  logger,
+  ServiceUnavailableError,
+  systemInfo,
+  timeLimits,
+  type StopWork,
+} from '@leyyo/core';
 import { scheduler, type RunRecord } from '@leyyo/scheduler';
 import { EventStreamLimitError } from './event-stream-limit.error.ts';
 import type { SchedulerRunEventType } from './scheduler-run-event-type.ts';
@@ -54,7 +61,7 @@ export interface SchedulerRunFeed {
 
 /** The events kept for clients that connect again; older ones get the state instead. */
 const KEPT = 200;
-/** The runs whose last state is remembered, so the store's runs are not sent twice. */
+/** The runs whose last pushed state is remembered, so the store's runs are not sent twice. */
 const SEEN = 1_000;
 /** The events a slow client may fall behind by default. */
 const MAX_QUEUED = 1_000;
@@ -68,6 +75,9 @@ interface Stream {
   readonly push: (event: SchedulerRunEvent) => void;
   readonly end: () => void;
 }
+
+/** How long a poll waits for the store. */
+const READ_TIMEOUT_MS = 15_000;
 
 const log = logger.named('leyyo.scheduler.http.SchedulerRunFeed');
 
@@ -110,9 +120,19 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
     let waiting: ((result: IteratorResult<SchedulerRunEvent>) => void) | undefined;
     let isDone = false;
     const done = (): IteratorResult<SchedulerRunEvent> => ({ done: true, value: undefined });
+    // The state this client got of each run, until the run changes: what the next poll finds new
+    // for the others may be what this one has already.
+    const told = new Map<string, string>();
+    const isTold = (event: SchedulerRunEvent): boolean => {
+      if (told.get(event.run.runId) === this._stateOf(event.run)) {
+        return true;
+      }
+      told.delete(event.run.runId);
+      return false;
+    };
     const stream: Stream = {
       push: (event) => {
-        if (isDone || (job !== undefined && event.run.job !== job)) {
+        if (isDone || (job !== undefined && event.run.job !== job) || isTold(event)) {
           return;
         }
         if (waiting !== undefined) {
@@ -147,7 +167,14 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
     this._streams.add(stream);
     this._startPolling();
     const first = this._firstOf(lastEventId, job).then((events) => {
-      queue.unshift(...events);
+      for (const { type, run } of events) {
+        if (type === 'state') {
+          told.set(run.runId, this._stateOf(run));
+        }
+      }
+      // What a poll pushed before the state came.
+      const early = queue.splice(0).filter((e) => !isTold(e));
+      queue.push(...events, ...early);
     });
     // A failed first read rejects the first `next()`; it is never left unhandled.
     first.catch(() => undefined);
@@ -207,13 +234,8 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
       );
     }
     const id = this._id(this._sequence);
+    // Never remembered as sent: the other clients did not get it, their poll finds the change.
     const states = await scheduler.commands.jobs();
-    // What the client gets as the state is not sent again as a change.
-    for (const state of states) {
-      if (state.last !== undefined) {
-        this._remember(state.last);
-      }
-    }
     return states.flatMap((s) =>
       s.last === undefined || (job !== undefined && s.job !== job)
         ? []
@@ -231,9 +253,14 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
     return Number.isInteger(n) ? n : undefined;
   }
 
+  /** Where a run stands, as a text to compare. */
+  private _stateOf(run: RunRecord): string {
+    return `${run.status} ${JSON.stringify(run.progress ?? null)}`;
+  }
+
   /** Remembers where a run stands; `false` when it stood there already. */
   private _remember(run: RunRecord): boolean {
-    const state = `${run.status} ${JSON.stringify(run.progress ?? null)}`;
+    const state = this._stateOf(run);
     if (this._seen.get(run.runId) === state) {
       return false;
     }
@@ -274,7 +301,14 @@ class SchedulerRunFeedImpl implements SchedulerRunFeed {
 
   private async _poll(): Promise<void> {
     try {
-      for (const state of await scheduler.commands.jobs()) {
+      const reading = scheduler.commands.jobs();
+      // A read that never answers would end the polling: no other one begins while it runs.
+      if (await timeLimits.outlasts(reading, READ_TIMEOUT_MS)) {
+        throw new ServiceUnavailableError('The runs were not read in time', {
+          timeoutMs: READ_TIMEOUT_MS,
+        });
+      }
+      for (const state of await reading) {
         const run = state.last;
         if (run !== undefined) {
           const isKnown = this._seen.has(run.runId);

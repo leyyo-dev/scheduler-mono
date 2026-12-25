@@ -38,6 +38,7 @@ import {
   type LazyRecord,
   type StopWork,
   testResets,
+  timeLimits,
 } from '@leyyo/core';
 import { LockHeldError, locks, type Lease } from '@leyyo/lock';
 import { retryTool, type RetryOptions } from '@leyyo/util-retry';
@@ -118,6 +119,9 @@ interface RunOptions extends TriggerOptions {
    */
   readonly deadlineAt?: number | undefined;
 }
+
+/** How long a run or the look for dead runs waits for one answer of the store. */
+const STORE_TIMEOUT_MS = 15_000;
 
 /** The statuses of a run that did not finish its work; `canResume` goes on from them. */
 const UNFINISHED: ReadonlySet<RunStatus> = new Set([
@@ -372,12 +376,14 @@ class RunContext implements SchedulerContext<unknown> {
   readonly startedAt: Date;
   readonly payload: unknown;
   readonly isDryRun: boolean;
-  readonly signal: AbortSignal;
   readonly errors: BaseError[] = [];
   readonly refs: (string | undefined)[] = [];
   progress: SchedulerProgress | undefined;
   readonly previous: PreviousRun | undefined;
   readonly fence: number | undefined;
+  /** Whether the job took its signal: only then can it have stopped early because of it. */
+  hasReadSignal = false;
+  private readonly _signal: AbortSignal;
   private readonly _onError: 'stop' | 'continue';
 
   constructor(
@@ -395,9 +401,14 @@ class RunContext implements SchedulerContext<unknown> {
     this.startedAt = record.startedAt;
     this.payload = record.payload;
     this.isDryRun = record.isDryRun;
-    this.signal = signal;
+    this._signal = signal;
     this._onError = onError;
     this.previous = previous;
+  }
+
+  get signal(): AbortSignal {
+    this.hasReadSignal = true;
+    return this._signal;
   }
 
   setProgress(progress: SchedulerProgress): void {
@@ -2396,8 +2407,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
       return undefined;
     }
     const settings = this._getSettings();
-    const startedAt = new Date();
-    const base: RunRecord = {
+    let startedAt = new Date();
+    let base: RunRecord = {
       job: job.id,
       runId,
       trigger,
@@ -2417,7 +2428,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     if (trigger !== 'manual') {
       let control: JobControl;
       try {
-        control = await this._controlOf(job.id);
+        control = await this._inTime('control', this._controlOf(job.id));
       } catch (e) {
         return this._storeDown(base, e);
       }
@@ -2451,15 +2462,21 @@ class SchedulerEngineImpl implements SchedulerEngine {
       this._slots?.give();
       return undefined;
     }
+    // The run starts now: with the time before its wait it would be claimed as old as a dead one.
+    startedAt = new Date(Date.now());
+    base = { ...base, startedAt, heartbeatAt: startedAt };
     // A store without an overlap check of its own: the lock of `@leyyo/lock` keeps the overlap.
     const isLocked = job.options.canOverlap !== true && settings.store.hasOverlapCheck === false;
     let outcome: ClaimOutcome;
     try {
-      outcome = await settings.store.claim(base, {
-        canOverlap: job.options.canOverlap === true || isLocked,
-        staleBefore: this._staleBefore(),
-        staleMs: 3 * this._getSettings().heartbeatMs,
-      });
+      outcome = await this._inTime(
+        'claim',
+        settings.store.claim(base, {
+          canOverlap: job.options.canOverlap === true || isLocked,
+          staleBefore: this._staleBefore(),
+          staleMs: 3 * this._getSettings().heartbeatMs,
+        }),
+      );
     } catch (e) {
       this._slots?.give();
       return this._storeDown(base, e);
@@ -2492,6 +2509,9 @@ class SchedulerEngineImpl implements SchedulerEngine {
     if (outcome === 'taken') {
       this._slots?.give();
       log.debug('run taken by another pod', { job: job.id, runId });
+      if (options.takeover !== undefined) {
+        await this._closeTakenOver(options.takeover, runId);
+      }
       return undefined;
     }
     if (outcome === 'overlap') {
@@ -2603,6 +2623,35 @@ class SchedulerEngineImpl implements SchedulerEngine {
     });
   }
 
+  /**
+   * Closes the dead run of a takeover whose id is taken: `taken-over`. The pod that claimed the id
+   * does so itself right after its claim; one that got no answer to its claim, or died, left the
+   * dead run `running`, and every beat would claim it again. So it is closed only once that claim
+   * is older than a lease, and only while it is still the dead one read.
+   */
+  private async _closeTakenOver(dead: RunRecord, takeoverId: string): Promise<void> {
+    const fields = { job: dead.job, runId: takeoverId, takenOver: dead.runId, pod: dead.pod };
+    try {
+      const store = this._getSettings().store;
+      const takeover = await this._inTime('find-run', store.findRun(takeoverId));
+      if (takeover === undefined || takeover.startedAt >= this._staleBefore()) {
+        return;
+      }
+      const takenOver: RunRecord = {
+        ...dead,
+        status: 'taken-over',
+        finishedAt: takeover.startedAt,
+        durationMs: takeover.startedAt.getTime() - dead.startedAt.getTime(),
+      };
+      if (await this._closeDead(takenOver)) {
+        this._finished(takenOver);
+        log.warn('run of a dead pod taken over', fields);
+      }
+    } catch (e) {
+      log.warn('the run of a dead pod could not be closed; the next look tries again', e, fields);
+    }
+  }
+
   /** Records a claimed run that was stopped before its handler could start. */
   private async _notStarted(base: RunRecord, lease?: Lease): Promise<RunRecord> {
     this._free(lease);
@@ -2642,7 +2691,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     const store = this._getSettings().store;
     try {
       for (let offset = 0; offset < 150; offset += 50) {
-        const page = await store.listRuns(job, { limit: 50, offset });
+        const page = await this._inTime('list-runs', store.listRuns(job, { limit: 50, offset }));
         for (const record of page.items) {
           if (
             record.runId === runId ||
@@ -2833,7 +2882,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
       }
       let runs: readonly RunRecord[];
       try {
-        runs = (await store.listRuns(job.id, { limit: 20, offset: 0 })).items;
+        const listing = store.listRuns(job.id, { limit: 20, offset: 0 });
+        runs = (await this._inTime('list-runs', listing)).items;
       } catch (e) {
         log.warn('dead runs could not be looked for', e, { job: job.id });
         continue;
@@ -2882,7 +2932,6 @@ class SchedulerEngineImpl implements SchedulerEngine {
    */
   private async _abandonDead(dead: RunRecord): Promise<void> {
     const settings = this._getSettings();
-    const store = settings.store;
     const lastBeat = dead.heartbeatAt ?? dead.startedAt;
     const leaseEndedAt = new Date(lastBeat.getTime() + 3 * settings.heartbeatMs);
     const now = new Date();
@@ -2894,10 +2943,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     };
     let isClosed: boolean;
     try {
-      isClosed =
-        store.abandon === undefined
-          ? await this._abandonByUpdate(store, abandoned, lastBeat)
-          : await store.abandon(abandoned);
+      isClosed = await this._closeDead(abandoned);
     } catch (e) {
       log.warn('the run of a dead pod could not be closed; the next look tries again', e, {
         job: dead.job,
@@ -2917,6 +2963,19 @@ class SchedulerEngineImpl implements SchedulerEngine {
       leaseEndedAt: leaseEndedAt.toISOString(),
       scheduledAt: dead.scheduledAt.toISOString(),
     });
+  }
+
+  /**
+   * Writes the end of a dead run while it is still the dead one read; whether this call wrote it.
+   */
+  private _closeDead(ended: RunRecord): Promise<boolean> {
+    const store = this._getSettings().store;
+    return this._inTime(
+      'abandon',
+      store.abandon === undefined
+        ? this._abandonByUpdate(store, ended, ended.heartbeatAt ?? ended.startedAt)
+        : store.abandon(ended),
+    );
   }
 
   /**
@@ -2959,6 +3018,24 @@ class SchedulerEngineImpl implements SchedulerEngine {
     }
   }
 
+  /**
+   * The answer of a call to the store, waited for at most `STORE_TIMEOUT_MS`: one that never comes
+   * (a connection that died without a word) would end the look for dead runs for good, and hold the
+   * place of a run. A claim that still gets through later leaves a run without a heartbeat, which is
+   * closed or taken over as the run of a dead pod.
+   * @throws {ServiceUnavailableError} When the store took longer.
+   */
+  private async _inTime<T>(op: string, work: Promise<T>): Promise<T> {
+    if (await timeLimits.outlasts(work, STORE_TIMEOUT_MS)) {
+      throw new ServiceUnavailableError('The store of the scheduler did not answer in time', {
+        store: this._getSettings().store.name,
+        op,
+        timeoutMs: STORE_TIMEOUT_MS,
+      });
+    }
+    return work;
+  }
+
   private _storeDown(base: RunRecord, e: unknown): Promise<RunRecord> {
     const skipped = this._skipped(base, 'store-down');
     log.error('run skipped, the store cannot be reached', e, { job: base.job, runId: base.runId });
@@ -2996,8 +3073,8 @@ class SchedulerEngineImpl implements SchedulerEngine {
       }),
       writes: Promise.resolve(),
       inFlight: 0,
-      // The claim was written just now.
-      lastBeatAt: Date.now(),
+      // The claim's; the job may have been locked and loaded since.
+      lastBeatAt: base.startedAt.getTime(),
       ...(lease === undefined ? {} : { lease }),
     };
     this._active.add(run);
@@ -3020,6 +3097,10 @@ class SchedulerEngineImpl implements SchedulerEngine {
       this._heartbeat(run);
     }, settings.heartbeatMs);
     run.heartbeat.unref();
+    if (Date.now() - run.lastBeatAt >= settings.heartbeatMs) {
+      // A slow claim, lock or load took the time of a beat already.
+      this._heartbeat(run);
+    }
     let timeout: NodeJS.Timeout | undefined;
     const timeoutMs = job.options.timeoutMs;
     const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
@@ -3093,8 +3174,16 @@ class SchedulerEngineImpl implements SchedulerEngine {
           return;
         }
         const first = ctx.errors[0];
+        const isCut = controller.signal.aborted && this._isDraining;
         if (result.ok) {
-          const status: RunStatus = first === undefined ? 'success' : 'partial';
+          // A job that breaks its loop on the signal returns like one that finished; what is left
+          // of its work must show, so a job that watches its signal is taken as cut short.
+          const status: RunStatus =
+            isCut && ctx.hasReadSignal
+              ? 'interrupted'
+              : first === undefined
+                ? 'success'
+                : 'partial';
           const end = {
             status,
             result: this._resultOf(result.body),
@@ -3110,7 +3199,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
         await this._close(
           run,
           {
-            status: controller.signal.aborted && this._isDraining ? 'interrupted' : 'failed',
+            status: isCut ? 'interrupted' : 'failed',
             error,
           },
           ctx,

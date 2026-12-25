@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.75 (2026-12-25)
+
+scheduler: a schedule runs once with several instances and after failures; record state outside the caller's transaction
+
 ## 2.0.74 (2026-12-23)
 
 the memory reason: a blank option no longer hides the variable, and the first use checks a store that no start checked (prd.12)

@@ -100,7 +100,10 @@ export interface SchedulerContext<P = undefined> {
   readonly payload: P | undefined;
   /** The job itself writes nothing when it is set; only a job with `canDryRun` gets it. */
   readonly isDryRun: boolean;
-  /** Aborted at `timeoutMs`, at shutdown and by a cancel; long loops check it. */
+  /**
+   * Aborted at `timeoutMs`, at shutdown and by a cancel; long loops check it. A job that took it
+   * and returns after a shutdown aborted it ends `interrupted`, not `success`.
+   */
   readonly signal: AbortSignal;
   /** The errors added so far. */
   readonly errors: readonly BaseError[];

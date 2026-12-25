@@ -131,6 +131,8 @@ class RecordsSchedulerStoreImpl implements RecordsSchedulerStore {
     const base = {
       namespace: SCHEDULER_RECORDS_NAMESPACE,
       store,
+      // Other pods must see a run and a control at once; a rollback of a job must not undo them.
+      shouldJoinTransaction: false,
       ...(options.clockRefreshMs === undefined ? {} : { clockRefreshMs: options.clockRefreshMs }),
     };
     this.runs = RecordCollection.define({ ...base, name: 'runs', indexes: RUN_INDEXES });

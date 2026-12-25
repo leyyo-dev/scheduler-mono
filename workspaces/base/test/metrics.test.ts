@@ -112,7 +112,8 @@ describe('drain needs', () => {
     await testTool.settle(30);
     await host.stop();
     const record = await run.finished;
-    assert.equal(record.status, 'success');
+    // Its loop stopped at the signal: cut short, with what it did in its result.
+    assert.equal(record.status, 'interrupted');
     assert.ok(Number(record.result?.['synced']) > 0);
   });
 });

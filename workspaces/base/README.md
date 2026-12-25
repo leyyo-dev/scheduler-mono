@@ -112,6 +112,18 @@ export class InvoiceScheduler extends BaseScheduler<{ sent: number }> {
 }
 ```
 
+A run that a shutdown cuts short ends `interrupted`, also when its job returns without an error, as
+the loop above does: a job that took `ctx.signal` and returns after the drain aborted it is taken as
+stopped early. Its result and its added errors are kept in the record, and with `canResume` the next
+run finds it in `ctx.previous`. A job that never looks at `ctx.signal` cannot have stopped because of
+it, so one that ends within `shutdownWaitMs` keeps its `success` or `partial` (scheduler-t380,
+scheduler-t381). A job that watches its signal and had just finished all its work is recorded
+`interrupted` too: the scheduler cannot tell the two apart.
+
+**Behaviour change (2026-12-24):** before, such a run was recorded `success` (or `partial`), and the
+rest of its work showed nowhere. A one job pod (`@leyyo/scheduler-k8s`) now fails for it, as for
+every interrupted run.
+
 A scheduled run is at most once, every run starts from the beginning and a time missed while no
 pod ran is skipped (scheduler-t130, scheduler-t302). A run whose pod died is never run again: once
 its lease ran out (no heartbeat for 3 beats), the next pod that reads it closes it as `abandoned`
@@ -128,6 +140,9 @@ after the next run of the job ended. With `canResume` the next run goes on from 
   another pod; the old record becomes `taken-over`, the new run has the trigger `takeover`. Only
   for a job that may run twice, and only with a store the pods share (`@leyyo/scheduler-records`);
   with the store in memory it is a developer error at start.
+  Only a dead pod's run is taken over: one a shutdown cut short (a deploy, a scale down) ends
+  `interrupted` and is not run again before the job's next time; `canResume` lets that run go on
+  from its progress. Give such a job a `shutdownWaitMs` it can end in.
   A takeover that does not run the job (it is paused, disabled or stopped, or another run of it
   is going) records itself `skipped` and closes the dead run as `abandoned`, with why in its
   `skipReason` (2026-11-26); before, the dead run stayed `running` for good, as its takeover id
@@ -476,6 +491,29 @@ export default {
 
 In tests, `ManualSchedulerProvider` answers `matches` with its `matcher` field and keeps every
 question in `matched`.
+
+## A run that waits for a place
+
+With `maxConcurrency` a run waits until a place is free. Its `startedAt`, its first heartbeat and its
+`durationMs` count from the moment it gets the place, never from the wait (scheduler-t389).
+
+**Behaviour change (2026-12-25):** before, they counted from the start of the wait. A run that waited longer than 3
+beats was written as old as a dead one: another pod took it over or closed it `abandoned` while it
+ran, and a job without `canOverlap` could run twice at once.
+
+## When the store does not answer
+
+The reads and the claim before a run and the looks for dead runs end after 15 seconds. A claim
+without an answer skips the run as `store-down` and frees its place (scheduler-t387); a look for dead
+runs is made again at the next beat (scheduler-t386). A claim that still lands after its time leaves
+a `running` record without a run; it is closed or taken over as a dead run is. When it was the claim
+of a takeover, the dead run it was for is closed `taken-over` by the next look that finds the claim
+older than 3 beats (scheduler-t393); before, it stayed `running` for good and was claimed again on
+every beat.
+
+**Behaviour change (2026-12-25):** these limits are new. Before, one call the store never answered
+kept its place of `maxConcurrency`, and ended the takeover of dead runs until the process started
+anew.
 
 ## Settings
 

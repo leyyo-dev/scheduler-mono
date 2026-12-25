@@ -1,11 +1,14 @@
 import { DeveloperError, logger, tasks } from '@leyyo/core';
-import { scheduler, type RunRecord, type RunStatus } from '@leyyo/scheduler';
+import { scheduler, schedulers, type RunRecord, type RunStatus } from '@leyyo/scheduler';
 import { RunFailedError } from './run-failed.error.ts';
 
 const TASK = 'scheduler.run-job';
 
 /** The statuses of a run that did not finish its work: the task fails. */
 const FAILED: ReadonlySet<RunStatus> = new Set(['failed', 'timeout', 'interrupted', 'cancelled']);
+
+/** The same for the run found behind a time that is claimed: also one whose pod died. */
+const UNDONE: ReadonlySet<RunStatus> = new Set([...FAILED, 'abandoned']);
 
 const log = logger.named('leyyo.scheduler.RunJobTask');
 
@@ -25,10 +28,11 @@ export interface RunJobTask {
    * pending pod, a slow image pull) runs the minute it started: a time Kubernetes starts twice
    * in different minutes is claimed twice. `concurrencyPolicy: Forbid` keeps two pods of a
    * CronJob apart.
-   * @returns Its record; `undefined` when another pod has the time.
+   * @returns Its record; `undefined` when another pod has the time, or ran it well.
    * @throws {DeveloperError} `leyyo.scheduler.k8s.invalid-argument`.
    * @throws {JobNotFoundError} for a name that is no job.
-   * @throws {RunFailedError} for a run that did not finish its work, and for a run skipped because
+   * @throws {RunFailedError} for a run that did not finish its work, also when another pod ran it
+   * (the job is not run again: a time runs at most once), and for a run skipped because
    * the store could not be reached (`store-down`).
    * @see ISO 8601
    */
@@ -45,6 +49,11 @@ class RunJobTaskImpl implements RunJobTask {
     scheduler.mount();
     const record = await scheduler.runDue(job, scheduledAt);
     if (record === undefined) {
+      const known = await this._runOf(job, scheduledAt);
+      if (known !== undefined && UNDONE.has(known.status)) {
+        // A pod Kubernetes started again within the minute: the time ran, its work is not done.
+        throw new RunFailedError({ job, runId: known.runId, status: known.status });
+      }
       log.info('the time is run by another pod', { job, scheduledAt: scheduledAt.toISOString() });
       return undefined;
     }
@@ -54,6 +63,15 @@ class RunJobTaskImpl implements RunJobTask {
       throw new RunFailedError({ job, runId: record.runId, status: record.status });
     }
     return record;
+  }
+
+  /** The run that claimed the time, among the newest ones; read from the store only. */
+  private async _runOf(job: string, scheduledAt: Date): Promise<RunRecord | undefined> {
+    const { items } = await schedulers.get().listRuns(job, { limit: 100, offset: 0 });
+    const at = Math.floor(scheduledAt.getTime() / 1000);
+    return items.find(
+      (r) => r.trigger === 'schedule' && Math.floor(r.scheduledAt.getTime() / 1000) === at,
+    );
   }
 
   /** The start of the minute: Kubernetes schedules have no seconds. */

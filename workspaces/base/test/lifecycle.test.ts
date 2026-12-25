@@ -274,7 +274,8 @@ describe('limits and the lifecycle', () => {
     try {
       await scheduler.drain();
       assert.equal(signal.aborted, true);
-      assert.equal((await run.finished).status, 'success');
+      // It watched its signal and returned because of the drain.
+      assert.equal((await run.finished).status, 'interrupted');
     } finally {
       stop.mockRestore();
       await scheduler.drain();
@@ -289,6 +290,58 @@ describe('limits and the lifecycle', () => {
     assert.equal((await run.finished).status, 'interrupted');
     await testTool.settle(250);
     assert.equal((await scheduler.history(DeafScheduler)).items[0]?.status, 'interrupted');
+  });
+
+  test('[scheduler-t380] a job that breaks its loop at a drain ends interrupted with its result; the next run goes on from it', async () => {
+    const before: (string | undefined)[] = [];
+    @Scheduler({ canResume: true, onError: 'continue' })
+    class LoopJob extends BaseScheduler<{ sent: number }> {
+      override async run(ctx: SchedulerContext): Promise<{ sent: number }> {
+        before.push(ctx.previous?.status);
+        const from = Number(ctx.previous?.progress?.key ?? 0);
+        let sent = 0;
+        for (let index = from + 1; index <= 20; index++) {
+          if (ctx.signal.aborted) {
+            break;
+          }
+          await testTool.settle(5);
+          sent++;
+          ctx.setProgress({ current: index, total: 20, key: String(index) });
+        }
+        return { sent };
+      }
+    }
+
+    const store = memorySchedulerStore();
+    const mountPod = (): void => {
+      schedulers.attach('main', store);
+      ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
+      scheduler.mount({ jobs: [LoopJob] });
+    };
+    mountPod();
+    await scheduler.start();
+    const run = scheduler.trigger(LoopJob);
+    await testTool.settle(30);
+    await scheduler.drain();
+    const cut = await run.finished;
+    assert.equal(cut.status, 'interrupted');
+    const sent = Number(cut.result?.['sent']);
+    assert.ok(sent > 0 && sent < 20);
+    // The next pod.
+    schedulerTesting.reset();
+    mountPod();
+    await scheduler.start();
+    const next = await scheduler.trigger(LoopJob).finished;
+    assert.deepEqual(before, [undefined, 'interrupted']);
+    testMatch.like(next, { status: 'success', result: { sent: 20 - sent } });
+  });
+
+  test('[scheduler-t381] a job that never looks at its signal and ends within the drain is a success', async () => {
+    ManualSchedulerProvider.create().scheduler({ shutdownWaitMs: 1_000 }).attach();
+    const run = scheduler.trigger(DeafScheduler);
+    await testTool.settle(5);
+    await scheduler.drain();
+    assert.equal((await run.finished).status, 'success');
   });
 
   test('[scheduler-t86] invalid setup options are developer errors', () => {
