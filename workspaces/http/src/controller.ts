@@ -113,7 +113,7 @@ const makeController = (): AnyClass => {
   // Its FQN is in Leyyo's scope, so @leyyo/server serves it under /leyyo/; every route asks
   // `authorize` first.
   @Fqn('leyyo.scheduler.http.SchedulerController')
-  @Controller()
+  @Controller({ hasOwnSecurity: true })
   @SchedulerAuthorize()
   class SchedulerController extends SchedulerApi {
     override async jobs(): Promise<HttpList<JobState>> {

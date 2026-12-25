@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.30 (2026-12-25)
+
+http: the controller states hasOwnSecurity: it decides itself who may call it, in a bundle too
+
 ## 2.0.29 (2026-12-25)
 
 scheduler: a schedule runs once with several instances and after failures; record state outside the caller's transaction
