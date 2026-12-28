@@ -34,7 +34,7 @@ afterEach(async () => {
   await isolated.$testReset();
 });
 
-/** The record `leyyo gen` writes for the job, with its URL; `loads` counts imports on this thread. */
+/** The record `leyyo extract` writes for the job, with its URL; `loads` counts imports on this thread. */
 const register = (
   options: { readonly url?: string; readonly data?: Record<string, unknown> } = {},
 ): { loads: number } => {

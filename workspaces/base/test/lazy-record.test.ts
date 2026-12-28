@@ -38,8 +38,8 @@ interface RecordedJob {
 let sequence = 0;
 
 /**
- * Registers the record of a `@Lazy()` job, as `src/leyyo.lazy.gen.ts` does: `recorded` is what
- * `leyyo gen` read from the decorator, `declared` what the class declares when it is imported (they
+ * Registers the record of a `@Lazy()` job, as `src/leyyo/gen/lazy.ts` does: `recorded` is what
+ * `leyyo extract` read from the decorator, `declared` what the class declares when it is imported (they
  * differ for a stale record). Every call gives a new FQN: the catalog is global.
  */
 const recordedJob = (recorded: JobOptions, declared: JobOptions = recorded): RecordedJob => {
@@ -121,7 +121,7 @@ describe('a job of @Lazy()', () => {
   });
 
   test('[scheduler-t265] a stale record warns at the first load, a loaded class runs eager, and a broken record stops the start', async () => {
-    // `leyyo gen` was not run after the pattern changed: timed by the record until the next start.
+    // `leyyo extract` was not run after the pattern changed: timed by the record until the next start.
     const stale = recordedJob({ pattern: '0 3 * * *' }, { pattern: '0 4 * * *' });
     const fake = ManualSchedulerProvider.create().attach();
     const lines = logger.$testCapture();

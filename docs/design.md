@@ -477,27 +477,27 @@ a unit of `@leyyo/core` (`defineUnit`, `catalog.resolve`) only when it is due.
   what a failed load does to a run.
 - A unit loads as a whole, so a job that should load alone has a unit of its own.
 - **`@Lazy()` and its record** (built 2026-11-27, leyyo/common-mono common-1475). A job may keep
-  its options on `@Scheduler` and be marked `@Lazy()` of `@leyyo/core`; `leyyo gen` writes them
-  into `src/leyyo.lazy.gen.ts` (`lazyRecords.register`, kind `scheduler`), which `main.ts` imports
+  its options on `@Scheduler` and be marked `@Lazy()` of `@leyyo/core`; `leyyo extract` writes them
+  into `src/leyyo/gen/lazy.ts` (`lazyRecords.register`, kind `scheduler`), which `main.ts` imports
   first. At mount the scheduler reads `lazyRecords.of('scheduler')` and mounts each job not loaded
   through `lazyHost`, importing nothing; on the load it calls `lazyRecords.verify` with the
   options of the class. A job loaded at start (`LEYYO_LAZY=off`, an early import) is mounted from
   its class as an eager one and verified there. `preloadMs` is an option of
   `JobOptions` (`LazyJobOptions` is an alias of it), so the decorator takes it too. Decisions,
   accepted by the user:
-  - **`scheduler.lazy` stays.** It declares a lazy job without `leyyo gen` (a project without the
+  - **`scheduler.lazy` stays.** It declares a lazy job without `leyyo extract` (a project without the
     CLI, a job defined by a library); a job is declared one way, and a record with a
     `scheduler.lazy` of the same FQN is `leyyo.scheduler.duplicate-job`.
   - **Literal options only.** The start reads the options from the record, without running the
-    class, so `leyyo gen` reads them from the source as literals; a constant or an expression is
-    a problem of `leyyo gen`, not a guess.
+    class, so `leyyo extract` reads them from the source as literals; a constant or an expression is
+    a problem of `leyyo extract`, not a guess.
   - **A hash of the declaration, not of the source.** The record's hash is of its kind and its
     options (canonical JSON), so editing the body of `run`, a comment or the formatting never
     makes the record stale; only a change to what the scheduler reads at start does.
   - **A stale record is a developer warning** (`leyyo.core.lazy.stale.record`, dot case as every
     warning key, so `@Suppress` and `WarningSettings` take it), not an error: the job was timed by
     the record at start, so it keeps the recorded options until the next start and its run goes
-    on; the warning says what to run. `leyyo gen --check` in the commit hook and CI catches it
+    on; the warning says what to run. `leyyo extract --check` in the commit hook and CI catches it
     before.
 - **`@Lazy() @Isolated()`** (leyyo/common-mono common-1463, common-1475). A job whose record says
   `isolated` (with its `url`) is mounted from the record and never loaded on the main thread: every
@@ -896,7 +896,7 @@ only the start and the end of runs, and a transport sends every event.
 `SchedulerCommands` is the one interface of the commands, served by the scheduler
 (`scheduler.commands`): `trigger` (`by` kept as `triggeredBy`), `pause` (`from`, `until`, `reason`,
 `by`), `resume`, `enable`, `disable`, `schedule` / `unschedule` (timed changes, section 6.3),
-`cancel` (aborts the run's `ctx.signal` with a `RunCancelledError`, as a timeout does; the run ends
+`cancel` (aborts the run's `ctx.signal` with a `JobRunCancelledError`, as a timeout does; the run ends
 `cancelled` with `cancelledBy` when its job returns, keeping its place and its `running` record
 until then), `clear`,
 `stopAll`, `startAll`, `state`, `jobs`. Jobs are named by their identity, times are ISO strings.

@@ -338,7 +338,7 @@ preload.
 ### A job marked `@Lazy()`
 
 A job can keep its options on its class and still load late: mark it `@Lazy()` of `@leyyo/core`.
-`leyyo gen` writes the options of its `@Scheduler` into `src/leyyo.lazy.gen.ts` (a record of kind
+`leyyo extract` writes the options of its `@Scheduler` into `src/leyyo/gen/lazy.ts` (a record of kind
 `scheduler`), which `main.ts` imports first; no unit and no `scheduler.lazy` call is written.
 
 ```ts
@@ -358,17 +358,17 @@ export class ReportScheduler extends BaseScheduler<{ rows: number }> {
   imports the file (the record's unit), later runs reuse it, a failed load fails that run only.
   `preloadMs` is an option of `@Scheduler` too, used only for a lazy job.
 - **A stale record.** When the class loads, its `@Scheduler` options are compared with the record;
-  a difference (the options changed and `leyyo gen` was not run) is the developer warning
+  a difference (the options changed and `leyyo extract` was not run) is the developer warning
   `leyyo.core.lazy.stale.record`. The job keeps the recorded options until the next start.
 - **Loaded at start** (`LEYYO_LAZY=off` in tests, or another module imported the file): the job
   is mounted from its class as an eager one (`isLazy: false`), and the record is compared with the
   class there. Core warns `leyyo.core.lazy.loaded.at.start` unless `LEYYO_LAZY=off`.
 - **One declaration.** A job marked `@Lazy()` and declared with `scheduler.lazy` too fails the
   start with `leyyo.scheduler.duplicate-job`.
-- The options must be literal values; `leyyo gen` reports a constant or an expression it cannot
+- The options must be literal values; `leyyo extract` reports a constant or an expression it cannot
   read without running the class.
 
-`scheduler.lazy` stays for a job declared without `leyyo gen`; a job uses one of the two.
+`scheduler.lazy` stays for a job declared without `leyyo extract`; a job uses one of the two.
 
 ### An isolated job: `@Lazy() @Isolated()`
 
@@ -390,7 +390,7 @@ export class ReportScheduler extends BaseScheduler<{ rows: number }> {
 }
 ```
 
-- **The record.** `leyyo gen` writes `url` and `isolated: true` on the job's record (the README of
+- **The record.** `leyyo extract` writes `url` and `isolated: true` on the job's record (the README of
   `@leyyo/core`, "Lazy classes from records"). At start the job is mounted and timed from the
   record as every job of `@Lazy()`; `state` says `isLazy: true`, `isLoaded: false` and
   `isIsolated: true`, and `isLoaded` stays `false` after its runs.
@@ -415,7 +415,7 @@ export class ReportScheduler extends BaseScheduler<{ rows: number }> {
   starts a new worker.
 - **A stale record.** The main thread never loads the class, so the worker compares the class's
   `@Scheduler` options with the hash of the record (scheduler-t270). A difference is the developer warning
-  `leyyo.scheduler.isolated.stale.record` (`leyyo gen` was not run after the options changed); the
+  `leyyo.scheduler.isolated.stale.record` (`leyyo extract` was not run after the options changed); the
   run goes on, and the job keeps the recorded options (its pattern, its `timeoutMs`) until the next
   start.
 - **`preloadMs`** is ignored: a run imports the class in its own worker anyway.

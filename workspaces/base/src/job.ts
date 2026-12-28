@@ -81,7 +81,7 @@ export interface JobOptions {
  * The declaration of a lazy job (`scheduler.lazy(fqn, options)`): the options of `@Scheduler`, kept
  * outside the class, so the job's file is imported only when a run of it is claimed. Its class has
  * `@Scheduler()` without options; this is the job's one declaration. A job marked `@Lazy()` keeps
- * its options on the class instead (`leyyo gen` records them).
+ * its options on the class instead (`leyyo extract` records them).
  */
 export type LazyJobOptions = JobOptions;
 

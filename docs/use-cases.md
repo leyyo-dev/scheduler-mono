@@ -440,8 +440,8 @@ its pattern and timeout where every other job has them: on `@Scheduler` of the c
 **In NestJS.** `@Cron` is read from the loaded provider, so a scheduled method is always loaded at
 start; there is no lazy form to compare with.
 
-**What Leyyo offers.** `@Lazy()` on the job. `leyyo gen` copies the literal options of its
-`@Scheduler` into `src/leyyo.lazy.gen.ts`; the scheduler times the job from that record at start,
+**What Leyyo offers.** `@Lazy()` on the job. `leyyo extract` copies the literal options of its
+`@Scheduler` into `src/leyyo/gen/lazy.ts`; the scheduler times the job from that record at start,
 importing nothing, and the pod that claims a run imports the file. When the class loads, its
 options are compared with the record: a difference is the developer warning
 `leyyo.core.lazy.stale.record`, and the job keeps the recorded options until the next start.
@@ -458,7 +458,7 @@ export class ReportScheduler extends BaseScheduler { ... }
 - One declaration, on the class, as for an eager job; no unit and no `scheduler.lazy` to keep in
   step.
 - A broken pattern in the record still stops the start, before anything is imported.
-- A forgotten `leyyo gen` is named at the first load, not discovered when the job runs at the old
+- A forgotten `leyyo extract` is named at the first load, not discovered when the job runs at the old
   hour.
 
 **scheduler-u266** scheduler-t264, scheduler-t265

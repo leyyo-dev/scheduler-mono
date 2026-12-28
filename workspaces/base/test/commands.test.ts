@@ -8,7 +8,7 @@ import {
   InvalidChangeError,
   InvalidTimeError,
   memorySchedulerStore,
-  RunCancelledError,
+  JobRunCancelledError,
   RunNotActiveError,
   RunNotFoundError,
   Scheduler,
@@ -632,7 +632,7 @@ describe('cancel', () => {
       cancelledBy: 'ops',
     });
     await testTool.settle(20);
-    assert.ok(reason instanceof RunCancelledError);
+    assert.ok(reason instanceof JobRunCancelledError);
     assert.equal((await scheduler.state(WaitingScheduler)).last?.status, 'cancelled');
   });
 

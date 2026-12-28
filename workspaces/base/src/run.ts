@@ -45,7 +45,7 @@ export interface RunRecord {
    * (`abandoned`): why the takeover was skipped.
    */
   readonly skipReason?: SkipReason;
-  /** A `SchedulerResult`, written out: `leyyo gen` records no alias of `Record`. */
+  /** A `SchedulerResult`, written out: `leyyo extract` records no alias of `Record`. */
   readonly result?: Record<string, unknown>;
   readonly progress?: SchedulerProgress;
   readonly errorCount: number;

@@ -181,7 +181,7 @@ export class SchedulerApi {
   @Get('/events')
   @EventStream({ id: 'id' })
   @Input(SchedulerEventsQuery)
-  // The type of an item: leyyo gen records no AsyncIterable return type.
+  // The type of an item: leyyo extract records no AsyncIterable return type.
   @Output(FQN.of('SchedulerRunEvent'))
   events(input: SchedulerEventsQuery): AsyncIterable<SchedulerRunEvent> {
     return contract(input);

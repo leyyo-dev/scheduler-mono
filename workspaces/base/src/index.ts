@@ -22,7 +22,7 @@ export { DryRunRefusedError } from './dry-run-refused.error.ts';
 export { InvalidChangeError } from './invalid-change.error.ts';
 export { InvalidTimeError } from './invalid-time.error.ts';
 export { JobNotFoundError } from './job-not-found.error.ts';
-export { RunCancelledError } from './run-cancelled.error.ts';
+export { JobRunCancelledError } from './job-run-cancelled.error.ts';
 export { RunLeaseLostError } from './run-lease-lost.error.ts';
 export { RunNotActiveError } from './run-not-active.error.ts';
 export { RunNotFoundError } from './run-not-found.error.ts';

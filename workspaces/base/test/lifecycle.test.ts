@@ -18,7 +18,7 @@ import {
   JobControlActionItems,
   JobNotFoundError,
   MisfirePolicyItems,
-  RunCancelledError,
+  JobRunCancelledError,
   RunNotActiveError,
   RunNotFoundError,
   RunNotStuckError,
@@ -466,7 +466,7 @@ describe('en texts', () => {
       JobControlConflictError,
       RunTimeoutError,
       RunNotActiveError,
-      RunCancelledError,
+      JobRunCancelledError,
       InvalidTimeError,
       InvalidChangeError,
     ]) {

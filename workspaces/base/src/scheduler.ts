@@ -51,7 +51,7 @@ import {
 } from './commands.ts';
 import { DryRunRefusedError } from './dry-run-refused.error.ts';
 import { JobNotFoundError } from './job-not-found.error.ts';
-import { RunCancelledError } from './run-cancelled.error.ts';
+import { JobRunCancelledError } from './job-run-cancelled.error.ts';
 import { RunLeaseLostError } from './run-lease-lost.error.ts';
 import { RunNotActiveError } from './run-not-active.error.ts';
 import { RunNotFoundError } from './run-not-found.error.ts';
@@ -649,7 +649,7 @@ export interface SchedulerEngine {
   /** Ends `stopAll`; pauses and remote disables stay. The reason is logged. */
   startAll(options?: { readonly reason?: string; readonly by?: string }): Promise<void>;
   /**
-   * Cancels a run of this process: its `ctx.signal` is aborted with a `RunCancelledError`, and the
+   * Cancels a run of this process: its `ctx.signal` is aborted with a `JobRunCancelledError`, and the
    * run ends `cancelled` when its job returns. Until then it keeps its place (`maxConcurrency`)
    * and its `running` record, so no other run of the job starts beside it; a job that ignores the
    * signal holds them for one heartbeat more, then its run is closed without it (`_end`).
@@ -1300,7 +1300,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
     await this._end(
       run,
       { status: 'cancelled' },
-      new RunCancelledError({ job, runId, ...byOf(options.by) }),
+      new JobRunCancelledError({ job, runId, ...byOf(options.by) }),
     );
   }
 
@@ -1549,7 +1549,7 @@ class SchedulerEngineImpl implements SchedulerEngine {
   }
 
   /**
-   * Mounts a job of `@Lazy()` from its record (`src/leyyo.lazy.gen.ts` of `leyyo gen`), importing
+   * Mounts a job of `@Lazy()` from its record (`src/leyyo/gen/lazy.ts` of `leyyo extract`), importing
    * nothing: the options of its `@Scheduler` as the record keeps them, checked as the class's would
    * be. Its class is checked against the record once it is loaded; the class of an isolated record
    * (`@Isolated()`) is never loaded here, each run imports it in a worker.

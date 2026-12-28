@@ -5,4 +5,4 @@ import { FQN } from './leyyo/namespace.ts';
 @ErrorDef(FQN, {
   message: 'Run {{runId}} of {{job}} was cancelled',
 })
-export class RunCancelledError extends BaseError {}
+export class JobRunCancelledError extends BaseError {}

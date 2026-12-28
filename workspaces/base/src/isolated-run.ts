@@ -125,7 +125,7 @@ export interface IsolatedJobRunner {
   /**
    * In the worker: runs `run` of the job class in the `cron` context the worker opened from the
    * caller's, with the run's fields, as the main thread runs a job that is not isolated. `declared`
-   * is what the class's `@Scheduler` declares: a record that differs is stale (`leyyo gen` was not
+   * is what the class's `@Scheduler` declares: a record that differs is stale (`leyyo extract` was not
    * run), warned as `leyyo.scheduler.isolated.stale.record`; the run goes on.
    * @throws {BaseError} the error that ended the run, when it was not added with `ctx.addError`.
    */
@@ -143,8 +143,8 @@ class IsolatedJobRunnerImpl implements IsolatedJobRunner {
         {
           job: data.job,
           declared,
-          hint: 'The scheduler timed the isolated job by its record at start and never loads the class itself; its worker found that the class declares other options, so leyyo gen was not run after they changed.',
-          fix: 'Run leyyo gen (npm run dev runs it on every change) and commit src/leyyo.lazy.gen.ts; leyyo gen --check in the commit hook and the CI catches it before.',
+          hint: 'The scheduler timed the isolated job by its record at start and never loads the class itself; its worker found that the class declares other options, so leyyo extract was not run after they changed.',
+          fix: 'Run leyyo extract (npm run dev runs it on every change) and commit src/leyyo/gen/lazy.ts; leyyo extract --check in the commit hook and the CI catches it before.',
         },
       );
     }
