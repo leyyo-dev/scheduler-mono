@@ -774,7 +774,7 @@ DynamoDB) with no SQL or document code of its own. Its README maps each method o
   once, so no token, object or per-tenant function (section 3.1).
 - **The old stores.** `@leyyo/scheduler-sql` and `@leyyo/scheduler-document` (2.0.0 to 2.0.20 each)
   were on Verdaccio only, never on npmjs. One repository uses `@leyyo/scheduler-sql`:
-  leyyo/nest-vs-leyyo-mono (`workspaces/cron/leyyo`, `^2.0.7`, a measured sample). So their
+  leyyo/vs-nest-mono (`workspaces/cron/leyyo`, `^2.0.7`, a measured sample). So their
   workspaces were deleted here and the published versions stay on Verdaccio, to be deprecated
   there (`npm deprecate`, by the developer) once that sample moves to the records store. Their
   tables (`scheduler_runs`, `scheduler_controls`) get no migration: the records store does not read
