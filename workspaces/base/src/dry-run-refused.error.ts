@@ -1,5 +1,5 @@
 import { BadRequestError, ErrorDef } from '@leyyo/core';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** A dry run was asked of a job without `canDryRun`. */
 @ErrorDef(FQN, {

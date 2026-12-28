@@ -1,4 +1,5 @@
 import { Config, Field } from '@leyyo/core';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The longest delay of a Node.js timer; a longer one fires at once. */
 const MAX_TIMER_MS = 2_147_483_647;
@@ -20,7 +21,7 @@ const isNonNegativeInteger = (value: unknown, max: number): boolean =>
  * needs a restart. Every value is a positive integer (`openTimeoutMs` may be 0: no limit); a time
  * is in whole milliseconds, at most 2 147 483 647 (a Node.js timer).
  */
-@Config('leyyo.scheduler.SchedulerConfig', {
+@Config(FQN, {
   prefix: 'SCHEDULER',
   validate: (values) =>
     ['maxConcurrency', 'maxRunsPerJob'].every((field) =>

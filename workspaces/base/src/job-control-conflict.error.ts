@@ -1,5 +1,5 @@
 import { ConflictError, ErrorDef } from '@leyyo/core';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /**
  * The control of a job kept changing between a store's read and its compare-and-set write

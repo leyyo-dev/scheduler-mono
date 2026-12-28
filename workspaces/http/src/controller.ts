@@ -40,6 +40,7 @@ import {
   type SchedulerRunEvent,
   type SchedulerRunFeedOptions,
 } from './run-feed.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** One call of the remote control, as `authorize` sees it. */
 export interface SchedulerHttpCall {
@@ -78,7 +79,7 @@ let authorized: SchedulerHttpAuthorize | undefined;
 
 /** Runs `authorize` before every route of the controller; `false` is 403 `ForbiddenError`. */
 const authorizeDef = defineCheck({
-  fqn: 'leyyo.scheduler.http.SchedulerAuthorize',
+  fqn: FQN.of('SchedulerAuthorize'),
   contexts: ['http'],
   failure: ForbiddenError,
   callback: (ctx: HandlerContext) => {
@@ -112,7 +113,7 @@ const byCaller = (): { by?: string } => {
 const makeController = (): AnyClass => {
   // Its FQN is in Leyyo's scope, so @leyyo/server serves it under /leyyo/; every route asks
   // `authorize` first.
-  @Fqn('leyyo.scheduler.http.SchedulerController')
+  @Fqn(FQN)
   @Controller({ hasOwnSecurity: true })
   @SchedulerAuthorize()
   class SchedulerController extends SchedulerApi {

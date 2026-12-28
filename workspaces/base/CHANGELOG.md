@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.79 (2026-12-28)
+
+the leyyo files stand in src/leyyo/ and names are FQN.of (fil.2); the system files are the ones every repository shares (tol.3.1); every lint rule of leyyo is on
+
 ## 2.0.78 (2026-12-25)
 
 test: a drain that begins as a run ends waits until its lock is freed (scheduler-t408)

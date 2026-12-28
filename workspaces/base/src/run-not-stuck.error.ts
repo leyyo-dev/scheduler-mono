@@ -1,5 +1,5 @@
 import { ConflictError, ErrorDef } from '@leyyo/core';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** A run that is not stuck (finished, or running with a fresh heartbeat) cannot be cleared. */
 @ErrorDef(FQN, {

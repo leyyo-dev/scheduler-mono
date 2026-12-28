@@ -4,10 +4,12 @@
     "name": "@leyyo/scheduler-http"
   },
   "packages": {
+    "leyyo.http": "@leyyo/common-http",
     "leyyo.scheduler": "@leyyo/scheduler"
   },
   "versions": {
-    "@leyyo/scheduler": "2.0.40"
+    "@leyyo/common-http": "2.0.90",
+    "@leyyo/scheduler": "2.0.78"
   },
   "types": {
     "leyyo.scheduler.http.HttpSchedulerApiOptions": {

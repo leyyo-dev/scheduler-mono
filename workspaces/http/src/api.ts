@@ -15,7 +15,7 @@ import {
   Status,
 } from '@leyyo/common-http';
 import type { JobState, RunRecord } from '@leyyo/scheduler';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 import type { SchedulerRunEvent } from './run-feed.ts';
 
 /** A job named in the path by its identity (its class's FQN). */

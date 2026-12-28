@@ -7,6 +7,7 @@ import { RunNotFoundError } from './run-not-found.error.ts';
 import type { RunRecord } from './run.ts';
 import { ScheduledActionItems, type ScheduledAction } from './scheduled-action.ts';
 import type { JobState, SchedulerEngine } from './scheduler.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** A change of a job planned for a time, as a command gives it. */
 export interface ScheduledChange {
@@ -218,7 +219,7 @@ export const SCHEDULER_TARGETED_CHANNELS: ReadonlySet<string> = new Set([
 /** How often a refused command is warned about per channel and reason, at most. */
 const REFUSED_WARN_MS = 60_000;
 
-const log = logger.named('leyyo.scheduler.SchedulerCommandRouter');
+const log = logger.named(FQN.of('SchedulerCommandRouter'));
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 

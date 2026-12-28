@@ -7,7 +7,7 @@ import { RunStatusItems } from './run-status.ts';
 import { RunTriggerItems } from './run-trigger.ts';
 import { ScheduledActionItems } from './scheduled-action.ts';
 import { SkipReasonItems } from './skip-reason.ts';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 // The FQNs of the literal lists: their texts are under them (`assets/i18n`).
 defineLiteral(RunStatusItems, FQN.of('RunStatus'));

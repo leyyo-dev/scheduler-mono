@@ -16,6 +16,7 @@ import { ErrorModeItems, type ErrorMode } from './error-mode.ts';
 import { MisfirePolicyItems, type MisfirePolicy } from './misfire-policy.ts';
 import type { RunRecord, SchedulerProgress, SchedulerResult } from './run.ts';
 import type { RunTrigger } from './run-trigger.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** Options of `@Scheduler`: the job's declaration in code; nothing remote changes them. */
 export interface JobOptions {
@@ -229,9 +230,9 @@ export const checkJobOptions = (options: JobOptions | undefined): void => {
 };
 
 /** The host decorator of jobs. */
-export const schedulerDef = builtin('leyyo.scheduler.Scheduler', () =>
+export const schedulerDef = builtin(FQN.of('Scheduler'), () =>
   defineHost<JobOptions | undefined>({
-    fqn: 'leyyo.scheduler.Scheduler',
+    fqn: FQN.of('Scheduler'),
     context: 'cron',
     stereotype: 'scheduler',
     validate: checkJobOptions,
@@ -239,8 +240,8 @@ export const schedulerDef = builtin('leyyo.scheduler.Scheduler', () =>
 );
 
 /** The endpoint of a job: `run` of `BaseScheduler`. */
-const runDef = builtin('leyyo.scheduler.Run', () =>
-  defineEndpoint({ fqn: 'leyyo.scheduler.Run', context: 'cron' }),
+const runDef = builtin(FQN.of('Run'), () =>
+  defineEndpoint({ fqn: FQN.of('Run'), context: 'cron' }),
 );
 
 /**

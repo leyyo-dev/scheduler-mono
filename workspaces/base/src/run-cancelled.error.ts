@@ -1,5 +1,5 @@
 import { BaseError, ErrorDef } from '@leyyo/core';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** A run was cancelled (`cancel`); the reason its `ctx.signal` gets. */
 @ErrorDef(FQN, {

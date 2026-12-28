@@ -6,8 +6,9 @@ import {
   type SchedulerProviderJob,
   type SchedulerSetupOptions,
 } from '@leyyo/scheduler';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.scheduler.CronerProvider');
+const log = logger.named(FQN.of('CronerProvider'));
 
 /** croner's options that Leyyo owns; given ones are overridden and warned about. */
 const OWNED: readonly (keyof CronOptions)[] = ['timezone', 'protect', 'paused', 'name', 'catch'];

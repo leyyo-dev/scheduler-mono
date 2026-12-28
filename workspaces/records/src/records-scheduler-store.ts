@@ -15,6 +15,7 @@ import {
   type RunRecord,
   type SchedulerStore,
 } from '@leyyo/scheduler';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The namespace of the collections: the tables are `{prefix}scheduler_runs` and `_controls`. */
 export const SCHEDULER_RECORDS_NAMESPACE = 'scheduler';
@@ -104,7 +105,7 @@ type StoredRun = {
   readonly [K in keyof RunRecord]: RunRecord[K] extends Date | undefined ? string : RunRecord[K];
 } & { readonly startedMs: number; readonly scheduledMs: number };
 
-const log = logger.named('leyyo.scheduler.records.RecordsSchedulerStore');
+const log = logger.named(FQN.of('RecordsSchedulerStore'));
 
 /** A value as a record: dates become ISO strings, `undefined` fields go. */
 const bodyOf = (value: object): StoreValue => JSON.parse(JSON.stringify(value)) as StoreValue;

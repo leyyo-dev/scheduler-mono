@@ -9,6 +9,7 @@ import {
 import { scheduler, type RunRecord } from '@leyyo/scheduler';
 import { EventStreamLimitError } from './event-stream-limit.error.ts';
 import type { SchedulerRunEventType } from './scheduler-run-event-type.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** One event of the scheduler's event stream (`GET /leyyo/scheduler/events`). */
 export interface SchedulerRunEvent {
@@ -79,7 +80,7 @@ interface Stream {
 /** How long a poll waits for the store. */
 const READ_TIMEOUT_MS = 15_000;
 
-const log = logger.named('leyyo.scheduler.http.SchedulerRunFeed');
+const log = logger.named(FQN.of('SchedulerRunFeed'));
 
 class SchedulerRunFeedImpl implements SchedulerRunFeed {
   private _pollMs = 2_000;

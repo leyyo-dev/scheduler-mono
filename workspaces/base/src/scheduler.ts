@@ -90,6 +90,7 @@ import type { RunTrigger } from './run-trigger.ts';
 import type { SkipReason } from './skip-reason.ts';
 import { schedulers } from './schedulers.ts';
 import type { ClaimOutcome, SchedulerStore } from './store.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** Options of a manual run: `scheduler.trigger(InvoiceScheduler, { payload })`. */
 export interface TriggerOptions {
@@ -441,7 +442,7 @@ const SHARED_COMMANDS: ReadonlySet<string> = new Set([
   SCHEDULER_COMMAND_CHANNELS.clearRun,
 ]);
 
-const log = logger.named('leyyo.scheduler.Scheduler');
+const log = logger.named(FQN.of('Scheduler'));
 
 /** The short form of an error a record keeps. */
 const runErrorOf = (error: BaseError, ref: string | undefined): RunError => ({

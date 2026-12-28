@@ -1,4 +1,5 @@
 import { defineAslRules, type AslRuleSet } from '@leyyo/core';
+import { FQN } from './leyyo/namespace.ts';
 
 /**
  * What a run knows about itself (`ctx.9`), in its `cron` context; never propagated, it describes
@@ -19,7 +20,7 @@ export interface CronCallFields {
 
 /** The run of the running `cron` context: `cronCall.job`, `cronCall.runId`. */
 export const cronCall: AslRuleSet<CronCallFields> = defineAslRules<CronCallFields>(
-  'leyyo.scheduler.CronCall',
+  FQN.of('CronCall'),
   {
     job: { type: 'leyyo.core.PlainText', kinds: ['cron'] },
     runId: { type: 'leyyo.core.PlainText', kinds: ['cron'] },

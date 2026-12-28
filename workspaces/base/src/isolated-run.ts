@@ -16,6 +16,7 @@ import type { ErrorMode } from './error-mode.ts';
 import type { PreviousRun, SchedulerContext } from './job.ts';
 import type { SchedulerProgress } from './run.ts';
 import type { RunTrigger } from './run-trigger.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /**
  * What a run of an isolated job (`@Lazy() @Isolated()`) hands its worker: the facts of the run as
@@ -62,7 +63,7 @@ export type IsolatedRunNotice =
 export type IsolatedRunAnswer =
   { readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly added: number };
 
-const log = logger.named('leyyo.scheduler.Scheduler');
+const log = logger.named(FQN.of('Scheduler'));
 
 /** The `SchedulerContext` of a run in its worker: its progress and errors go to the main thread. */
 class WorkerRunContext implements SchedulerContext<unknown> {
