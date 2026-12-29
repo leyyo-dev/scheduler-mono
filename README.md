@@ -35,16 +35,16 @@ commands, HTTP adds a run hook and the endpoints of the remote control. A hook
 (`docs/hooks.md` of leyyo/common-mono). Each workspace versions on its own. The design is in
 `docs/design.md`.
 
-| Workspace | Folder                 | Package                      | What it is                                                                     |
-| --------- | ---------------------- | ---------------------------- | ------------------------------------------------------------------------------ |
-| base      | `workspaces/base`      | `@leyyo/scheduler`           | the scheduler base                                                             |
-| testing   | `workspaces/testing`   | `@leyyo/scheduler-testing`   | the shared provider and store tests, on Vitest; a dev dependency of tests only |
-| croner    | `workspaces/croner`    | `@leyyo/scheduler-croner`    | the timing provider on croner                                                  |
-| node-cron | `workspaces/node-cron` | `@leyyo/scheduler-node-cron` | the timing provider on node-cron                                               |
-| records   | `workspaces/records`   | `@leyyo/scheduler-records`   | the store on the system records of `@leyyo/record`                             |
-| broker    | `workspaces/broker`    | `@leyyo/scheduler-broker`    | run events and commands on a broker                                            |
-| http      | `workspaces/http`      | `@leyyo/scheduler-http`      | the HTTP run hook and the remote control endpoints                             |
-| k8s       | `workspaces/k8s`       | `@leyyo/scheduler-k8s`       | the Kubernetes CronJob provider, the one job mode                              |
+| Workspace                                                                               | Package                                                                                  | What it is                                                                     |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| [base](https://github.com/leyyo-dev/scheduler-mono/tree/main/workspaces/base)           | [`@leyyo/scheduler`](https://www.npmjs.com/package/@leyyo/scheduler)                     | the scheduler base                                                             |
+| [testing](https://github.com/leyyo-dev/scheduler-mono/tree/main/workspaces/testing)     | [`@leyyo/scheduler-testing`](https://www.npmjs.com/package/@leyyo/scheduler-testing)     | the shared provider and store tests, on Vitest; a dev dependency of tests only |
+| [croner](https://github.com/leyyo-dev/scheduler-mono/tree/main/workspaces/croner)       | [`@leyyo/scheduler-croner`](https://www.npmjs.com/package/@leyyo/scheduler-croner)       | the timing provider on croner                                                  |
+| [node-cron](https://github.com/leyyo-dev/scheduler-mono/tree/main/workspaces/node-cron) | [`@leyyo/scheduler-node-cron`](https://www.npmjs.com/package/@leyyo/scheduler-node-cron) | the timing provider on node-cron                                               |
+| [records](https://github.com/leyyo-dev/scheduler-mono/tree/main/workspaces/records)     | [`@leyyo/scheduler-records`](https://www.npmjs.com/package/@leyyo/scheduler-records)     | the store on the system records of `@leyyo/record`                             |
+| [broker](https://github.com/leyyo-dev/scheduler-mono/tree/main/workspaces/broker)       | [`@leyyo/scheduler-broker`](https://www.npmjs.com/package/@leyyo/scheduler-broker)       | run events and commands on a broker                                            |
+| [http](https://github.com/leyyo-dev/scheduler-mono/tree/main/workspaces/http)           | [`@leyyo/scheduler-http`](https://www.npmjs.com/package/@leyyo/scheduler-http)           | the HTTP run hook and the remote control endpoints                             |
+| [k8s](https://github.com/leyyo-dev/scheduler-mono/tree/main/workspaces/k8s)             | [`@leyyo/scheduler-k8s`](https://www.npmjs.com/package/@leyyo/scheduler-k8s)             | the Kubernetes CronJob provider, the one job mode                              |
 
 ## Commands
 
