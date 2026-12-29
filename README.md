@@ -18,6 +18,8 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+_Components for scheduling recurring jobs with cron and other scheduling mechanisms._
+
 🟩 leyyo
 🟩 monorepo
 
