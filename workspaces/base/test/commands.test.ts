@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { generateKeyPairSync } from 'node:crypto';
 import { config, developerWarnings, hubSigning, logger, systemInfo } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
+import { MemoryHub } from '@leyyo/common-testing';
 import {
   BaseScheduler,
   InvalidChangeError,
@@ -22,7 +23,6 @@ import {
   type SchedulerStore,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeTransport } from './fake.ts';
 
 @Scheduler({ pattern: '0 3 * * *' })
 class NightlyScheduler extends BaseScheduler {
@@ -81,39 +81,39 @@ afterEach(() => {
 
 describe('commands from a transport', () => {
   test('[scheduler-t51] every command channel is consumed and runs its command', async () => {
-    const transport = new FakeTransport();
-    scheduler.hook(transport);
+    const central = MemoryHub.create();
+    scheduler.hook(central.transport());
     const fake = await start();
     const ch = SCHEDULER_COMMAND_CHANNELS;
-    testMatch.same([...transport.handlers.keys()].sort(), Object.values(ch).sort());
+    testMatch.same([...central.consumed.keys()].sort(), Object.values(ch).sort());
 
     const service = systemInfo.serviceName;
     assert.equal(
-      await transport.deliver(ch.triggerJob, { service, job: 'NightlyScheduler', by: 'alice' }),
-      true,
+      await central.publish(ch.triggerJob, { service, job: 'NightlyScheduler', by: 'alice' }),
+      1,
     );
     await testTool.settle(20);
     const manual = (await scheduler.history(NightlyScheduler)).items[0];
     testMatch.like(manual, { trigger: 'manual', status: 'success', triggeredBy: 'alice' });
 
-    await transport.deliver(ch.pauseJob, { job: 'NightlyScheduler', reason: 'window' });
+    await central.publish(ch.pauseJob, { job: 'NightlyScheduler', reason: 'window' });
     assert.equal(outcome(await tick(fake)), 'skipped:paused');
-    await transport.deliver(ch.resumeJob, { job: 'NightlyScheduler' });
+    await central.publish(ch.resumeJob, { job: 'NightlyScheduler' });
     assert.equal(outcome(await tick(fake)), 'success:');
 
-    await transport.deliver(ch.disableJob, { job: 'NightlyScheduler', reason: 'broken' });
+    await central.publish(ch.disableJob, { job: 'NightlyScheduler', reason: 'broken' });
     assert.equal(outcome(await tick(fake)), 'skipped:disabled');
-    await transport.deliver(ch.enableJob, { job: 'NightlyScheduler' });
+    await central.publish(ch.enableJob, { job: 'NightlyScheduler' });
     assert.equal(outcome(await tick(fake)), 'success:');
 
-    await transport.deliver(ch.stopAll, { service, reason: 'incident', by: 'ops' });
+    await central.publish(ch.stopAll, { service, reason: 'incident', by: 'ops' });
     assert.equal(outcome(await tick(fake)), 'skipped:stopped');
     assert.equal((await scheduler.state(WaitingScheduler)).isStopped, true);
-    await transport.deliver(ch.startAll, { service });
+    await central.publish(ch.startAll, { service });
     assert.equal(outcome(await tick(fake)), 'success:');
 
     const later = new Date(Date.now() + 3_600_000).toISOString();
-    await transport.deliver(ch.scheduleChange, {
+    await central.publish(ch.scheduleChange, {
       job: 'NightlyScheduler',
       change: { id: 'c-1', action: 'deactivate', at: later },
     });
@@ -121,12 +121,12 @@ describe('commands from a transport', () => {
       (await scheduler.state(NightlyScheduler)).changes.map((c) => c.id),
       ['c-1'],
     );
-    await transport.deliver(ch.unscheduleChange, { job: 'NightlyScheduler', changeId: 'c-1' });
+    await central.publish(ch.unscheduleChange, { job: 'NightlyScheduler', changeId: 'c-1' });
     testMatch.same((await scheduler.state(NightlyScheduler)).changes, []);
 
     const { runId } = await scheduler.commands.trigger('WaitingScheduler');
     await testTool.settle(20);
-    await transport.deliver(ch.cancelRun, { runId, by: 'ops' });
+    await central.publish(ch.cancelRun, { runId, by: 'ops' });
     // The record is closed when the job returns, a few ticks after the command.
     const cancelled = await testTool.until(async () => {
       const state = await scheduler.commands.state('WaitingScheduler');
@@ -134,37 +134,37 @@ describe('commands from a transport', () => {
     });
     testMatch.like(cancelled.last, { runId, status: 'cancelled', cancelledBy: 'ops' });
 
-    await transport.deliver(ch.clearRun, { runId: 'no-such-run' });
+    await central.publish(ch.clearRun, { runId: 'no-such-run' });
   });
 
   test('[scheduler-t52] malformed commands and those of other services are dropped', async () => {
-    const transport = new FakeTransport();
-    scheduler.hook(transport);
+    const central = MemoryHub.create();
+    scheduler.hook(central.transport());
     await start();
     const ch = SCHEDULER_COMMAND_CHANNELS;
-    await transport.deliver(ch.triggerJob, { payload: 1 });
-    await transport.deliver(ch.pauseJob, { job: 'NightlyScheduler' });
-    await transport.deliver(ch.scheduleChange, { job: 'NightlyScheduler' });
-    await transport.deliver(ch.triggerJob, { job: 'billing.OtherScheduler' });
-    await transport.deliver(ch.cancelRun, { runId: 'no-such-run' });
-    await transport.deliver(ch.pauseJob, 'not an object');
+    await central.publish(ch.triggerJob, { payload: 1 });
+    await central.publish(ch.pauseJob, { job: 'NightlyScheduler' });
+    await central.publish(ch.scheduleChange, { job: 'NightlyScheduler' });
+    await central.publish(ch.triggerJob, { job: 'billing.OtherScheduler' });
+    await central.publish(ch.cancelRun, { runId: 'no-such-run' });
+    await central.publish(ch.pauseJob, 'not an object');
     assert.equal((await scheduler.state(NightlyScheduler)).isPaused, false);
     testMatch.same((await scheduler.history(NightlyScheduler)).items, []);
   });
 
   test('[scheduler-t53] the channels are consumed from start until the drain', async () => {
-    const early = new FakeTransport();
-    scheduler.hook(early);
-    assert.equal(early.handlers.size, 0);
+    const early = MemoryHub.create();
+    scheduler.hook(early.transport());
+    assert.equal(early.consumed.size, 0);
     await start();
-    assert.equal(early.handlers.size, 11);
-    const late = new FakeTransport();
-    scheduler.hook(late);
+    assert.equal(early.consumed.size, 11);
+    const late = MemoryHub.create();
+    scheduler.hook(late.transport());
     await testTool.settle(20);
-    assert.equal(late.handlers.size, 11);
+    assert.equal(late.consumed.size, 11);
     await scheduler.drain();
-    assert.equal(early.handlers.size, 0);
-    assert.equal(late.stopped.length, 11);
+    assert.equal(early.consumed.size, 0);
+    assert.equal(late.consumed.size, 0);
   });
 
   test('[scheduler-t54] runCommand runs a command without a transport', async () => {
@@ -174,12 +174,12 @@ describe('commands from a transport', () => {
   });
 
   test('[scheduler-t55] a trigger and a clear go to one pod, every other command to every pod', async () => {
-    const transport = new FakeTransport();
-    scheduler.hook(transport);
+    const central = MemoryHub.create();
+    scheduler.hook(central.transport());
     await start();
-    assert.equal(transport.modes.get('scheduler.trigger-job'), 'shared');
-    assert.equal(transport.modes.get('scheduler.clear-run'), 'shared');
-    const broadcast = [...transport.modes].filter(([, mode]) => mode === 'broadcast');
+    assert.equal(central.consumed.get('scheduler.trigger-job'), 'shared');
+    assert.equal(central.consumed.get('scheduler.clear-run'), 'shared');
+    const broadcast = [...central.consumed].filter(([, mode]) => mode === 'broadcast');
     testMatch.same(
       broadcast.map(([channel]) => channel).sort(),
       [
@@ -199,28 +199,28 @@ describe('commands from a transport', () => {
   test('[scheduler-t56] a command naming another service is skipped; one naming this service runs', async () => {
     const service = systemInfo.serviceName;
     assert.notEqual(service, undefined, 'the tests know their service name');
-    const transport = new FakeTransport();
-    scheduler.hook(transport);
+    const central = MemoryHub.create();
+    scheduler.hook(central.transport());
     const fake = await start();
     const ch = SCHEDULER_COMMAND_CHANNELS;
 
-    await transport.deliver(ch.stopAll, { service: 'billing-service', reason: 'not ours' });
+    await central.publish(ch.stopAll, { service: 'billing-service', reason: 'not ours' });
     assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
     assert.equal(outcome(await tick(fake)), 'success:');
-    await transport.deliver(ch.stopAll, { service, reason: 'ours' });
+    await central.publish(ch.stopAll, { service, reason: 'ours' });
     assert.equal((await scheduler.state(NightlyScheduler)).isStopped, true);
-    await transport.deliver(ch.startAll, { service: 'billing-service' });
+    await central.publish(ch.startAll, { service: 'billing-service' });
     assert.equal((await scheduler.state(NightlyScheduler)).isStopped, true);
-    await transport.deliver(ch.startAll, { service });
+    await central.publish(ch.startAll, { service });
     assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
 
-    await transport.deliver(ch.pauseJob, {
+    await central.publish(ch.pauseJob, {
       service: 'billing-service',
       job: 'NightlyScheduler',
       reason: 'x',
     });
     assert.equal((await scheduler.state(NightlyScheduler)).isPaused, false);
-    await transport.deliver(ch.triggerJob, { service: 'billing-service', job: 'NightlyScheduler' });
+    await central.publish(ch.triggerJob, { service: 'billing-service', job: 'NightlyScheduler' });
     await testTool.settle(20);
     testMatch.same(
       (await scheduler.history(NightlyScheduler)).items.map((r) => r.trigger),
@@ -229,9 +229,9 @@ describe('commands from a transport', () => {
 
     const { runId } = await scheduler.commands.trigger('WaitingScheduler');
     await testTool.settle(20);
-    await transport.deliver(ch.cancelRun, { service: 'billing-service', runId });
+    await central.publish(ch.cancelRun, { service: 'billing-service', runId });
     assert.equal((await scheduler.state(WaitingScheduler)).last?.status, 'running');
-    await transport.deliver(ch.cancelRun, { service, runId });
+    await central.publish(ch.cancelRun, { service, runId });
     // The record is closed when the job returns, a few ticks after the command.
     await testTool.until(
       async () => (await scheduler.state(WaitingScheduler)).last?.status === 'cancelled',
@@ -269,17 +269,17 @@ describe('commands from a transport', () => {
   });
 
   test('[scheduler-t218] start-all from a transport passes its reason and its caller on', async () => {
-    const transport = new FakeTransport();
-    scheduler.hook(transport);
+    const central = MemoryHub.create();
+    scheduler.hook(central.transport());
     await start();
     const service = systemInfo.serviceName;
     const ch = SCHEDULER_COMMAND_CHANNELS;
     const spy = vi.spyOn(scheduler.commands, 'startAll');
     try {
-      await transport.deliver(ch.stopAll, { service, reason: 'incident', by: 'ops' });
+      await central.publish(ch.stopAll, { service, reason: 'incident', by: 'ops' });
       assert.equal(
-        await transport.deliver(ch.startAll, { service, reason: 'incident over', by: 'ops' }),
-        true,
+        await central.publish(ch.startAll, { service, reason: 'incident over', by: 'ops' }),
+        1,
       );
       testMatch.same(spy.mock.calls[0]?.[0], { reason: 'incident over', by: 'ops' });
       assert.equal((await scheduler.state(WaitingScheduler)).isStopped, false);
@@ -316,8 +316,8 @@ describe('commands from a transport', () => {
   test('[scheduler-t59] stop-all, start-all and a trigger without a service are dropped on every path, with a warning', async () => {
     const lines = logger.$testCapture();
     try {
-      const transport = new FakeTransport();
-      scheduler.hook(transport);
+      const central = MemoryHub.create();
+      scheduler.hook(central.transport());
       await start();
       const ch = SCHEDULER_COMMAND_CHANNELS;
       testMatch.same([...SCHEDULER_TARGETED_CHANNELS].sort(), [
@@ -325,21 +325,21 @@ describe('commands from a transport', () => {
         ch.stopAll,
         ch.triggerJob,
       ]);
-      await transport.deliver(ch.stopAll, {});
-      await transport.deliver(ch.stopAll, { service: '' });
-      await transport.deliver(ch.triggerJob, { job: 'NightlyScheduler' });
+      await central.publish(ch.stopAll, {});
+      await central.publish(ch.stopAll, { service: '' });
+      await central.publish(ch.triggerJob, { job: 'NightlyScheduler' });
       await testTool.settle(20);
       assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
       testMatch.same((await scheduler.history(NightlyScheduler)).items, []);
-      await transport.deliver(ch.stopAll, { service: systemInfo.serviceName });
-      await transport.deliver(ch.startAll, {});
+      await central.publish(ch.stopAll, { service: systemInfo.serviceName });
+      await central.publish(ch.startAll, {});
       assert.equal((await scheduler.state(NightlyScheduler)).isStopped, true);
       assert.equal(
         lines.filter((l) => l.message === 'scheduler command without its service dropped').length,
         4,
       );
       // A job command names its job: it needs no service.
-      await transport.deliver(ch.pauseJob, { job: 'NightlyScheduler', reason: 'x' });
+      await central.publish(ch.pauseJob, { job: 'NightlyScheduler', reason: 'x' });
       assert.equal((await scheduler.state(NightlyScheduler)).isPaused, true);
     } finally {
       logger.$testReset();
@@ -355,30 +355,30 @@ describe('commands from a transport', () => {
       config.load({
         sources: [testTool.source({ HUB_VERIFY_KEY: publicKey, HUB_REPORT_KEY: 'r'.repeat(32) })],
       });
-      const transport = new FakeTransport();
-      scheduler.hook(transport);
+      const central = MemoryHub.create();
+      scheduler.hook(central.transport());
       await start();
       const ch = SCHEDULER_COMMAND_CHANNELS;
       const service = systemInfo.serviceName;
       const stop = { service, reason: 'incident' };
       // Unsigned, signed by a service with the report key, signed for another channel: dropped.
-      await transport.deliver(ch.stopAll, stop);
-      await transport.deliver(ch.stopAll, stop);
-      await transport.deliver(ch.stopAll, await hubSigning.signReport(ch.stopAll, stop));
-      await transport.deliver(
+      await central.publish(ch.stopAll, stop);
+      await central.publish(ch.stopAll, stop);
+      await central.publish(ch.stopAll, await hubSigning.signReport(ch.stopAll, stop));
+      await central.publish(
         ch.stopAll,
         await hubSigning.sign(ch.startAll, stop, { current: privateKey }),
       );
       assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
       // Signed by the central application: runs, without its signature; once.
       const signed = await hubSigning.sign(ch.stopAll, stop, { current: privateKey });
-      await transport.deliver(ch.stopAll, signed);
+      await central.publish(ch.stopAll, signed);
       assert.equal((await scheduler.state(NightlyScheduler)).isStopped, true);
-      await transport.deliver(
+      await central.publish(
         ch.startAll,
         await hubSigning.sign(ch.startAll, { service }, { current: privateKey }),
       );
-      await transport.deliver(ch.stopAll, signed);
+      await central.publish(ch.stopAll, signed);
       assert.equal((await scheduler.state(NightlyScheduler)).isStopped, false);
       await scheduler.runCommand(ch.pauseJob, { job: 'NightlyScheduler', reason: 'broker' });
       assert.equal((await scheduler.state(NightlyScheduler)).isPaused, false);
@@ -426,13 +426,13 @@ describe('commands from a transport', () => {
     try {
       // The memory store of the scheduler needs a reason outside development and test.
       config.load({ sources: [testTool.source({ SCHEDULER_MEMORY_REASON: 'a test' }, 'env')] });
-      const transport = new FakeTransport();
-      scheduler.hook(transport);
+      const central = MemoryHub.create();
+      scheduler.hook(central.transport());
       await start();
       // A second transport after the start says nothing more.
-      scheduler.hook(new FakeTransport());
+      scheduler.hook(MemoryHub.create().transport());
       const ch = SCHEDULER_COMMAND_CHANNELS;
-      await transport.deliver(ch.stopAll, { service: systemInfo.serviceName, reason: 'x' });
+      await central.publish(ch.stopAll, { service: systemInfo.serviceName, reason: 'x' });
       await scheduler.runCommand(ch.pauseJob, { job: 'NightlyScheduler', reason: 'x' });
       const state = await scheduler.state(NightlyScheduler);
       assert.equal(state.isStopped, false);

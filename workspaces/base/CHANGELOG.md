@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.81 (2026-12-30)
+
+test: the hub tests run against MemoryHub of @leyyo/common-testing
+
 ## 2.0.80 (2026-12-28)
 
 JobRunCancelledError names a cancelled run (common-2286); leyyo build and leyyo extract in place of the build chain and leyyo gen (cli-1087)

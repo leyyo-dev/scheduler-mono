@@ -2,6 +2,7 @@ import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { defineUnit, DeveloperError, Fqn, logger, systemInfo, type AnyClass } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
+import { MemoryHub } from '@leyyo/common-testing';
 import {
   BaseScheduler,
   DryRunRefusedError,
@@ -14,7 +15,6 @@ import {
   type SchedulerStore,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeTransport } from './fake.ts';
 
 /** Defines the class of a lazy job under an FQN, as its module would when imported. */
 const defineJob = (fqn: string): AnyClass => {
@@ -287,8 +287,8 @@ describe('a lazy job', () => {
 
   test('[scheduler-t237] a remote trigger and a trigger by FQN load it on the pod that runs it', async () => {
     const lazy = lazyUnit();
-    const transport = new FakeTransport();
-    scheduler.hook(transport);
+    const central = MemoryHub.create();
+    scheduler.hook(central.transport());
     ManualSchedulerProvider.create().attach();
     scheduler.lazy(lazy.fqn, { pattern: '0 3 * * *' });
     scheduler.mount({ jobs: [] });
@@ -298,7 +298,7 @@ describe('a lazy job', () => {
     assert.throws(() => scheduler.trigger(lazy.fqn, { isDryRun: true }), DryRunRefusedError);
     assert.equal(lazy.loads, 0);
 
-    await transport.deliver(SCHEDULER_COMMAND_CHANNELS.triggerJob, {
+    await central.publish(SCHEDULER_COMMAND_CHANNELS.triggerJob, {
       service: systemInfo.serviceName,
       job: lazy.fqn,
       by: 'alice',

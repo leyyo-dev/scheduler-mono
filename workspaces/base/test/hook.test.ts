@@ -2,6 +2,7 @@ import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { BadRequestError } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
+import { MemoryHub } from '@leyyo/common-testing';
 import {
   BaseScheduler,
   memorySchedulerStore,
@@ -17,7 +18,6 @@ import {
   type SchedulerHook,
 } from '@leyyo/scheduler';
 import { ManualSchedulerProvider, schedulerTesting } from '@leyyo/scheduler/testing';
-import { FakeTransport } from './fake.ts';
 
 @Scheduler({ pattern: '0 * * * *', description: 'Every hour', canDryRun: true })
 class HourlyScheduler extends BaseScheduler {
@@ -122,14 +122,14 @@ describe('events', () => {
   });
 
   test('[scheduler-t73] every event reaches a transport on scheduler.{event}, in kebab-case', async () => {
-    const transport = new FakeTransport();
-    scheduler.hook(transport);
+    const central = MemoryHub.create();
+    scheduler.hook(central.transport());
     await start();
     const record = await schedulerTesting.run(StepScheduler);
     await scheduler.disable(HourlyScheduler, { reason: 'broken' });
     await scheduler.drain();
     testMatch.same(
-      new Set(transport.channels),
+      new Set(central.sent.map((s) => s.channel)),
       new Set([
         'scheduler.announced',
         'scheduler.started',
@@ -140,7 +140,7 @@ describe('events', () => {
         'scheduler.drained',
       ]),
     );
-    const finished = transport.sent.find((s) => s.channel === 'scheduler.finished');
+    const finished = central.sent.find((s) => s.channel === 'scheduler.finished');
     testMatch.like(finished?.data, { runId: record.runId, status: 'success' });
   });
 
